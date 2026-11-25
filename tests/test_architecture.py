@@ -1,0 +1,97 @@
+"""Enforce the dependency rule so the codebase cannot drift into spaghetti.
+
+    contracts            -> contracts (+ stdlib only)
+    backbone             -> contracts, backbone
+    extensions.<name>    -> contracts, extensions.<name>   (never another extension)
+    sim                  -> contracts, backbone, sim        (extensions load by name at runtime)
+"""
+
+from __future__ import annotations
+
+import ast
+import sys
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+PKG = SRC / "swarmnet"
+
+
+def _module_name(path: Path) -> str:
+    rel = path.relative_to(SRC).with_suffix("")
+    parts = list(rel.parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def _imports(path: Path) -> list[str]:
+    mod = _module_name(path)
+    is_pkg = path.name == "__init__.py"
+    base = mod.split(".") if is_pkg else mod.split(".")[:-1]
+    out = []
+    for node in ast.walk(ast.parse(path.read_text(), str(path))):
+        if isinstance(node, ast.Import):
+            out += [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                anchor = base[: len(base) - (node.level - 1)]
+                target = ".".join(anchor + ([node.module] if node.module else []))
+                out.append(target)
+            elif node.module:
+                out.append(node.module)
+    return out
+
+
+def _layer(mod: str) -> str:
+    parts = mod.split(".")
+    if len(parts) < 2:
+        return "root"
+    if parts[1] == "extensions" and len(parts) > 2:
+        return f"extensions.{parts[2]}"
+    return parts[1]
+
+
+def _allowed(src_layer: str) -> set[str]:
+    if src_layer == "contracts":
+        return {"contracts"}
+    if src_layer == "backbone":
+        return {"contracts", "backbone"}
+    if src_layer.startswith("extensions."):
+        return {"contracts", src_layer}
+    if src_layer == "sim":
+        return {"contracts", "backbone", "sim"}
+    return {"contracts", "backbone", "sim", "root", "extensions"}
+
+
+def test_dependency_rule() -> None:
+    violations = []
+    for path in PKG.rglob("*.py"):
+        src_layer = _layer(_module_name(path))
+        for imp in _imports(path):
+            if imp.split(".")[0] != "swarmnet":
+                continue
+            dst = _layer(imp)
+            if dst == "root":
+                continue
+            if dst not in _allowed(src_layer):
+                violations.append(f"{path.relative_to(SRC)}: {src_layer} -> {imp}")
+    assert not violations, "dependency rule violated:\n" + "\n".join(violations)
+
+
+def test_core_layers_are_stdlib_only() -> None:
+    """contracts and backbone must run on a bare companion computer."""
+    bad = []
+    for layer in ("contracts", "backbone"):
+        for path in (PKG / layer).rglob("*.py"):
+            for imp in _imports(path):
+                top = imp.split(".")[0]
+                if top not in sys.stdlib_module_names and top != "swarmnet":
+                    bad.append(f"{path.relative_to(SRC)}: {imp}")
+    assert not bad, "third-party imports in core layers:\n" + "\n".join(bad)
+
+
+def test_rule_catches_violation(tmp_path: Path) -> None:
+    """Guard against the checker silently passing everything."""
+    assert "extensions.hello" not in _allowed("extensions.other")
+    assert "extensions.hello" not in _allowed("backbone")
+    assert "backbone" not in _allowed("extensions.hello")

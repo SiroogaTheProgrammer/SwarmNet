@@ -3,30 +3,38 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "swarm-balancer"
-version = "0.1.0"
-description = "Design, train, simulate and stress-test workload-redistributing AI swarms (satellites, drones, ...)."
-requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "opencv-python>=4.8"]
+name = "swarmnet"
+version = "0.0.1"
+description = "Resilient drone swarm backbone (GNSS-free navigation, contested-comms coordination) with pluggable sensing extensions."
+readme = "README.md"
+requires-python = ">=3.11"
+# The backbone and contracts are standard-library only on purpose: they must run
+# on companion computers with minimal installs, and the architecture test keeps it so.
+dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "cryptography>=44"]
-deploy = ["cryptography>=44"]
+dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
-swarm-worker = "swarm.runtime.cli:main"
-swarm-deploy = "swarm.deploy.cli:main"
-swarm-setup = "swarm.deploy.setup:main"
-swarm-studio = "swarm.studio.server:main"
-swarm-sdk = "swarm.sdk.cli:main"
+swarmnet-sim = "swarmnet.sim.__main__:main"
+
+# Third-party extensions register themselves here; the runtime discovers them
+# without the backbone ever importing them.
+[project.entry-points."swarmnet.extensions"]
+hello = "swarmnet.extensions.hello:HelloExtension"
 
 [tool.setuptools.packages.find]
-where = ["python"]
-
-[tool.setuptools.package-data]
-"swarm.studio" = ["static/*.html", "static/css/*.css", "static/js/*.js"]
+where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["python"]
+pythonpath = ["src"]
 addopts = "-q"
+
+[tool.ruff]
+line-length = 110
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+ignore = ["B027"]  # optional lifecycle hooks on Extension are intentionally empty

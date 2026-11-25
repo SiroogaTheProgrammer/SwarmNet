@@ -1,0 +1,9 @@
+description = "Clean skies: GNSS + VIO, no attacks. Must produce zero false alarms."
+duration = 300.0
+
+[[extensions]]
+spec = "hello"
+
+[checks]
+max_error_m = 6.0
+max_false_alarms = 0

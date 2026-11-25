@@ -1,0 +1,15 @@
+description = "Spoofer drags the GNSS position east at 1 m/s from t=60s. Naive fusion follows it; the monitor must not."
+duration = 180.0
+
+[[faults]]
+kind = "gnss_spoof"
+start = 60.0
+drag_mps = [1.0, 0.0, 0.0]
+
+[[extensions]]
+spec = "hello"
+
+[checks]
+detect_within_s = 15.0
+max_false_alarms = 0
+max_error_m = 15.0
