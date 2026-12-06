@@ -19,10 +19,10 @@ in time. If the drift allowance since the reference exceeds
 ``max_readmit_sigma_m``, VIO can no longer vouch for GNSS and the monitor fails
 closed (GNSS stays rejected) until another absolute source vouches for it.
 
-Known limits (honest): a spoofer dragging slower than the VIO drift bound is not
-detectable by this monitor alone, and after a long outage it cannot re-verify
-GNSS. Visual map-matching (P1) and cooperative cross-checks between drones (P2)
-close both gaps.
+Known limits (honest): from VIO alone, a spoofer dragging slower than the VIO
+drift bound is not detectable, and after a long outage GNSS cannot be re-verified.
+``crosscheck`` against visual map-matching closes both gaps, but only over
+terrain where map-matching works; over water/forest the VIO limits apply.
 
 All statistics are horizontal (east/north) and in units of sigma.
 """
@@ -47,6 +47,11 @@ class IntegrityConfig:
     readmit_threshold: float = 3.0  # sigma
     max_readmit_sigma_m: float = 8.0  # beyond this VIO drift, GNSS cannot be re-verified
     min_samples: int = 10
+    # GNSS vs visual map-matching cross-check (an absolute, radio-independent reference)
+    cross_window_s: float = 20.0
+    cross_threshold: float = 5.0  # sigma of the mean residual -> spoofing
+    cross_agree: float = 2.0  # sigma of the mean residual below which map-matching vouches for GNSS
+    cross_min_samples: int = 8
 
 
 @dataclass(frozen=True)
@@ -72,8 +77,36 @@ class GnssIntegrityMonitor:
         self._reference: Vec3 | None = None  # trusted offset before the anomaly
         self._reference_t = 0.0
         self._reference_path = 0.0
+        self._cross: deque[tuple[float, Vec3, float]] = deque()  # (t, gnss - mapmatch, sigma)
 
     # ------------------------------------------------------------------ public
+    def crosscheck(self, t: float, gnss: Vec3, gnss_sigma: float, mm: Vec3, mm_sigma: float) -> Verdict:
+        """Compare a GNSS fix with a near-simultaneous map-matching fix.
+
+        Map-matching is absolute, so unlike VIO its error does not grow with time:
+        a slow drag the VIO tests cannot see eventually shows up here, and after a
+        long outage map-matching can vouch for GNSS again. A constant false offset
+        never passes, because the residual mean stays away from zero.
+        """
+        c = self.cfg
+        self._cross.append((t, Vec3(gnss.x - mm.x, gnss.y - mm.y, 0.0), math.hypot(gnss_sigma, mm_sigma)))
+        while self._cross and t - self._cross[0][0] > c.cross_window_s:
+            self._cross.popleft()
+        n = len(self._cross)
+        if n < c.cross_min_samples:
+            return Verdict(None, 0.0, self.trusted)
+        mean = Vec3.mean([r for _, r, _ in self._cross])
+        sigma = math.sqrt(sum(s * s for _, _, s in self._cross) / n) / math.sqrt(n)
+        stat = mean.norm_h() / sigma
+        if self.trusted and stat > c.cross_threshold:
+            self._reject(t, reference=self._recent_mean())
+            self._cross.clear()
+            return Verdict(Anomaly.SPOOFING_SUSPECTED, stat, False)
+        if not self.trusted and stat < c.cross_agree:
+            self._readmit()
+            return Verdict(Anomaly.SOURCE_RESTORED, stat, True)
+        return Verdict(None, stat, self.trusted)
+
     def add_vio(self, delta: Vec3) -> None:
         """Call on every VIO step so drift allowance tracks real distance flown."""
         self._path += delta.norm_h()
@@ -142,19 +175,24 @@ class GnssIntegrityMonitor:
         total = math.sqrt(sigma * sigma / n + drift ** 2)
         dev = (self._recent_mean() - self._reference).norm_h() / total
         if dev < c.readmit_threshold:
-            self.trusted = True
-            self._samples.clear()
-            self._reference = None
+            self._readmit()
             return Verdict(Anomaly.SOURCE_RESTORED, dev, True)
         return Verdict(None, dev, False)
 
     # ------------------------------------------------------------------ helpers
+    def _readmit(self) -> None:
+        self.trusted = True
+        self._samples.clear()
+        self._cross.clear()
+        self._reference = None
+
     def _reject(self, t: float, reference: Vec3) -> None:
         self.trusted = False
         self._reference = reference
         self._reference_t = t
         self._reference_path = self._path
         self._samples.clear()
+        self._cross.clear()
 
     def _trim(self, t: float, window: float) -> None:
         while self._samples and t - self._samples[0].t > window:

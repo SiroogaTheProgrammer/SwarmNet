@@ -1,8 +1,11 @@
-"""Swarm coordination (B2): membership and leader election.
+"""Swarm coordination (B2): membership, leader election, sector allocation, guidance.
 
-Later: task allocation, formation/coverage, degraded-comms behaviour.
+Later: richer task allocation (TaskRequests from extensions), formations,
+Byzantine-tolerant agreement, partition handling.
 """
 
+from .guidance import Guidance, lawnmower
 from .membership import Membership
+from .tasking import Tasking
 
-__all__ = ["Membership"]
+__all__ = ["Guidance", "Membership", "Tasking", "lawnmower"]

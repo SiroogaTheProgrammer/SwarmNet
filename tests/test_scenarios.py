@@ -6,8 +6,10 @@ import pytest
 
 from swarmnet.sim.runner import evaluate, run
 from swarmnet.sim.scenario import load
+from swarmnet.sim.swarm import is_swarm
 
-SCENARIOS = sorted((Path(__file__).resolve().parents[1] / "scenarios").glob("*.toml"))
+SCENARIOS = [p for p in sorted((Path(__file__).resolve().parents[1] / "scenarios").glob("*.toml"))
+             if not is_swarm(p)]
 
 
 @pytest.mark.parametrize("path", SCENARIOS, ids=lambda p: p.stem)

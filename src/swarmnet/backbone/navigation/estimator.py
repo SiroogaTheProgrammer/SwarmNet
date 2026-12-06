@@ -16,10 +16,12 @@ from swarmnet.contracts import (
     NAV_INTEGRITY,
     NAV_POSE,
     SENSOR_GNSS,
+    SENSOR_MAPMATCH,
     SENSOR_VIO,
     Anomaly,
     GnssFix,
     IntegrityLevel,
+    MapMatchFix,
     NavIntegrityEvent,
     PoseEstimate,
     Vec3,
@@ -38,6 +40,8 @@ class NavConfig:
     jamming_cn0_dbhz: float = 30.0  # below this before an outage -> jamming rather than plain loss
     lost_sigma_m: float = 50.0  # horizontal 1-sigma above which integrity is LOST
     use_integrity_monitor: bool = True  # False = naive fusion, for A/B comparison only
+    use_map_matching: bool = True  # fuse visual map-matching fixes when the sensor provides them
+    crosscheck_max_age_s: float = 0.5  # GNSS fix must be this fresh to cross-check against map-matching
     integrity: IntegrityConfig = field(default_factory=IntegrityConfig)
 
 
@@ -54,8 +58,12 @@ class NavigationEstimator:
         self._last_gnss_t: float | None = None
         self._last_cn0 = math.inf
         self._gnss_available = False
+        self._last_fix: GnssFix | None = None
+        self._last_mm_t: float | None = None
         bus.subscribe(SENSOR_VIO, self._on_vio)
         bus.subscribe(SENSOR_GNSS, self._on_gnss)
+        if self.cfg.use_map_matching:
+            bus.subscribe(SENSOR_MAPMATCH, self._on_mapmatch)
 
     @property
     def gnss_in_use(self) -> bool:
@@ -76,27 +84,43 @@ class NavigationEstimator:
     def _on_gnss(self, fix: GnssFix) -> None:
         self._last_gnss_t = fix.stamp
         self._last_cn0 = fix.cn0_dbhz
+        self._last_fix = fix
         self._gnss_available = True
         if self.cfg.use_integrity_monitor:
-            v = self.monitor.update(fix.stamp, fix.position, fix.sigma_h, self.vio_pos)
-            if v.anomaly is not None:
-                confidence = 1.0 if v.anomaly is Anomaly.SOURCE_RESTORED else min(
-                    1.0, 0.5 * v.statistic / self.cfg.integrity.drift_threshold)
-                self._event(fix.stamp, v.anomaly, confidence, v.statistic)
+            self._report(fix.stamp, self.monitor.update(fix.stamp, fix.position, fix.sigma_h, self.vio_pos))
         if self.gnss_in_use:
-            self._correct(fix)
+            self._correct(fix.position, fix.sigma_h, fix.sigma_v)
+
+    def _on_mapmatch(self, m: MapMatchFix) -> None:
+        self._last_mm_t = m.stamp
+        fix = self._last_fix
+        if (self.cfg.use_integrity_monitor and fix is not None and self._gnss_available
+                and m.stamp - fix.stamp <= self.cfg.crosscheck_max_age_s):
+            v = self.monitor.crosscheck(m.stamp, fix.position, fix.sigma_h, m.position, m.sigma)
+            self._report(m.stamp, v)
+        # Horizontal only: map-matching says nothing reliable about altitude.
+        self._correct(Vec3(m.position.x, m.position.y, self.pos.z), m.sigma, math.inf)
+
+    def _report(self, t: float, v) -> None:
+        if v.anomaly is None:
+            return
+        confidence = 1.0 if v.anomaly is Anomaly.SOURCE_RESTORED else min(
+            1.0, 0.5 * v.statistic / self.cfg.integrity.drift_threshold)
+        self._event(t, v.anomaly, confidence, v.statistic)
 
     # ------------------------------------------------------------------ filter
-    def _correct(self, fix: GnssFix) -> None:
-        rh, rv = fix.sigma_h ** 2, fix.sigma_v ** 2
+    def _correct(self, z_pos: Vec3, sigma_h: float, sigma_v: float) -> None:
+        rh, rv = sigma_h ** 2, sigma_v ** 2
 
         def upd(x: float, p: float, z: float, r: float) -> tuple[float, float]:
+            if math.isinf(r):
+                return x, p
             k = p / (p + r)
             return x + k * (z - x), (1 - k) * p
 
-        x, px = upd(self.pos.x, self.var.x, fix.position.x, rh)
-        y, py = upd(self.pos.y, self.var.y, fix.position.y, rh)
-        z, pz = upd(self.pos.z, self.var.z, fix.position.z, rv)
+        x, px = upd(self.pos.x, self.var.x, z_pos.x, rh)
+        y, py = upd(self.pos.y, self.var.y, z_pos.y, rh)
+        z, pz = upd(self.pos.z, self.var.z, z_pos.z, rv)
         self.pos, self.var = Vec3(x, y, z), Vec3(px, py, pz)
 
     def _check_timeout(self, t: float) -> None:
@@ -120,8 +144,12 @@ class NavigationEstimator:
             level = IntegrityLevel.DEGRADED
         else:
             level = IntegrityLevel.LOST
-        sources = ("vio", "gnss") if self.gnss_in_use else ("vio",)
-        return PoseEstimate(t, self.node_id, self.pos, self.vel, sigma, level, sources)
+        sources = ["vio"]
+        if self.gnss_in_use:
+            sources.append("gnss")
+        if self._last_mm_t is not None and t - self._last_mm_t < 2.0:
+            sources.append("mapmatch")
+        return PoseEstimate(t, self.node_id, self.pos, self.vel, sigma, level, tuple(sources))
 
     def _event(self, t: float, anomaly: Anomaly, confidence: float, stat: float) -> None:
         self.bus.publish(NAV_INTEGRITY, NavIntegrityEvent(

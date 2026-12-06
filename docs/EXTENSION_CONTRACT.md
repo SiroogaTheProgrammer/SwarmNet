@@ -1,4 +1,4 @@
-# Extension contract (v0.1)
+# Extension contract (v0.2)
 
 An extension is a Python package that subclasses `swarmnet.contracts.Extension`. It imports **only** from `swarmnet.contracts`. Copy [`src/swarmnet/extensions/hello`](../src/swarmnet/extensions/hello/__init__.py) to start a new one.
 
@@ -20,6 +20,19 @@ The runtime enforces the manifest:
 - `consumes` / `produces`: subscribing or publishing outside these lists raises `ContractError`, and the extension is marked FAILED.
 - `config_schema`: unknown config keys are refused at load time.
 
+## Where an extension runs
+
+The same contract works on a drone and on the ground station. Each node has its own runtime. A mission often has two halves:
+
+| Mission | Drone half (observes) | Ground half (fuses) |
+|---|---|---|
+| E2 GNSS interference | `gnss_observer` | `gnss_mapper` |
+| E3 small UAVs | `small_uav_detector` | `bearing_triangulator` |
+
+Scenarios choose with `where = "drone"` or `where = "ground"`.
+
+**Messages on your bus may come from other nodes.** The ground station receives everything relayed from the mesh. Drones only accept what they need (peers' heartbeats, assignments, the mission). An extension that cares about *its own* drone must check `msg.node_id == ctx.node_id`. A ground-side fuser should skip its own outputs (`d.node_id == ctx.node_id`) and expect duplicates and late arrivals: store-and-forward delivers reports after link outages, so de-duplicate by `(node_id, kind, stamp)`.
+
 ## Lifecycle
 
 `configure(ctx)` → `activate()` ⇄ `deactivate()` → `shutdown()`. Subscribe in `configure`. Callbacks are delivered only while the extension is active. If any hook or callback raises, *that extension* is marked FAILED and detached. Everything else keeps running.
@@ -28,7 +41,7 @@ The runtime enforces the manifest:
 
 | | |
 |---|---|
-| `ctx.node_id` | this drone's id |
+| `ctx.node_id` | this node's id (drones 1..N, ground station 0) |
 | `ctx.now()` | node clock (simulated or real) |
 | `ctx.config` | merged config (defaults plus overrides) |
 | `ctx.log` | logger |
@@ -39,7 +52,7 @@ To make the swarm *do* something (move, re-task, add a sensor pass), publish a `
 
 ## Standard outputs
 
-- `Detection`: something sensed (position and/or bearing, sigma, confidence, sensor pose, and a reference to recorded evidence)
+- `Detection`: something sensed (position and/or bearing, sigma, confidence, sensor pose, a reference to recorded evidence, and kind-specific `attributes`). A fused product uses `attributes["cluster"]` as a stable id and `attributes["ttl_s"]` for how long the ground should keep showing it. Report an **honest sigma**: the scenario checks test "truth within k·σ", not just distance.
 - `Alert`: something an operator should see
 - `TaskRequest`: something the swarm should do
 
@@ -61,3 +74,4 @@ Record every change in the changelog below.
 ## Changelog
 
 - **0.1**: initial: sensors (`GnssFix`, `VioDelta`), `PoseEstimate`, `NavIntegrityEvent`, `Detection`, `Alert`, `TaskRequest`, `Heartbeat`.
+- **0.2**: new sensors `MapMatchFix`, `EoContact`; `Setpoint`; ground-to-swarm intent `Mission`/`Sector`; swarm decisions `Assignment` (with `epoch`); `Detection.attributes`. New topics `sensors/mapmatch`, `sensors/eo_contacts`, `nav/setpoint`, `swarm/assignments`, `ground/mission`. All additions have defaults, so 0.1 extensions still load.

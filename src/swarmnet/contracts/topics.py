@@ -11,11 +11,16 @@ from typing import Generic, TypeVar
 
 from .messages import (
     Alert,
+    Assignment,
     Detection,
+    EoContact,
     GnssFix,
     Heartbeat,
+    MapMatchFix,
+    Mission,
     NavIntegrityEvent,
     PoseEstimate,
+    Setpoint,
     TaskRequest,
     VioDelta,
 )
@@ -35,13 +40,20 @@ class Topic(Generic[T]):
 # Sensors (published by drivers / the simulator)
 SENSOR_GNSS = Topic("sensors/gnss", GnssFix)
 SENSOR_VIO = Topic("sensors/vio", VioDelta)
+SENSOR_MAPMATCH = Topic("sensors/mapmatch", MapMatchFix)
+SENSOR_EO = Topic("sensors/eo_contacts", EoContact)
 
-# Navigation (published by backbone.navigation)
+# Navigation (published by backbone.navigation / guidance)
 NAV_POSE = Topic("nav/pose", PoseEstimate)
 NAV_INTEGRITY = Topic("nav/integrity", NavIntegrityEvent)
+NAV_SETPOINT = Topic("nav/setpoint", Setpoint)
 
 # Swarm (published by backbone.swarm)
 SWARM_HEARTBEAT = Topic("swarm/heartbeat", Heartbeat)
+ASSIGNMENTS = Topic("swarm/assignments", Assignment)
+
+# Ground segment
+MISSION = Topic("ground/mission", Mission)
 
 # Extension outputs
 EXT_DETECTIONS = Topic("ext/detections", Detection)
@@ -49,12 +61,8 @@ EXT_ALERTS = Topic("ext/alerts", Alert)
 TASK_REQUESTS = Topic("swarm/task_requests", TaskRequest)
 
 ALL_TOPICS: tuple[Topic, ...] = (
-    SENSOR_GNSS,
-    SENSOR_VIO,
-    NAV_POSE,
-    NAV_INTEGRITY,
-    SWARM_HEARTBEAT,
-    EXT_DETECTIONS,
-    EXT_ALERTS,
-    TASK_REQUESTS,
+    SENSOR_GNSS, SENSOR_VIO, SENSOR_MAPMATCH, SENSOR_EO,
+    NAV_POSE, NAV_INTEGRITY, NAV_SETPOINT,
+    SWARM_HEARTBEAT, ASSIGNMENTS, MISSION,
+    EXT_DETECTIONS, EXT_ALERTS, TASK_REQUESTS,
 )

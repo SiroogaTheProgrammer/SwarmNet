@@ -94,10 +94,11 @@ def run(scn: Scenario, *, integrity_monitor: bool = True) -> RunResult:
         clock.advance(scn.dt)
         t = clock.now()
         delta = drone.step(scn.dt)
+        # Odometry for (t-dt, t] before any fix stamped t (see swarm/runner.py for why).
+        bus.publish(SENSOR_VIO, sensors.vio(t, scn.dt, delta))
         fix = sensors.gnss(t, drone.pos)
         if fix is not None:
             bus.publish(SENSOR_GNSS, fix)
-        bus.publish(SENSOR_VIO, sensors.vio(t, scn.dt, delta))
 
     res.extensions = runtime.status()
     runtime.shutdown_all()

@@ -49,12 +49,13 @@ class HelloExtension(Extension):
         ctx.subscribe(NAV_INTEGRITY, self._on_integrity)
 
     def _on_pose(self, pose: PoseEstimate) -> None:
-        self._last_pose = pose
+        if pose.node_id == self.ctx.node_id:
+            self._last_pose = pose
 
     def _on_integrity(self, ev: NavIntegrityEvent) -> None:
         ctx = self.ctx
         assert ctx is not None
-        if ev.confidence < ctx.config["min_confidence"]:
+        if ev.node_id != ctx.node_id or ev.confidence < ctx.config["min_confidence"]:
             return
         ctx.publish(EXT_ALERTS, Alert(
             ev.stamp, ctx.node_id, self.manifest.name, _SEVERITY[ev.anomaly],

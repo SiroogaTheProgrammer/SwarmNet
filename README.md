@@ -4,7 +4,7 @@ A drone swarm that can **navigate without trusting GPS** and **coordinate withou
 
 The project has two layers. The **backbone** keeps each drone alive and accurate. **Extensions** turn what the drones sense into intelligence. The backbone has to solve the self-protection version of each problem first. For example, a drone must notice when its *own* GPS is being spoofed before any extension can map spoofers for the whole area.
 
-> Status: **P0**, a simulation-only skeleton. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> Status: **P0 done; P1–P5 running in simulation** (simplified physics, no real flight stack yet). See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start
 
@@ -15,7 +15,26 @@ pytest                                          # unit, architecture and scenari
 python -m swarmnet.sim scenarios --compare -v   # run every scenario, with and without the integrity monitor
 ```
 
-What `--compare` shows today: a spoofer drags the GPS position east at 1 m/s. Fusing GPS naively ends **109 m** off. The integrity monitor rejects the spoofed GPS within ~4 s and stays within **~3 m** using visual odometry alone.
+What `--compare` shows for one drone: a spoofer drags the GPS position east at 1 m/s. Fusing GPS naively ends **109 m** off. The integrity monitor rejects the spoofed GPS after ~8 s and stays within **~3 m** using visual odometry alone.
+
+## Swarm simulation and viewer
+
+```bash
+python -m swarmnet.sim scenarios/swarm_contested.toml --record out/swarm_contested.json
+python -m swarmnet.ground.viewer out/swarm_contested.json    # opens http://127.0.0.1:8765
+```
+
+`swarm_contested` flies six drones and a ground station over a 2 km area with a GNSS jammer, a spoofer, two intruder drones, a lake where map-matching fails, a lossy multi-hop radio, and one drone failure. Drone 6 runs a "naive" legacy autopilot that trusts GPS. Typical results (all checked, 8/8 seeds pass):
+
+| | |
+|---|---|
+| Protected drones' worst navigation error | ~2 m |
+| Naive drone's worst error (dragged by the spoofer) | ~50 m |
+| Jammer located by fusing all drones' C/N0 reports | within ~5 m (honest ±25 m) |
+| Intruder drones triangulated from bearings | ~20 m median error |
+| Failed drone's sectors re-assigned | ~2 s |
+
+The viewer replays the run with a **Truth** view (what really happened) and a **Ground picture** view (only what reached the operator, with staleness). In the ground picture the naive drone looks perfectly healthy while it is being dragged away. Space plays and pauses, `g` switches views, the mouse wheel zooms, a double-click refits the map.
 
 ## Layout
 
@@ -24,12 +43,16 @@ src/swarmnet/
   contracts/      versioned messages, typed topics, the extension contract   <- the stable interface
   backbone/
     platform/     bus, clocks, extension runtime (isolation, contract enforcement)
-    navigation/   estimator + GNSS integrity monitor (spoof / jam detection)
-    swarm/        membership and leader election
-    comms/        secure mesh (P2)
+    navigation/   estimator, GNSS integrity monitor, map-matching cross-check
+    swarm/        membership, quorum-guarded sector tasking, lawnmower guidance
+    comms/        mesh bridge: need-to-know filtering, store-and-forward
+    node.py       DroneNode: one drone's whole backbone, assembled
   extensions/
     hello/        reference extension: integrity events -> alerts and detections
-  sim/            kinematic world, sensors, fault/attack injection, scenario runner
+    gnss_mapping/ E2: drone observer + ground mapper (locate jammers, spoof zones)
+    small_uav/    E3: drone detector + ground bearing triangulator
+  ground/         ground station (fleet registry, mission intent, picture) + replay viewer
+  sim/            single-drone runner (P0) and swarm/ (world, radio, threats, recorder)
 scenarios/        reproducible TOML test scenarios with pass/fail checks
 docs/             architecture, extension contract, roadmap, ADRs, legacy notes
 tests/            includes test_architecture.py, which fails if a layer imports what it shouldn't
@@ -37,8 +60,8 @@ tests/            includes test_architecture.py, which fails if a layer imports 
 
 ## Rules that keep it modular
 
-- Dependencies point downward only: `extensions -> contracts <- backbone`. An extension never imports another extension or anything inside the backbone. CI enforces this.
-- `contracts` and `backbone` use the Python standard library only, so they run on a bare companion computer.
+- Dependencies point downward only: `extensions -> contracts <- backbone <- ground`. An extension never imports another extension or anything inside the backbone. CI enforces this.
+- `contracts`, `backbone` and `ground` use the Python standard library only, so they run on a bare companion computer.
 - Extensions talk to the backbone only through an `ExtensionContext`. The runtime refuses topics the extension's manifest doesn't declare, and isolates crashes so one failing extension can't take others down.
 
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), then [docs/EXTENSION_CONTRACT.md](docs/EXTENSION_CONTRACT.md) to write an extension.

@@ -41,6 +41,28 @@ class VioDelta:
     sigma: float  # 1-sigma error of this delta per axis [m]
 
 
+@dataclass(frozen=True, slots=True)
+class MapMatchFix:
+    """Absolute position from matching the downward camera to geo-referenced imagery (v0.2).
+    Radio cannot spoof it; it is unavailable over featureless terrain (water, forest, snow)."""
+
+    stamp: float
+    position: Vec3
+    sigma: float  # 1-sigma per horizontal axis [m]
+    quality: float  # 0..1 match score
+
+
+@dataclass(frozen=True, slots=True)
+class EoContact:
+    """One blob from the on-board electro-optical detector (v0.2). Includes clutter (birds)."""
+
+    stamp: float
+    bearing_rad: float  # ENU azimuth, counter-clockwise from east (attitude-compensated)
+    elevation_rad: float
+    size_px: float
+    confidence: float
+
+
 # --------------------------------------------------------------------------- navigation
 
 
@@ -102,6 +124,7 @@ class Detection:
     sigma: Vec3 | None = None
     sensor_pose: PoseEstimate | None = None
     evidence_ref: str | None = None  # pointer to recorded raw data, never the data itself
+    attributes: dict[str, float] = field(default_factory=dict)  # kind-specific numbers (v0.2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,3 +163,48 @@ class Heartbeat:
     load: float = 0.0  # 0..1
     capabilities: tuple[str, ...] = ()
     position: Vec3 | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Setpoint:
+    """Where guidance wants the autopilot to fly next, in the navigation (estimated) frame (v0.2)."""
+
+    stamp: float
+    node_id: int
+    position: Vec3
+    speed: float
+
+
+@dataclass(frozen=True, slots=True)
+class Sector:
+    sector_id: int
+    min: Vec3  # south-west corner (x, y used)
+    max: Vec3  # north-east corner
+
+    @property
+    def center(self) -> Vec3:
+        return Vec3((self.min.x + self.max.x) / 2, (self.min.y + self.max.y) / 2, 0.0)
+
+
+@dataclass(frozen=True, slots=True)
+class Mission:
+    """Intent from the ground: survey these sectors. The swarm decides who flies what (v0.2)."""
+
+    stamp: float
+    node_id: int
+    mission_id: str
+    sectors: tuple[Sector, ...]
+    altitude: float = 60.0
+    lane_spacing_m: float = 100.0
+
+
+@dataclass(frozen=True, slots=True)
+class Assignment:
+    """The swarm leader's decision: ``assignee`` flies ``sector_id`` (v0.2)."""
+
+    stamp: float
+    node_id: int  # the leader that decided
+    mission_id: str
+    sector_id: int
+    assignee: int
+    epoch: int = 0  # version of the whole table; higher wins (heals stale tables after partitions)

@@ -3,7 +3,8 @@
     contracts            -> contracts (+ stdlib only)
     backbone             -> contracts, backbone
     extensions.<name>    -> contracts, extensions.<name>   (never another extension)
-    sim                  -> contracts, backbone, sim        (extensions load by name at runtime)
+    ground               -> contracts, backbone, ground     (a mesh node; loads extensions by name)
+    sim                  -> contracts, backbone, ground, sim (extensions load by name at runtime)
 """
 
 from __future__ import annotations
@@ -58,9 +59,13 @@ def _allowed(src_layer: str) -> set[str]:
         return {"contracts", "backbone"}
     if src_layer.startswith("extensions."):
         return {"contracts", src_layer}
+    if src_layer == "ground":
+        return {"contracts", "backbone", "ground"}
     if src_layer == "sim":
-        return {"contracts", "backbone", "sim"}
-    return {"contracts", "backbone", "sim", "root", "extensions"}
+        return {"contracts", "backbone", "ground", "sim"}
+    if src_layer == "root":
+        return {"root"}
+    raise AssertionError(f"unknown layer {src_layer!r}: add it to the dependency rule first")
 
 
 def test_dependency_rule() -> None:
@@ -79,9 +84,9 @@ def test_dependency_rule() -> None:
 
 
 def test_core_layers_are_stdlib_only() -> None:
-    """contracts and backbone must run on a bare companion computer."""
+    """contracts, backbone and ground must run on a bare computer (no pip installs)."""
     bad = []
-    for layer in ("contracts", "backbone"):
+    for layer in ("contracts", "backbone", "ground"):
         for path in (PKG / layer).rglob("*.py"):
             for imp in _imports(path):
                 top = imp.split(".")[0]
@@ -95,3 +100,5 @@ def test_rule_catches_violation(tmp_path: Path) -> None:
     assert "extensions.hello" not in _allowed("extensions.other")
     assert "extensions.hello" not in _allowed("backbone")
     assert "backbone" not in _allowed("extensions.hello")
+    assert "extensions.hello" not in _allowed("ground")
+    assert "ground" not in _allowed("backbone")

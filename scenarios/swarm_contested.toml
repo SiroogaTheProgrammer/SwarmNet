@@ -1,0 +1,88 @@
+type = "swarm"
+description = "Six drones survey a 2 km area while a jammer, a spoofer and two intruder drones are active. Drone 6 runs a naive legacy autopilot; drone 3 fails at t=300s."
+seed = 7
+duration = 600.0
+ground_station = [150, 150]
+sector_grid = [3, 2]
+lane_spacing_m = 100.0
+
+[radio]
+range_m = 1200.0
+loss = 0.05
+latency_s = 0.05
+
+[[drones]]
+id = 1
+launch = [120, 120]
+[[drones]]
+id = 2
+launch = [180, 120]
+[[drones]]
+id = 3
+launch = [120, 180]
+[[drones]]
+id = 4
+launch = [180, 180]
+[[drones]]
+id = 5
+launch = [240, 150]
+[[drones]]
+id = 6
+launch = [150, 950]   # forward launch site
+naive = true
+
+[[terrain]]
+kind = "featureless"
+label = "lake (no map-matching)"
+min = [1100, 250]
+max = [1550, 700]
+
+[[jammers]]
+position = [1550, 1450]
+power_db = 63.5
+start = 30.0
+
+[[spoofers]]
+position = [650, 1500]   # on the boundary of sectors 4 and 5
+radius_m = 280.0
+drag_mps = [1.2, -0.5]
+start = 20.0
+
+[[intruders]]
+waypoints = [[0, 1050, 80], [2000, 1100, 80]]
+speed = 15.0
+start = 60.0
+
+[[intruders]]
+waypoints = [[1150, 1250, 70], [1650, 1250, 70], [1650, 850, 70], [1150, 850, 70]]
+speed = 12.0
+start = 150.0
+
+[[failures]]
+node = 3
+at = 300.0
+
+[[extensions]]
+spec = "gnss_observer"
+where = "drone"
+
+[[extensions]]
+spec = "small_uav_detector"
+where = "drone"
+
+[[extensions]]
+spec = "gnss_mapper"
+where = "ground"
+
+[[extensions]]
+spec = "bearing_triangulator"
+where = "ground"
+
+[checks]
+jammer_error_m = 150.0
+spoof_zone_within_sigma = 2.0
+track_error_p50_m = 60.0
+min_tracks = 1
+max_guarded_error_m = 25.0
+reassign_within_s = 10.0
+naive_worse_than_guarded = true

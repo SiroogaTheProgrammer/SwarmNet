@@ -74,6 +74,16 @@ class Membership:
     def is_leader(self) -> bool:
         return self.leader() == self.node_id
 
+    def has_quorum(self) -> bool:
+        """True if the live members are a strict majority of every member ever seen.
+
+        Only one side of a network partition can have a quorum, so only one leader
+        may change shared decisions (split-brain protection). Trade-off: if half or
+        more of the fleet is genuinely lost, nobody has a quorum until an operator
+        declares those drones lost.
+        """
+        return 2 * len(self.live_members()) > len(self._peers) + 1
+
     def heartbeat_of(self, node_id: int) -> Heartbeat | None:
         peer = self._peers.get(node_id)
         return peer.hb if peer else None

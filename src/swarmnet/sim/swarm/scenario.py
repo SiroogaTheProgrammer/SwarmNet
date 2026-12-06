@@ -1,0 +1,200 @@
+"""Swarm scenario files (TOML with ``type = "swarm"``).
+
+A swarm scenario describes the world (area, terrain, threats, intruders), the
+fleet, the radio, the mission and which extensions run on drones and ground.
+Unknown keys are rejected so typos fail loudly.
+"""
+
+from __future__ import annotations
+
+import math
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+from swarmnet.contracts import Sector, Vec3
+
+_VEC_KEYS = {"position", "launch", "min", "max", "drag_mps", "ground_station", "area_min", "area_max"}
+
+
+@dataclass(frozen=True)
+class DroneSpec:
+    id: int
+    launch: Vec3
+    naive: bool = False  # legacy autopilot: trusts GNSS blindly, no map-matching
+    priority: float = 1.0
+
+
+@dataclass(frozen=True)
+class Jammer:
+    position: Vec3
+    power_db: float = 63.5  # J/N at 1 m; 63.5 dB denies GNSS within ~300 m
+    start: float = 0.0
+    end: float = math.inf
+
+
+@dataclass(frozen=True)
+class Spoofer:
+    position: Vec3
+    radius_m: float = 250.0
+    drag_mps: Vec3 = Vec3(1.0, 0.0, 0.0)
+    start: float = 0.0
+    end: float = math.inf
+
+
+@dataclass(frozen=True)
+class Intruder:
+    waypoints: tuple[Vec3, ...]
+    speed: float = 15.0
+    start: float = 0.0
+    end: float = math.inf
+
+
+@dataclass(frozen=True)
+class Zone:
+    min: Vec3
+    max: Vec3
+    kind: str = "featureless"  # map-matching unavailable (water, forest, snow)
+    label: str = ""
+
+    def contains(self, p: Vec3) -> bool:
+        return self.min.x <= p.x <= self.max.x and self.min.y <= p.y <= self.max.y
+
+
+@dataclass(frozen=True)
+class Failure:
+    node: int
+    at: float
+
+
+@dataclass(frozen=True)
+class Radio:
+    range_m: float = 900.0
+    loss: float = 0.05  # per hop
+    latency_s: float = 0.05  # per hop
+
+
+@dataclass(frozen=True)
+class SwarmChecks:
+    jammer_error_m: float | None = None  # every jammer has a fused estimate within this distance
+    spoof_zone_within_sigma: float | None = None  # true spoofer within k * reported sigma (honesty)
+    track_error_p50_m: float | None = None  # median error of small-UAV tracks
+    min_tracks: int | None = None
+    max_guarded_error_m: float | None = None  # worst navigation error of integrity-protected drones
+    reassign_within_s: float | None = None  # failed drone's sectors re-assigned within this time
+    naive_worse_than_guarded: bool | None = None
+
+
+@dataclass(frozen=True)
+class SwarmScenario:
+    name: str
+    description: str = ""
+    seed: int = 1
+    dt: float = 0.1
+    duration: float = 600.0
+    record_dt: float = 0.5
+    area_min: Vec3 = Vec3(0, 0, 0)
+    area_max: Vec3 = Vec3(2000, 2000, 0)
+    ground_station: Vec3 = Vec3(100, 100, 0)
+    altitude: float = 60.0
+    lane_spacing_m: float = 100.0
+    sector_grid: tuple[int, int] = (3, 2)
+    speed_mps: float = 12.0
+    gnss_sigma_h: float = 1.5
+    gnss_sigma_v: float = 3.0
+    gnss_cn0_dbhz: float = 42.0
+    gnss_loss_cn0_dbhz: float = 28.0
+    mapmatch_sigma: float = 4.0
+    vio_sigma: float = 0.02
+    vio_scale_error: float = 0.003
+    battery_endurance_s: float = 1800.0
+    radio: Radio = field(default_factory=Radio)
+    nav: dict[str, Any] = field(default_factory=dict)
+    drones: tuple[DroneSpec, ...] = ()
+    terrain: tuple[Zone, ...] = ()
+    jammers: tuple[Jammer, ...] = ()
+    spoofers: tuple[Spoofer, ...] = ()
+    intruders: tuple[Intruder, ...] = ()
+    failures: tuple[Failure, ...] = ()
+    drone_extensions: tuple[tuple[str, dict[str, Any]], ...] = ()
+    ground_extensions: tuple[tuple[str, dict[str, Any]], ...] = ()
+    checks: SwarmChecks = field(default_factory=SwarmChecks)
+
+    def sectors(self) -> tuple[Sector, ...]:
+        cols, rows = self.sector_grid
+        w = (self.area_max.x - self.area_min.x) / cols
+        h = (self.area_max.y - self.area_min.y) / rows
+        out = []
+        for r in range(rows):
+            for c in range(cols):
+                x0, y0 = self.area_min.x + c * w, self.area_min.y + r * h
+                out.append(Sector(len(out) + 1, Vec3(x0, y0, 0), Vec3(x0 + w, y0 + h, 0)))
+        return tuple(out)
+
+
+def _vec(v: Any) -> Vec3:
+    if len(v) == 2:
+        return Vec3(float(v[0]), float(v[1]), 0.0)
+    if len(v) == 3:
+        return Vec3(*map(float, v))
+    raise ValueError(f"expected [x, y] or [x, y, z], got {v!r}")
+
+
+def _build(cls: type, data: dict[str, Any], where: str) -> Any:
+    allowed = {f.name for f in fields(cls)}
+    unknown = set(data) - allowed
+    if unknown:
+        raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
+    kw = {}
+    for k, v in data.items():
+        if k in _VEC_KEYS:
+            v = _vec(v)
+        elif k == "waypoints":
+            v = tuple(_vec(w) for w in v)
+        kw[k] = v
+    return cls(**kw)
+
+
+def is_swarm(path: str | Path) -> bool:
+    return tomllib.loads(Path(path).read_text()).get("type") == "swarm"
+
+
+def load_swarm(path: str | Path) -> SwarmScenario:
+    path = Path(path)
+    raw = dict(tomllib.loads(path.read_text()))
+    if raw.pop("type", None) != "swarm":
+        raise ValueError(f"{path.name}: not a swarm scenario (missing type = \"swarm\")")
+    kw: dict[str, Any] = {}
+    lists = {"drones": DroneSpec, "terrain": Zone, "jammers": Jammer, "spoofers": Spoofer,
+             "intruders": Intruder, "failures": Failure}
+    exts: dict[str, list] = {"drone": [], "ground": []}
+    for key, value in raw.items():
+        if key in lists:
+            kw[key] = tuple(_build(lists[key], d, f"{path.name} {key}[{i}]") for i, d in enumerate(value))
+        elif key == "radio":
+            kw[key] = _build(Radio, value, f"{path.name} radio")
+        elif key == "checks":
+            kw[key] = _build(SwarmChecks, value, f"{path.name} checks")
+        elif key == "extensions":
+            for i, e in enumerate(value):
+                where = e.get("where", "drone")
+                if where not in exts or "spec" not in e or set(e) - {"spec", "where", "config"}:
+                    raise ValueError(f"{path.name} extensions[{i}]: need spec, where = drone|ground, config")
+                exts[where].append((e["spec"], dict(e.get("config", {}))))
+        elif key == "sector_grid":
+            kw[key] = (int(value[0]), int(value[1]))
+        elif key in _VEC_KEYS:
+            kw[key] = _vec(value)
+        else:
+            kw[key] = value
+    kw["drone_extensions"] = tuple(exts["drone"])
+    kw["ground_extensions"] = tuple(exts["ground"])
+    kw.setdefault("name", path.stem)
+    allowed = {f.name for f in fields(SwarmScenario)}
+    unknown = set(kw) - allowed
+    if unknown:
+        raise ValueError(f"{path.name}: unknown keys {sorted(unknown)}")
+    if not kw.get("drones"):
+        raise ValueError(f"{path.name}: at least one [[drones]] entry is required")
+    return SwarmScenario(**kw)

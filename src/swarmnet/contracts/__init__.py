@@ -5,35 +5,48 @@ from .geometry import Vec3
 from .messages import (
     Alert,
     Anomaly,
+    Assignment,
     Detection,
+    EoContact,
     GnssFix,
     Heartbeat,
     IntegrityLevel,
+    MapMatchFix,
+    Mission,
     NavIntegrityEvent,
     PoseEstimate,
+    Sector,
+    Setpoint,
     Severity,
     TaskRequest,
     VioDelta,
 )
 from .topics import (
     ALL_TOPICS,
+    ASSIGNMENTS,
     EXT_ALERTS,
     EXT_DETECTIONS,
+    MISSION,
     NAV_INTEGRITY,
     NAV_POSE,
+    NAV_SETPOINT,
+    SENSOR_EO,
     SENSOR_GNSS,
+    SENSOR_MAPMATCH,
     SENSOR_VIO,
     SWARM_HEARTBEAT,
     TASK_REQUESTS,
     Topic,
 )
 
-CONTRACT_VERSION = "0.1"
+CONTRACT_VERSION = "0.2"
 
 __all__ = [
-    "ALL_TOPICS", "CONTRACT_VERSION", "EXT_ALERTS", "EXT_DETECTIONS", "NAV_INTEGRITY", "NAV_POSE",
-    "SENSOR_GNSS", "SENSOR_VIO", "SWARM_HEARTBEAT", "TASK_REQUESTS",
-    "Alert", "Anomaly", "Detection", "Extension", "ExtensionContext", "GnssFix", "Health", "Heartbeat",
-    "IntegrityLevel", "Logger", "Manifest", "NavIntegrityEvent", "PoseEstimate", "Severity",
-    "TaskRequest", "Topic", "Vec3", "VioDelta",
+    "ALL_TOPICS", "ASSIGNMENTS", "CONTRACT_VERSION", "EXT_ALERTS", "EXT_DETECTIONS", "MISSION",
+    "NAV_INTEGRITY", "NAV_POSE", "NAV_SETPOINT", "SENSOR_EO", "SENSOR_GNSS", "SENSOR_MAPMATCH",
+    "SENSOR_VIO", "SWARM_HEARTBEAT", "TASK_REQUESTS",
+    "Alert", "Anomaly", "Assignment", "Detection", "EoContact", "Extension", "ExtensionContext",
+    "GnssFix", "Health", "Heartbeat", "IntegrityLevel", "Logger", "MapMatchFix", "Manifest", "Mission",
+    "NavIntegrityEvent", "PoseEstimate", "Sector", "Setpoint", "Severity", "TaskRequest", "Topic", "Vec3",
+    "VioDelta",
 ]

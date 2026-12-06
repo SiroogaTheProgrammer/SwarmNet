@@ -1,8 +1,8 @@
-"""Communications & security (B3). Lands in P2.
+"""Communications (B3): bridges a node's local bus onto the swarm mesh.
 
-Planned: a transport-agnostic mesh port (simulated link, Wi-Fi mesh, LoRa) that
-bridges node buses, with mutually authenticated encrypted links, per-node
-identities, replay protection and message priority classes.
+P2-sim state: the bridge and the ``Transport`` port exist; the simulator provides
+a lossy multi-hop radio. Still to come for real links: serialisation, mutual
+authentication and encryption, replay protection, priority classes.
 
 Reuse from the legacy branch (legacy/swarm-balancer):
   * python/swarm/runtime/protocol.py - TLS 1.3 mutual auth with pinned peers and
@@ -10,3 +10,7 @@ Reuse from the legacy branch (legacy/swarm-balancer):
   * python/swarm/deploy/identities.py, bundle.py - per-device identities and
     signed, encrypted update bundles.
 """
+
+from .bridge import CommsBridge, Envelope, Transport
+
+__all__ = ["CommsBridge", "Envelope", "Transport"]

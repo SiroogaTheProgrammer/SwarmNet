@@ -17,14 +17,22 @@ dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 swarmnet-sim = "swarmnet.sim.__main__:main"
+swarmnet-viewer = "swarmnet.ground.viewer.__main__:main"
 
 # Third-party extensions register themselves here; the runtime discovers them
 # without the backbone ever importing them.
 [project.entry-points."swarmnet.extensions"]
 hello = "swarmnet.extensions.hello:HelloExtension"
+gnss_observer = "swarmnet.extensions.gnss_mapping:GnssObserver"
+gnss_mapper = "swarmnet.extensions.gnss_mapping:GnssMapper"
+small_uav_detector = "swarmnet.extensions.small_uav:SmallUavDetector"
+bearing_triangulator = "swarmnet.extensions.small_uav:BearingTriangulator"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"swarmnet.ground.viewer" = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
