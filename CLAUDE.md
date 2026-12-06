@@ -1,0 +1,24 @@
+# SwarmNet: notes for AI assistants
+
+Read `README.md`, `docs/ARCHITECTURE.md` and `docs/EXTENSION_CONTRACT.md` first. The original project brief is `docs/MEGA_PROMPT.md`.
+
+## Commands
+- `pip install -e ".[dev]"` (use `.venv/`)
+- `pytest`: unit, architecture and scenario tests. Must pass before any commit.
+- `ruff check .`
+- `python -m swarmnet.sim scenarios --compare -v`: scenario battery (single-drone and swarm); exit 1 on a failed check.
+- `python -m swarmnet.sim scenarios/swarm_contested.toml --record out/swarm_contested.json` then `python -m swarmnet.ground.viewer out/swarm_contested.json`: record and replay a swarm run.
+- `python -m swarmnet.sim.swarm.live scenarios/swarm_cyber.toml --speed 5 --demo-users`: live run with operator login (password + TOTP code) and commands; add `--self-signed` for HTTPS.
+- `python tools/train_uav_classifier.py`: retrain the small-UAV classifier (writes `extensions/small_uav/model.json`); `--check` evaluates the committed model. Retrain whenever the EO renderer or `track_features` changes.
+
+## Invariants
+- Dependency rule (enforced by `tests/test_architecture.py`): extensions -> contracts only; backbone -> contracts; ground -> backbone + contracts; sim -> ground + backbone + contracts. Never weaken the test to make an import pass.
+- `contracts`, `backbone` and `ground` are standard-library only. The one exception (`cryptography` in `backbone/comms/security.py`, ADR 0004) is listed in `THIRD_PARTY_EXCEPTIONS`; adding another needs the owner's approval and an ADR.
+- Messages on a node's bus can come from other nodes: on-drone consumers check `node_id`. The bridge's accept list keeps drones need-to-know.
+- Fused estimates and the navigation filter report an honest sigma (tested). Swarm checks test "truth within k·σ". Check new swarm behaviour across several seeds, not one.
+- Operator actions go through `GroundStation.command`/`approve`/`reject` (role check + audit). Never add a path that bypasses them.
+- Any change to `contracts/` bumps `CONTRACT_VERSION` and adds a changelog line in `docs/EXTENSION_CONTRACT.md`.
+- Backbone code reads time only from an injected `Clock`. Sims are deterministic for a given seed.
+- Every new behaviour gets a scenario (`scenarios/*.toml` with `[checks]`) or a unit test. Attack behaviour exists only in simulation.
+- Be honest about limits: document blind spots as tests (see `test_slow_drag_below_drift_bound_is_a_known_blind_spot`).
+- Work in phases (`docs/ROADMAP.md`); scaffold one phase at a time.

@@ -1,0 +1,16 @@
+description = "Jammer denies GNSS from t=60s to t=150s. Drone must continue on VIO and re-admit GNSS after."
+duration = 240.0
+
+[[faults]]
+kind = "gnss_jam"
+start = 60.0
+end = 150.0
+
+[[extensions]]
+spec = "hello"
+
+[checks]
+detect_within_s = 3.0
+max_false_alarms = 0
+max_error_m = 15.0
+max_final_error_m = 5.0

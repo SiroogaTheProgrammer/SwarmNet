@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SwarmNet Ops</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">◆</span>
+      <div>
+        <div class="title" id="scn-name">SwarmNet Ops</div>
+        <div class="subtitle" id="scn-desc">Load a recording to begin.</div>
+      </div>
+    </div>
+    <div class="mode" role="group" aria-label="View mode">
+      <button id="mode-truth" class="seg active" title="Simulation truth: where everything really is">Truth</button>
+      <button id="mode-ground" class="seg" title="What the ground station actually knows">Ground picture</button>
+    </div>
+    <label class="file-btn">Open replay…<input type="file" id="file" accept=".json,application/json" hidden></label>
+  </header>
+
+  <main class="layout">
+    <section class="map-wrap">
+      <canvas id="map" aria-label="Operational map"></canvas>
+      <div class="map-hud" id="hud"></div>
+      <div class="tooltip" id="tooltip" hidden></div>
+      <div class="legend" id="legend"></div>
+    </section>
+
+    <aside class="side">
+      <section class="panel">
+        <h2>Fleet</h2>
+        <table class="fleet">
+          <thead><tr><th>Drone</th><th>Nav</th><th>Sources</th><th>Link</th><th>Task</th><th>Batt</th><th id="err-h">Err</th></tr></thead>
+          <tbody id="fleet"></tbody>
+        </table>
+      </section>
+      <section class="panel" id="control" hidden>
+        <h2>Control <span id="session" class="filters"></span></h2>
+        <form id="login" class="login" hidden>
+          <input id="l-user" autocomplete="username" placeholder="user" aria-label="User">
+          <input id="l-pass" type="password" autocomplete="current-password" placeholder="password" aria-label="Password">
+          <input id="l-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code" aria-label="Authenticator code" class="code">
+          <button type="submit">Log in</button>
+          <span id="l-msg" class="msg"></span>
+        </form>
+        <div id="cmds" class="cmds" hidden>
+          <span id="sel-label" class="muted">Select a drone in the fleet table</span>
+          <button data-cmd="rtb">Return to base</button>
+          <button data-cmd="resume">Resume</button>
+          <button data-cmd="declare_lost" class="danger">Declare lost</button>
+          <button id="pause" class="ghost">Pause sim</button>
+          <span id="c-msg" class="msg"></span>
+        </div>
+        <div id="tasks" class="tasks"></div>
+        <details class="audit"><summary>Audit log</summary><ol id="audit"></ol></details>
+      </section>
+      <section class="panel">
+        <h2>Ground picture</h2>
+        <div id="estimates" class="estimates"></div>
+      </section>
+      <section class="panel layers">
+        <h2>Layers</h2>
+        <div id="layers" class="chips"></div>
+      </section>
+      <section class="panel grow">
+        <h2>Events <span class="filters"><label><input type="checkbox" id="f-info" checked> info</label></span></h2>
+        <ol id="events" class="events"></ol>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="transport">
+    <button id="play" class="play" aria-label="Play">▶</button>
+    <select id="speed" aria-label="Playback speed">
+      <option value="1">1×</option><option value="5">5×</option><option value="10" selected>10×</option>
+      <option value="20">20×</option><option value="50">50×</option>
+    </select>
+    <div class="scrub">
+      <canvas id="marks"></canvas>
+      <input type="range" id="scrubber" min="0" max="1000" value="0" step="1" aria-label="Time">
+    </div>
+    <div class="clock" id="clock">00:00 / 00:00</div>
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>
