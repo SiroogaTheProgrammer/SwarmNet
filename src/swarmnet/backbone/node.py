@@ -7,18 +7,22 @@ Sensors come in on the bus (from drivers or the simulator); setpoints go out.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
 from swarmnet.contracts import (
     ASSIGNMENTS,
+    COMMANDS,
     EXT_ALERTS,
     EXT_DETECTIONS,
     MISSION,
     NAV_INTEGRITY,
     NAV_POSE,
+    SENSOR_MAPMATCH,
     SWARM_HEARTBEAT,
     TASK_REQUESTS,
+    Command,
     Heartbeat,
     PoseEstimate,
     Vec3,
@@ -26,6 +30,7 @@ from swarmnet.contracts import (
 
 from .comms import CommsBridge, Transport
 from .navigation import NavConfig, NavigationEstimator
+from .navigation.mapmatch import MapMatcher, ReferenceMap
 from .platform import Bus, Clock, ExtensionRuntime
 from .swarm import Guidance, Membership, Tasking
 
@@ -40,7 +45,7 @@ DRONE_UPLINK = {
     TASK_REQUESTS: 0.0,
 }
 # What a drone accepts from the mesh onto its own bus (need to know).
-DRONE_ACCEPT = (SWARM_HEARTBEAT, ASSIGNMENTS, MISSION)
+DRONE_ACCEPT = (SWARM_HEARTBEAT, ASSIGNMENTS, MISSION, COMMANDS)
 # Held while the ground is out of reach and delivered later (store and forward).
 DRONE_RELIABLE = (NAV_INTEGRITY, EXT_DETECTIONS, EXT_ALERTS)
 GROUND_ID = 0
@@ -56,6 +61,7 @@ class DroneConfig:
     speed: float = 12.0
     nav: NavConfig = field(default_factory=NavConfig)
     extensions: tuple[tuple[str, dict[str, Any]], ...] = ()
+    reference_map: ReferenceMap | None = None  # on-board imagery for visual map-matching
 
 
 class DroneNode:
@@ -74,12 +80,16 @@ class DroneNode:
         for spec, ext_cfg in cfg.extensions:
             self.runtime.load(spec, ext_cfg)
         self.runtime.activate_all()
+        self.matcher = MapMatcher(cfg.reference_map) if cfg.reference_map is not None else None
         self.battery = 1.0
         self.pose: PoseEstimate | None = None
         self._seq = 0
         self._last_hb = -1e9
         self.bus.subscribe(NAV_POSE, self._on_pose)
         self.bus.subscribe(SWARM_HEARTBEAT, lambda hb: self.membership.on_heartbeat(hb, clock.now()))
+        self.bus.subscribe(COMMANDS, self._on_command)
+        self._seen_commands: set[int] = set()
+        self.executed: list[Command] = []  # audit trail of commands this drone acted on
 
     @property
     def capabilities(self) -> tuple[str, ...]:
@@ -92,18 +102,53 @@ class DroneNode:
         if pose.node_id == self.node_id:
             self.pose = pose
 
+    def on_camera(self, image: list[list[float]], stamp: float) -> None:
+        """Downward camera frame -> visual map-matching -> position fix on the bus."""
+        if self.matcher is None or not self.cfg.nav.use_map_matching:
+            return
+        var = self.nav.var
+        fix = self.matcher.match(image, self.nav.pos, math.sqrt(max(var.x, var.y, 0.0)), stamp)
+        if fix is not None:
+            self.bus.publish(SENSOR_MAPMATCH, fix)
+
+    def _on_command(self, c: Command) -> None:
+        """Act on an operator command. Authenticity is the transport's job (signed frames);
+        here: only the ground issues commands, each one is executed once."""
+        if c.node_id != GROUND_ID or c.command_id in self._seen_commands:
+            return
+        everyone = c.command == "declare_lost"  # every drone must shrink its quorum base
+        if not everyone and c.target not in (0, self.node_id):
+            return
+        self._seen_commands.add(c.command_id)
+        now = self.clock.now()
+        if c.command == "declare_lost":
+            if c.target != self.node_id:
+                self.membership.forget(c.target)
+        elif c.command == "rtb":
+            self.guidance.return_to_base()
+        elif c.command == "resume":
+            self.guidance.resume()
+        elif c.command == "investigate" and c.position is not None:
+            radius, duration = c.args.get("radius_m", 300.0), c.args.get("duration_s", 120.0)
+            self.guidance.loiter(c.position, radius, now + duration)
+        else:
+            return
+        self.executed.append(c)
+
     def tick(self, now: float) -> None:
         """Periodic work: heartbeat, failure detection, allocation (if leader), outbox flush."""
         self.membership.tick(now)
         self.bridge.flush()
+        self.tasking.available = self.guidance.override is None
         if now - self._last_hb >= self.cfg.heartbeat_interval_s:
             self._last_hb = now
             self._seq += 1
             self.bus.publish(SWARM_HEARTBEAT, Heartbeat(
                 now, self.node_id, self._seq, self.cfg.priority, self.battery,
                 float(len(self.tasking.own_sectors())), self.capabilities,
-                self.pose.position if self.pose else self.cfg.home))
+                self.pose.position if self.pose else self.cfg.home, self.tasking.available))
         self.tasking.tick(now)
+        self.runtime.tick(now)
 
     def shutdown(self) -> None:
         self.runtime.shutdown_all()

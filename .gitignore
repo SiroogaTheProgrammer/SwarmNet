@@ -29,3 +29,6 @@ credentials/
 .vscode/
 *.swp
 .DS_Store
+
+# ground-station operator accounts
+*.users.json

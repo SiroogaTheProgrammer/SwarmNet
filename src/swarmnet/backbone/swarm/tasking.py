@@ -41,6 +41,7 @@ class Tasking:
         self.table: dict[int, int] = {}  # sector_id -> assignee
         self.epoch = 0
         self.own_position = Vec3()
+        self.available = True  # False while an operator override has this drone busy
         self._last_publish = -1e9
         self.changes = 0  # how often our own sector list changed (for telemetry)
         self._own: tuple[int, ...] = ()
@@ -88,7 +89,11 @@ class Tasking:
     # ------------------------------------------------------------------ allocation
     def _allocate(self) -> bool:
         assert self.mission is not None
-        live = self.membership.live_members()
+        # Workers: live members not busy with an operator override. Busy drones still count
+        # for quorum, but their sectors go to someone who can fly them.
+        live = [m for m in self.membership.live_members() if self._is_available(m)]
+        if not live:
+            return False
         sectors = {s.sector_id: s for s in self.mission.sectors}
         before = dict(self.table)
         self.table = {sid: a for sid, a in self.table.items() if a in live and sid in sectors}
@@ -116,6 +121,12 @@ class Tasking:
 
         self._note_own()
         return self.table != before
+
+    def _is_available(self, member: int) -> bool:
+        if member == self.node_id:
+            return self.available
+        hb = self.membership.heartbeat_of(member)
+        return hb.available if hb is not None else True
 
     def _position_of(self, member: int) -> Vec3:
         if member == self.node_id:

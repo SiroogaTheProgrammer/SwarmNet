@@ -15,7 +15,8 @@ from typing import Any
 
 from swarmnet.contracts import Sector, Vec3
 
-_VEC_KEYS = {"position", "launch", "min", "max", "drag_mps", "ground_station", "area_min", "area_max"}
+_VEC_KEYS = {"position", "launch", "min", "max", "drag_mps", "ground_station", "area_min", "area_max",
+             "wind_mps"}
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,30 @@ class Zone:
 
 
 @dataclass(frozen=True)
+class Attacker:
+    """A hostile radio on the ground. Only transmits into the swarm's own mesh (simulation)."""
+
+    position: Vec3
+    kind: str = "forge_rtb"  # forge_rtb | forge_assignment | replay
+    start: float = 0.0
+    end: float = math.inf
+    interval_s: float = 15.0
+    range_m: float = 900.0
+
+
+@dataclass(frozen=True)
+class OperatorAction:
+    """A scripted operator command (stands in for a human at the ground station)."""
+
+    at: float
+    command: str
+    target: int = 0
+    position: Vec3 | None = None
+    operator: str = "sim-operator"
+    role: str = "operator"
+
+
+@dataclass(frozen=True)
 class Failure:
     node: int
     at: float
@@ -81,9 +106,13 @@ class SwarmChecks:
     spoof_zone_within_sigma: float | None = None  # true spoofer within k * reported sigma (honesty)
     track_error_p50_m: float | None = None  # median error of small-UAV tracks
     min_tracks: int | None = None
+    track_precision_min: float | None = None  # share of track updates within 60 m of a real intruder
     max_guarded_error_m: float | None = None  # worst navigation error of integrity-protected drones
     reassign_within_s: float | None = None  # failed drone's sectors re-assigned within this time
     naive_worse_than_guarded: bool | None = None
+    attack_contained: bool | None = None  # no drone obeyed a forged command, no forged table adopted
+    attack_effective: bool | None = None  # (insecure runs) the attack did take effect
+    task_investigated: bool | None = None  # an extension's task request was approved and flown
 
 
 @dataclass(frozen=True)
@@ -105,10 +134,21 @@ class SwarmScenario:
     gnss_sigma_v: float = 3.0
     gnss_cn0_dbhz: float = 42.0
     gnss_loss_cn0_dbhz: float = 28.0
-    mapmatch_sigma: float = 4.0
+    mapmatch_sigma: float = 4.0  # only for mapmatch_mode = "model"
+    eo_mode: str = "pixels"  # "pixels": rendered chips + pixel classifier; "contacts": pre-classified
+    mapmatch_mode: str = "image"  # "image": render camera + real NCC matching; "model": noisy-truth stand-in
     vio_sigma: float = 0.02
     vio_scale_error: float = 0.003
     battery_endurance_s: float = 1800.0
+    # flight physics
+    max_accel: float = 4.0  # [m/s^2]
+    velocity_tau_s: float = 0.8  # velocity controller time constant
+    wind_mps: Vec3 = Vec3()
+    wind_drag: float = 0.15  # [1/s]: how strongly the airframe is pushed toward the wind velocity
+    gust_sigma: float = 0.0  # [m/s]
+    gust_tau_s: float = 5.0
+    imu_sigma: float = 0.05  # accelerometer white noise [m/s^2]
+    imu_bias_walk: float = 0.002  # accelerometer bias random walk [m/s^2 / sqrt(s)]
     radio: Radio = field(default_factory=Radio)
     nav: dict[str, Any] = field(default_factory=dict)
     drones: tuple[DroneSpec, ...] = ()
@@ -117,6 +157,10 @@ class SwarmScenario:
     spoofers: tuple[Spoofer, ...] = ()
     intruders: tuple[Intruder, ...] = ()
     failures: tuple[Failure, ...] = ()
+    attackers: tuple[Attacker, ...] = ()
+    operator: tuple[OperatorAction, ...] = ()
+    secure_comms: bool = False
+    auto_approve_tasks_after_s: float | None = None  # None: tasks wait for a human
     drone_extensions: tuple[tuple[str, dict[str, Any]], ...] = ()
     ground_extensions: tuple[tuple[str, dict[str, Any]], ...] = ()
     checks: SwarmChecks = field(default_factory=SwarmChecks)
@@ -167,7 +211,7 @@ def load_swarm(path: str | Path) -> SwarmScenario:
         raise ValueError(f"{path.name}: not a swarm scenario (missing type = \"swarm\")")
     kw: dict[str, Any] = {}
     lists = {"drones": DroneSpec, "terrain": Zone, "jammers": Jammer, "spoofers": Spoofer,
-             "intruders": Intruder, "failures": Failure}
+             "intruders": Intruder, "failures": Failure, "attackers": Attacker, "operator": OperatorAction}
     exts: dict[str, list] = {"drone": [], "ground": []}
     for key, value in raw.items():
         if key in lists:

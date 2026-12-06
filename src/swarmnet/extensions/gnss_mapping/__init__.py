@@ -28,6 +28,7 @@ from swarmnet.contracts import (
     NAV_INTEGRITY,
     NAV_POSE,
     SENSOR_GNSS,
+    TASK_REQUESTS,
     Alert,
     Anomaly,
     Detection,
@@ -37,6 +38,7 @@ from swarmnet.contracts import (
     NavIntegrityEvent,
     PoseEstimate,
     Severity,
+    TaskRequest,
     Vec3,
 )
 
@@ -178,15 +180,16 @@ class GnssMapper(Extension):
     manifest = Manifest(
         name="gnss_mapper",
         version="0.1.0",
-        contract="0.2",
+        contract="0.3",
         description="Ground side of E2: locate jammers and spoofing zones from all drones' reports.",
         consumes=(EXT_DETECTIONS,),
-        produces=(EXT_DETECTIONS, EXT_ALERTS),
+        produces=(EXT_DETECTIONS, EXT_ALERTS, TASK_REQUESTS),
         capabilities=("gnss.interference_map",),
         config_schema={"fit_interval_s": 10.0, "min_samples": 6, "cluster_link_m": 1200.0,
                        "max_samples": 120, "max_rms_db": 3.0, "loss_threshold_db": 14.0,
                        "nominal_cn0_dbhz": 42.0,
-                       "min_onset_spread_m": 150.0, "prior_zone_radius_m": 300.0},
+                       "min_onset_spread_m": 150.0, "prior_zone_radius_m": 300.0,
+                       "survey_request_sigma_m": 60.0, "survey_request_interval_s": 120.0},
     )
 
     def configure(self, ctx) -> None:
@@ -197,7 +200,13 @@ class GnssMapper(Extension):
         self._last_fit = -1e9
         self._dirty = False
         self._ids: dict[str, list[tuple[int, Vec3]]] = {KIND_JAMMER: [], KIND_SPOOF_ZONE: []}
+        self._last_request: dict[int, float] = {}
         ctx.subscribe(EXT_DETECTIONS, self._on_detection)
+        ctx.every(ctx.config["fit_interval_s"], self._on_timer)
+
+    def _on_timer(self) -> None:
+        if self._dirty:
+            self._fit(self.ctx.now())
 
     def _on_detection(self, d: Detection) -> None:
         if d.node_id == self.ctx.node_id or d.position is None:
@@ -215,8 +224,6 @@ class GnssMapper(Extension):
         elif d.kind == KIND_SPOOF_ONSET:
             self._onsets.append(d.position)
             self._dirty = True
-        if self._dirty and d.stamp - self._last_fit >= self.ctx.config["fit_interval_s"]:
-            self._fit(d.stamp)
 
     def _stable_id(self, kind: str, pos: Vec3) -> tuple[int, bool]:
         known = self._ids[kind]
@@ -247,6 +254,16 @@ class GnssMapper(Extension):
                 position=pos, sigma=Vec3(sigma, sigma, 0.0),
                 attributes={"cluster": cid, "power_db": power, "denial_radius_m": radius,
                             "samples": len(samples), "rms_db": rms, "ttl_s": 300.0}))
+            if (sigma > cfg["survey_request_sigma_m"]
+                    and now - self._last_request.get(cid, -1e9) >= cfg["survey_request_interval_s"]):
+                # Poor geometry: ask for a drone to circle the estimate and collect samples
+                # from all sides. A human approves it at the ground station.
+                self._last_request[cid] = now
+                ctx.publish(TASK_REQUESTS, TaskRequest(
+                    now, ctx.node_id, self.manifest.name, "gnss.observe", priority=1, position=pos,
+                    ttl_s=cfg["survey_request_interval_s"],
+                    details={"reason": f"jammer J{cid} only known to ±{sigma:.0f} m",
+                             "radius_m": radius + 150}))
             if new:
                 ctx.publish(EXT_ALERTS, Alert(now, ctx.node_id, self.manifest.name, Severity.WARNING,
                                               f"GNSS jammer located near ({pos.x:.0f}, {pos.y:.0f}) "

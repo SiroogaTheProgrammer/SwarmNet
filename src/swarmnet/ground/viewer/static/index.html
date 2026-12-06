@@ -38,6 +38,25 @@
           <tbody id="fleet"></tbody>
         </table>
       </section>
+      <section class="panel" id="control" hidden>
+        <h2>Control <span id="session" class="filters"></span></h2>
+        <form id="login" class="login" hidden>
+          <input id="l-user" autocomplete="username" placeholder="user" aria-label="User">
+          <input id="l-pass" type="password" autocomplete="current-password" placeholder="password" aria-label="Password">
+          <button type="submit">Log in</button>
+          <span id="l-msg" class="msg"></span>
+        </form>
+        <div id="cmds" class="cmds" hidden>
+          <span id="sel-label" class="muted">Select a drone in the fleet table</span>
+          <button data-cmd="rtb">Return to base</button>
+          <button data-cmd="resume">Resume</button>
+          <button data-cmd="declare_lost" class="danger">Declare lost</button>
+          <button id="pause" class="ghost">Pause sim</button>
+          <span id="c-msg" class="msg"></span>
+        </div>
+        <div id="tasks" class="tasks"></div>
+        <details class="audit"><summary>Audit log</summary><ol id="audit"></ol></details>
+      </section>
       <section class="panel">
         <h2>Ground picture</h2>
         <div id="estimates" class="estimates"></div>

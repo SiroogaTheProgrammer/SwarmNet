@@ -83,16 +83,32 @@ def test_dependency_rule() -> None:
     assert not violations, "dependency rule violated:\n" + "\n".join(violations)
 
 
+# The only third-party imports allowed in core layers: each one confined to a single file,
+# approved by the project owner and justified by an ADR. Do not add entries without both.
+THIRD_PARTY_EXCEPTIONS = {
+    "swarmnet/backbone/comms/security.py": {"cryptography"},  # docs/adr/0004-crypto-dependency.md
+}
+
+
 def test_core_layers_are_stdlib_only() -> None:
     """contracts, backbone and ground must run on a bare computer (no pip installs)."""
     bad = []
     for layer in ("contracts", "backbone", "ground"):
         for path in (PKG / layer).rglob("*.py"):
+            allowed = THIRD_PARTY_EXCEPTIONS.get(path.relative_to(SRC).as_posix(), set())
             for imp in _imports(path):
                 top = imp.split(".")[0]
-                if top not in sys.stdlib_module_names and top != "swarmnet":
+                if top not in sys.stdlib_module_names and top != "swarmnet" and top not in allowed:
                     bad.append(f"{path.relative_to(SRC)}: {imp}")
     assert not bad, "third-party imports in core layers:\n" + "\n".join(bad)
+
+
+def test_third_party_exceptions_stay_narrow() -> None:
+    """Every exception must point at a file that exists and an ADR that exists."""
+    root = SRC.parent
+    for rel in THIRD_PARTY_EXCEPTIONS:
+        assert (SRC / rel).is_file(), f"exception for missing file {rel}"
+    assert (root / "docs" / "adr" / "0004-crypto-dependency.md").is_file()
 
 
 def test_rule_catches_violation(tmp_path: Path) -> None:

@@ -98,6 +98,7 @@ class Recorder:
                 "queued": len(node.bridge.outbox),
                 "sec": list(node.tasking.own_sectors()),
                 "prog": round(node.guidance.progress, 2),
+                "mode": node.guidance.mode,
                 "sx": _r(sp.x), "sy": _r(sp.y),
                 "cn0": _r(sim.sensors[nid].last_cn0),
                 "spoof": _r(sim.sensors[nid].spoof_offset.norm_h()),
@@ -148,11 +149,21 @@ class Recorder:
         out = {"meta": self.meta, "static": self.static, "frames": self.frames,
                "events": sorted(self.events, key=lambda e: e["t"])}
         if result is not None:
+            out["tasks"] = [{"id": t.task_id, "status": t.status, "requester": t.request.requester,
+                             "capability": t.request.capability,
+                             "reason": str(t.request.details.get("reason", "")), "by": t.decided_by,
+                             "drone": t.assigned_to, "t": _r(t.request.stamp)} for t in result.tasks]
+            out["audit"] = [{"t": _r(a.t), "operator": a.operator, "role": a.role, "action": a.action,
+                             "target": a.target, "allowed": a.allowed, "detail": a.detail}
+                            for a in result.audit]
             out["summary"] = {
                 "max_error": {str(k): _r(v) for k, v in result.max_error.items()},
                 "naive": sorted(result.naive),
                 "radio": {"delivered": result.radio_delivered, "dropped": result.radio_dropped},
                 "reassign_latency": {str(k): v for k, v in result.reassign_latency.items()},
+                "attack_frames": result.attack_frames,
+                "security_rejected": result.security_rejected,
+                "forged_obeyed": [list(x) for x in result.forged_obeyed],
             }
         return out
 

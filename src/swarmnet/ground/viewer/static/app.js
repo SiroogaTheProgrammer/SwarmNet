@@ -25,6 +25,11 @@ const state = {
   run: null, t: 0, playing: false, speed: 10, mode: "truth", selected: null,
   layers: Object.fromEntries(LAYERS.map((l) => [l.id, l.on])),
   view: { cx: 1000, cy: 1000, scale: 0.3 }, lastTs: null, eventsRendered: -1,
+  live: false, token: null, user: null, role: null, next: 0, follow: true, tasks: [], audit: [], paused: false,
+};
+const store = {
+  get(k) { try { return sessionStorage.getItem(k); } catch (_) { return null; } },
+  set(k, v) { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch (_) { /* private mode */ } },
 };
 
 // ------------------------------------------------------------------ loading
@@ -32,14 +37,80 @@ async function boot() {
   buildLayerChips();
   buildLegend();
   bindUi();
-  try {
-    const res = await fetch("run.json", { cache: "no-store" });
-    if (res.ok) load(await res.json());
-  } catch (_) { /* opened from file:// - use the picker */ }
+  state.token = store.get("swarmnet-token");
+  let liveProbe = null;
+  try { liveProbe = await fetch("api/state?since=0", { headers: authHeaders(), cache: "no-store" }); } catch (_) { /* file:// */ }
+  if (liveProbe && (liveProbe.status === 200 || liveProbe.status === 401)) {
+    state.live = true;
+    $("control").hidden = false;
+    if (liveProbe.status === 200) onLiveState(await liveProbe.json()); else showLogin();
+    setInterval(poll, 500);
+  } else {
+    try {
+      const res = await fetch("run.json", { cache: "no-store" });
+      if (res.ok) load(await res.json());
+    } catch (_) { /* opened from file:// - use the picker */ }
+  }
   requestAnimationFrame(tick);
 }
 
-function load(run) {
+// ------------------------------------------------------------------ live mode
+function authHeaders() { return state.token ? { Authorization: "Bearer " + state.token } : {}; }
+function showLogin(msg) {
+  $("login").hidden = false; $("cmds").hidden = true; $("session").textContent = "";
+  $("l-msg").textContent = msg || "Log in to watch and command the live swarm.";
+}
+async function poll() {
+  if (!state.token) return;
+  try {
+    const res = await fetch(`api/state?since=${state.next}`, { headers: authHeaders(), cache: "no-store" });
+    if (res.status === 401) { state.token = null; store.set("swarmnet-token", null); showLogin("Session expired."); return; }
+    if (res.ok) onLiveState(await res.json());
+  } catch (_) { /* server gone */ }
+}
+function onLiveState(st) {
+  state.user = st.user; state.role = st.role;
+  $("login").hidden = true; $("cmds").hidden = false;
+  $("session").textContent = `${st.user} (${st.role}) · ` ;
+  const out = document.createElement("a"); out.href = "#"; out.textContent = "log out";
+  out.onclick = async (e) => { e.preventDefault(); await api("api/logout", {}); state.token = null; store.set("swarmnet-token", null); showLogin(); };
+  $("session").appendChild(out);
+  if (st.meta && !state.run) {
+    load({ meta: st.meta, static: st.static, frames: [], events: [] }, true);
+  }
+  if (!state.run) return;
+  state.run.frames.push(...st.frames);
+  state.next = st.next;
+  state.run.events = st.events;
+  state.tasks = st.tasks; state.audit = st.audit; state.paused = st.paused;
+  if (state.follow && state.run.frames.length) state.t = state.run.frames[state.run.frames.length - 1].t;
+  drawMarks(); renderEvents(true); renderControl();
+}
+async function api(path, body) {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, body: JSON.stringify(body) });
+  let data = {}; try { data = await res.json(); } catch (_) { /* empty */ }
+  return { ok: res.ok, status: res.status, data };
+}
+function renderControl() {
+  if (!state.run) return;
+  const canCommand = state.role === "operator" || state.role === "commander";
+  const sel = state.selected;
+  $("sel-label").textContent = sel != null ? `Drone D${sel}:` : (state.live ? "Select a drone in the fleet table" : "Replay: read-only");
+  document.querySelectorAll("#cmds button[data-cmd]").forEach((b) => { b.disabled = !state.live || !canCommand || sel == null; });
+  $("pause").disabled = !state.live || !canCommand;
+  $("pause").textContent = state.paused ? "Resume sim" : "Pause sim";
+  if (state.live && !canCommand) $("c-msg").textContent = "Viewer role: watch only.";
+  else if ($("c-msg").textContent === "Viewer role: watch only.") $("c-msg").textContent = "";
+  const tasks = state.tasks || [];
+  $("tasks").innerHTML = tasks.length ? tasks.slice(-6).reverse().map((t) => `<div class="task"><span>#${t.id} ${escapeHtml(t.capability)} <span class="why">${escapeHtml(t.reason || t.requester)}</span></span>` +
+    (t.status === "pending" && state.live
+      ? `<span><button data-task="${t.id}" data-ok="1" ${canCommand ? "" : "disabled"}>Approve</button> <button data-task="${t.id}" data-ok="0" ${canCommand ? "" : "disabled"}>Reject</button></span>`
+      : `<span class="badge ${t.status === "approved" ? "b-ok" : t.status === "rejected" ? "b-mute" : "b-warn"}">${t.status}${t.drone != null ? " → D" + t.drone : ""}</span>`) + `</div>`).join("")
+    : `<div class="empty">No task requests from extensions.</div>`;
+  $("audit").innerHTML = (state.audit || []).slice().reverse().map((a) => `<li class="${a.allowed ? "" : "refused"}">${fmt(a.t)} ${escapeHtml(a.operator)} (${a.role}): ${escapeHtml(a.action)}${a.target ? " D" + a.target : ""}${a.allowed ? "" : " — REFUSED: " + escapeHtml(a.detail)}</li>`).join("") || "<li class='muted'>empty</li>";
+}
+
+function load(run, keepLive) {
   state.run = run;
   state.t = 0;
   state.colors = {};
@@ -50,7 +121,13 @@ function load(run) {
   fitView();
   drawMarks();
   renderEvents(true);
-  state.playing = true;
+  if (!keepLive) {
+    state.tasks = run.tasks || []; state.audit = run.audit || [];
+    $("control").hidden = !(run.tasks?.length || run.audit?.length);
+    $("login").hidden = true; $("cmds").hidden = false;
+    renderControl();
+  }
+  state.playing = !state.live;
   updatePlayButton();
 }
 
@@ -148,6 +225,7 @@ function draw() {
     return;
   }
   const run = state.run, t = state.t, L = state.layers, truth = state.mode === "truth";
+  if (!run.frames.length) return;
   const fr = frameAt(t), cur = fr.a;
   const [x0, y0, x1, y1] = run.meta.area;
 
@@ -299,7 +377,7 @@ function draw() {
 
 // ------------------------------------------------------------------ side panels
 function renderFleet() {
-  if (!state.run) return;
+  if (!state.run || !state.run.frames.length) return;
   const fr = frameAt(state.t), cur = fr.a, truth = state.mode === "truth";
   $("err-h").textContent = truth ? "Err" : "Stale";
   const rows = cur.d.map((d0) => {
@@ -313,7 +391,8 @@ function renderFleet() {
     const err = truth ? Math.hypot(d.ex - d.tx, d.ey - d.ty) : d.stale;
     const errTxt = err == null ? "—" : truth ? `${err.toFixed(1)} m` : `${err.toFixed(0)} s`;
     const errCls = truth ? (err > 10 ? "b-bad" : err > 4 ? "b-warn" : "b-ok") : (err > 5 ? "b-warn" : "b-ok");
-    const secs = (truth ? d.sec : d.gsec).map((s) => "S" + s).join(" ") || "—";
+    let secs = (truth ? d.sec : d.gsec).map((s) => "S" + s).join(" ") || "—";
+    if (d.alive && (d.mode === "rtb" || d.mode === "investigate")) secs += ` <span class="badge b-warn mode-b">${d.mode.toUpperCase()}</span>`;
     return `<tr data-id="${d.id}" class="${d.alive ? "" : "dead"} ${state.selected === d.id ? "sel" : ""}">
       <td><span class="dot" style="background:${state.colors[d.id]}"></span>D${d.id}${d.lead && d.quorum ? " ★" : ""}${naive ? ` <span class="badge b-mute">naive</span>` : ""}</td>
       <td>${d.alive ? `<span class="badge ${lvl.cls}">${lvl.name}</span>` : `<span class="badge b-bad">LOST</span>`}</td>
@@ -325,7 +404,7 @@ function renderFleet() {
 }
 
 function renderEstimates() {
-  if (!state.run) return;
+  if (!state.run || !state.run.frames.length) return;
   const cur = frameAt(state.t).a;
   const name = { "gnss.jammer": "GNSS jammer", "gnss.spoof_zone": "Spoofing zone", "uav.track": "Small UAV" };
   const items = cur.est.map((e) => {
@@ -350,7 +429,7 @@ function renderEvents(force) {
   if (!state.run) return;
   const showInfo = $("f-info").checked;
   const evs = state.run.events.filter((e) => showInfo || e.sev !== "info");
-  const pastCount = evs.filter((e) => e.t <= state.t).length;
+  const pastCount = evs.filter((e) => e.t <= state.t).length + (state.live ? evs.length * 1000 : 0);
   if (!force && pastCount === state.eventsRendered) return;
   state.eventsRendered = pastCount;
   const ol = $("events");
@@ -394,9 +473,17 @@ function setMode(m) {
   document.querySelectorAll(".chip.truth").forEach((b) => { b.disabled = m !== "truth"; });
 }
 function bindUi() {
-  $("play").onclick = () => { state.playing = !state.playing; updatePlayButton(); };
+  $("play").onclick = () => {
+    if (state.live) { state.follow = true; return; }
+    state.playing = !state.playing; updatePlayButton();
+  };
   $("speed").onchange = (e) => { state.speed = +e.target.value; };
-  $("scrubber").oninput = (e) => { if (state.run) { state.t = (+e.target.value / 1000) * state.run.meta.duration; renderEvents(true); } };
+  $("scrubber").oninput = (e) => {
+    if (!state.run) return;
+    state.t = (+e.target.value / 1000) * state.run.meta.duration;
+    if (state.live) { const last = state.run.frames.at(-1); state.follow = last ? state.t >= last.t - 1 : true; }
+    renderEvents(true);
+  };
   $("mode-truth").onclick = () => setMode("truth");
   $("mode-ground").onclick = () => setMode("ground");
   $("f-info").onchange = () => renderEvents(true);
@@ -406,8 +493,33 @@ function bindUi() {
     b.classList.toggle("on", state.layers[b.dataset.layer]);
   };
   $("events").onclick = (e) => { const li = e.target.closest("li"); if (li) { state.t = +li.dataset.t; renderEvents(true); } };
-  $("fleet").onclick = (e) => { const tr = e.target.closest("tr"); if (tr) state.selected = state.selected === +tr.dataset.id ? null : +tr.dataset.id; };
-  $("file").onchange = async (e) => { const f = e.target.files[0]; if (f) load(JSON.parse(await f.text())); };
+  $("fleet").onclick = (e) => { const tr = e.target.closest("tr"); if (tr) { state.selected = state.selected === +tr.dataset.id ? null : +tr.dataset.id; renderControl(); } };
+  $("file").onchange = async (e) => { const f = e.target.files[0]; if (f) { state.live = false; load(JSON.parse(await f.text())); } };
+  $("login").onsubmit = async (e) => {
+    e.preventDefault();
+    const r = await api("api/login", { user: $("l-user").value, password: $("l-pass").value });
+    $("l-pass").value = "";
+    if (!r.ok) { $("l-msg").textContent = r.data.error || "login failed"; $("l-msg").className = "msg err"; return; }
+    state.token = r.data.token; store.set("swarmnet-token", state.token); state.next = 0; state.run = null;
+    poll();
+  };
+  $("cmds").onclick = async (e) => {
+    const b = e.target.closest("button[data-cmd]");
+    if (!b || state.selected == null) return;
+    const cmd = b.dataset.cmd;
+    if (cmd === "declare_lost" && !confirm(`Declare drone D${state.selected} lost? The swarm will stop counting it for quorum.`)) return;
+    const r = await api("api/command", { command: cmd, target: state.selected });
+    $("c-msg").textContent = r.ok ? `${cmd} sent to D${state.selected}` : `refused (${r.data.role || r.status})`;
+    $("c-msg").className = r.ok ? "msg" : "msg err";
+    poll();
+  };
+  $("pause").onclick = async () => { await api("api/pause", { paused: !state.paused }); poll(); };
+  $("tasks").onclick = async (e) => {
+    const b = e.target.closest("button[data-task]"); if (!b) return;
+    const r = await api("api/task", { task_id: +b.dataset.task, approve: b.dataset.ok === "1" });
+    $("c-msg").textContent = r.ok ? `task #${b.dataset.task} ${b.dataset.ok === "1" ? "approved" : "rejected"}` : "refused";
+    poll();
+  };
   window.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
     if (e.code === "Space") { e.preventDefault(); state.playing = !state.playing; updatePlayButton(); }
@@ -461,7 +573,7 @@ function hover(e) {
     `GNSS C/N0: ${d.cn0.toFixed(1)} dB-Hz${d.spoof > 0 ? `  (spoof offset ${d.spoof.toFixed(0)} m, truth)` : ""}`,
     `link: ${d.hops == null ? "none" : d.hops + " hop(s)"}${d.queued ? `, ${d.queued} msgs held` : ""}`,
     `sectors: ${(truth ? d.sec : d.gsec).join(", ") || "—"}  progress ${(d.prog * 100).toFixed(0)}%`,
-    `battery: ${(d.bat * 100).toFixed(0)}%`];
+    `battery: ${(d.bat * 100).toFixed(0)}%   mode: ${d.mode || "—"}`];
   tip.textContent = lines.join("\n");
   tip.hidden = false;
   tip.style.left = Math.min(px + 16, r.width - 280) + "px";
@@ -476,11 +588,11 @@ function tick(ts) {
   if (state.lastTs == null) state.lastTs = ts;
   const dt = Math.min(0.1, (ts - state.lastTs) / 1000);
   state.lastTs = ts;
-  if (state.run && state.playing) {
+  if (state.run && state.playing && !state.live) {
     state.t = Math.min(state.run.meta.duration, state.t + dt * state.speed);
     if (state.t >= state.run.meta.duration) { state.playing = false; updatePlayButton(); }
   }
-  if (state.run) {
+  if (state.run && state.run.frames.length) {
     $("scrubber").value = Math.round((state.t / state.run.meta.duration) * 1000);
     $("clock").textContent = `${fmt(state.t)} / ${fmt(state.run.meta.duration)}`;
     if (ts - lastPanel > 150) { lastPanel = ts; renderFleet(); renderEstimates(); renderEvents(false); }

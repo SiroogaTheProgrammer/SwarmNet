@@ -1,4 +1,4 @@
-# Extension contract (v0.2)
+# Extension contract (v0.3)
 
 An extension is a Python package that subclasses `swarmnet.contracts.Extension`. It imports **only** from `swarmnet.contracts`. Copy [`src/swarmnet/extensions/hello`](../src/swarmnet/extensions/hello/__init__.py) to start a new one.
 
@@ -47,6 +47,9 @@ Scenarios choose with `where = "drone"` or `where = "ground"`.
 | `ctx.log` | logger |
 | `ctx.subscribe(topic, cb)` | declared topics only |
 | `ctx.publish(topic, msg)` | declared topics only; the payload type is checked |
+| `ctx.every(interval_s, cb)` | run `cb` on a schedule (node clock); for periodic fusion, re-publishing, timeouts |
+
+Every callback is timed. `manifest.max_cpu_fraction` is CPU seconds per real-time second. Above it the extension shows as DEGRADED, and if the node enforces budgets, callbacks beyond the per-window allowance are shed.
 
 To make the swarm *do* something (move, re-task, add a sensor pass), publish a `TaskRequest`. The backbone decides whether and which drone does it. Extensions never command flight.
 
@@ -74,4 +77,5 @@ Record every change in the changelog below.
 ## Changelog
 
 - **0.1**: initial: sensors (`GnssFix`, `VioDelta`), `PoseEstimate`, `NavIntegrityEvent`, `Detection`, `Alert`, `TaskRequest`, `Heartbeat`.
+- **0.3**: sensors `ImuSample`, `EoChip`; operator `Command` on `ground/commands`; `Heartbeat.available`; `ExtensionContext.every` (timers); CPU budgets reported per extension. Additions only, so 0.1/0.2 extensions still load.
 - **0.2**: new sensors `MapMatchFix`, `EoContact`; `Setpoint`; ground-to-swarm intent `Mission`/`Sector`; swarm decisions `Assignment` (with `epoch`); `Detection.attributes`. New topics `sensors/mapmatch`, `sensors/eo_contacts`, `nav/setpoint`, `swarm/assignments`, `ground/mission`. All additions have defaults, so 0.1 extensions still load.

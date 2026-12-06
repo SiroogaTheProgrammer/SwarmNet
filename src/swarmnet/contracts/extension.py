@@ -35,7 +35,7 @@ class Manifest:
     produces: tuple[Topic, ...] = ()
     requires_sensors: tuple[str, ...] = ()  # e.g. ("sdr",), ("camera.eo",)
     capabilities: tuple[str, ...] = ()  # offered to task allocation, e.g. ("rf.geolocate",)
-    max_cpu_fraction: float = 0.25  # budget hint for the runtime (enforced from P3)
+    max_cpu_fraction: float = 0.25  # CPU seconds per real-time second; above it -> DEGRADED (or shed)
     config_schema: dict[str, Any] = field(default_factory=dict)  # key -> default value
 
 
@@ -62,6 +62,10 @@ class ExtensionContext(Protocol):
     def subscribe(self, topic: Topic[T], callback: Callable[[T], None]) -> None: ...
 
     def publish(self, topic: Topic[T], msg: T) -> None: ...
+
+    def every(self, interval_s: float, callback: Callable[[], None]) -> None:
+        """Run ``callback`` every ``interval_s`` seconds of node time (v0.3)."""
+        ...
 
 
 class Extension(ABC):  # noqa: B024 - every hook is optional; ABC marks intent

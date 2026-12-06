@@ -3,6 +3,11 @@
 It sends *intent* (a Mission), not waypoints. The swarm allocates sectors among
 itself and keeps working if the ground link drops; the station shows how stale
 each drone's information is instead of assuming it is current.
+
+Operators act through ``command`` (role-checked and written to an audit log
+whether allowed or refused) and through ``approve``/``reject`` of task requests
+raised by extensions. Commands are re-sent a few times because the mesh is
+lossy; drones execute each command id once.
 """
 
 from __future__ import annotations
@@ -14,23 +19,50 @@ from swarmnet.backbone.comms import CommsBridge, Transport
 from swarmnet.backbone.platform import Bus, Clock, ExtensionRuntime
 from swarmnet.contracts import (
     ASSIGNMENTS,
+    COMMANDS,
     EXT_ALERTS,
     EXT_DETECTIONS,
     MISSION,
     NAV_INTEGRITY,
     NAV_POSE,
     SWARM_HEARTBEAT,
+    TASK_REQUESTS,
     Alert,
     Assignment,
+    Command,
     Detection,
     Heartbeat,
     Mission,
     NavIntegrityEvent,
     PoseEstimate,
+    TaskRequest,
+    Vec3,
 )
 
 GROUND_ID = 0
-GROUND_DOWNLINK = {MISSION: 0.0}
+GROUND_DOWNLINK = {MISSION: 0.0, COMMANDS: 0.0}
+COMMAND_ROLES = ("operator", "commander")
+COMMANDS_KNOWN = ("rtb", "resume", "investigate", "declare_lost")
+
+
+@dataclass
+class AuditEntry:
+    t: float
+    operator: str
+    role: str
+    action: str
+    target: int
+    allowed: bool
+    detail: str = ""
+
+
+@dataclass
+class PendingTask:
+    task_id: int
+    request: TaskRequest
+    status: str = "pending"  # pending | approved | rejected
+    decided_by: str = ""
+    assigned_to: int | None = None
 
 
 @dataclass
@@ -60,7 +92,8 @@ class Picture:
 class GroundStation:
     def __init__(self, clock: Clock, transport: Transport, mission: Mission | None = None,
                  extensions: tuple[tuple[str, dict[str, Any]], ...] = (),
-                 mission_interval_s: float = 5.0) -> None:
+                 mission_interval_s: float = 5.0, command_resends: int = 5,
+                 command_resend_interval_s: float = 4.0) -> None:
         self.node_id = GROUND_ID
         self.clock = clock
         self.bus = Bus()
@@ -71,7 +104,16 @@ class GroundStation:
         self.mission = mission
         self.mission_interval_s = mission_interval_s
         self._last_mission = -1e9
+        self.audit: list[AuditEntry] = []
+        self.commands: list[Command] = []
+        self.tasks: list[PendingTask] = []
+        self.declared_lost: set[int] = set()
+        self._next_command = 1
+        self._resend: list[list] = []  # [command, resends_left, last_sent]
+        self.command_resends = command_resends
+        self.command_resend_interval_s = command_resend_interval_s
         self.bus.subscribe(SWARM_HEARTBEAT, self._on_heartbeat)
+        self.bus.subscribe(TASK_REQUESTS, self._on_task_request)
         self.bus.subscribe(NAV_POSE, self._on_pose)
         self.bus.subscribe(NAV_INTEGRITY, self.picture.integrity.append)
         self.bus.subscribe(EXT_ALERTS, self.picture.alerts.append)
@@ -110,6 +152,64 @@ class GroundStation:
         for e in self.fleet.values():
             e.sectors = tuple(sorted(s for s, n in self.assignments.items() if n == e.node_id))
 
+    def _on_task_request(self, r: TaskRequest) -> None:
+        for t in self.tasks:  # one open request per requester/capability/place
+            same_place = (r.position is None or t.request.position is None
+                          or (t.request.position - r.position).norm_h() < 200)
+            if (t.status == "pending" and t.request.requester == r.requester
+                    and t.request.capability == r.capability and same_place):
+                t.request = r
+                return
+        self.tasks.append(PendingTask(len(self.tasks) + 1, r))
+
+    # ------------------------------------------------------------------ operator actions
+    def command(self, command: str, target: int = 0, position: Vec3 | None = None, *, operator: str,
+                role: str, args: dict[str, float] | None = None) -> Command | None:
+        """Issue an operator command. Refused (and audited) unless ``role`` may command."""
+        now = self.clock.now()
+        allowed = role in COMMAND_ROLES and command in COMMANDS_KNOWN
+        detail = ""
+        if not allowed:
+            detail = "role may not command" if role not in COMMAND_ROLES else "unknown command"
+        self.audit.append(AuditEntry(now, operator, role, command, target, allowed, detail))
+        if not allowed:
+            return None
+        c = Command(now, GROUND_ID, self._next_command, command, target, position, operator, dict(args or {}))
+        self._next_command += 1
+        self.commands.append(c)
+        if command == "declare_lost":
+            self.declared_lost.add(target)
+        self.bus.publish(COMMANDS, c)
+        self._resend.append([c, self.command_resends, now])
+        return c
+
+    def approve(self, task_id: int, *, operator: str, role: str, duration_s: float = 120.0,
+                radius_m: float = 300.0) -> Command | None:
+        """Approve an extension's task request: the nearest fresh, live drone investigates."""
+        task = next((t for t in self.tasks if t.task_id == task_id and t.status == "pending"), None)
+        if task is None or task.request.position is None:
+            return None
+        now, pos = self.clock.now(), task.request.position
+        candidates = [e for e in self.fleet.values()
+                      if e.pose is not None and e.node_id not in self.declared_lost and e.staleness(now) < 30]
+        if not candidates:
+            return None
+        drone = min(candidates, key=lambda e: (e.pose.position - pos).norm_h())
+        c = self.command("investigate", drone.node_id, pos, operator=operator, role=role,
+                         args={"duration_s": duration_s, "radius_m": radius_m})
+        if c is not None:
+            task.status, task.decided_by, task.assigned_to = "approved", operator, drone.node_id
+        return c
+
+    def reject(self, task_id: int, *, operator: str, role: str) -> bool:
+        task = next((t for t in self.tasks if t.task_id == task_id and t.status == "pending"), None)
+        allowed = task is not None and role in COMMAND_ROLES
+        self.audit.append(AuditEntry(self.clock.now(), operator, role, "reject_task", 0, allowed,
+                                     f"task {task_id}"))
+        if allowed:
+            task.status, task.decided_by = "rejected", operator
+        return allowed
+
     def current_estimates(self, now: float) -> list[Detection]:
         """Fused products still within their time-to-live (``attributes['ttl_s']``)."""
         return [d for d in self.picture.estimates.values()
@@ -117,6 +217,13 @@ class GroundStation:
 
     # ------------------------------------------------------------------ periodic
     def tick(self, now: float) -> None:
+        self.runtime.tick(now)
+        for item in self._resend:
+            if item[1] > 0 and now - item[2] >= self.command_resend_interval_s:
+                item[1] -= 1
+                item[2] = now
+                self.bus.publish(COMMANDS, item[0])
+        self._resend = [i for i in self._resend if i[1] > 0]
         if self.mission and now - self._last_mission >= self.mission_interval_s:
             self._last_mission = now
             # re-sent periodically: drones that were out of range or lost a packet still get it

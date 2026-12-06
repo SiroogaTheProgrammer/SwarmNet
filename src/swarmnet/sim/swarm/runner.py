@@ -15,7 +15,9 @@ from swarmnet.contracts import (
     NAV_INTEGRITY,
     NAV_SETPOINT,
     SENSOR_EO,
+    SENSOR_EO_CHIPS,
     SENSOR_GNSS,
+    SENSOR_IMU,
     SENSOR_MAPMATCH,
     SENSOR_VIO,
     Alert,
@@ -28,7 +30,8 @@ from swarmnet.ground import GroundStation
 
 from .recorder import Recorder
 from .scenario import SwarmScenario
-from .world import DroneSensors, IntruderTruth, SimRadio, TruthDrone
+from .terrain import Terrain
+from .world import DroneSensors, IntruderTruth, RadioAttacker, SimRadio, TruthDrone
 
 
 @dataclass
@@ -47,6 +50,12 @@ class SwarmResult:
     onsets_delivered: int = 0  # spoofing reports that actually reached the ground
     radio_delivered: int = 0
     radio_dropped: int = 0
+    radio_bytes: int = 0
+    attack_frames: int = 0
+    forged_obeyed: list[tuple[int, str]] = field(default_factory=list)  # (drone, what)
+    security_rejected: dict[str, int] = field(default_factory=dict)
+    tasks: list = field(default_factory=list)  # PendingTask records from the ground
+    audit: list = field(default_factory=list)
 
     def guarded_max_error(self) -> float:
         return max((e for n, e in self.max_error.items() if n not in self.naive), default=0.0)
@@ -63,7 +72,16 @@ class SwarmSim:
         self.recorder = recorder
         integrity = replace(IntegrityConfig(), **scn.nav)
         self.mission = Mission(0.0, 0, "survey-1", scn.sectors(), scn.altitude, scn.lane_spacing_m)
-        self.ground = GroundStation(self.clock, self.radio, self.mission, scn.ground_extensions)
+        self.transports: dict[int, object] = {}
+        ids = [0] + [d.id for d in scn.drones]
+        if scn.secure_comms:
+            from swarmnet.backbone.comms.security import Keyring, SecureTransport
+            keyring, privs = Keyring.provision(ids, seed=scn.seed)  # out-of-band provisioning, simulated
+            self.transports = {n: SecureTransport(self.radio, n, privs[n], keyring, self.clock) for n in ids}
+        else:
+            self.transports = {n: self.radio for n in ids}
+        self.ground = GroundStation(self.clock, self.transports[0], self.mission, scn.ground_extensions)
+        self.terrain = Terrain(scn) if scn.mapmatch_mode == "image" else None
         self.nodes: dict[int, DroneNode] = {}
         self.truth: dict[int, TruthDrone] = {}
         self.sensors: dict[int, DroneSensors] = {}
@@ -72,15 +90,20 @@ class SwarmSim:
             nav = NavConfig(initial_position=start, integrity=integrity,
                             use_integrity_monitor=not spec.naive, use_map_matching=not spec.naive)
             cfg = DroneConfig(spec.id, home=start, priority=spec.priority, speed=scn.speed_mps, nav=nav,
-                              extensions=scn.drone_extensions)
-            node = DroneNode(cfg, self.clock, self.radio)
-            truth = TruthDrone(spec.id, start)
+                              extensions=scn.drone_extensions,
+                              reference_map=self.terrain.reference if self.terrain else None)
+            node = DroneNode(cfg, self.clock, self.transports[spec.id])
+            truth = TruthDrone(spec.id, start, scn)
             node.bus.subscribe(NAV_SETPOINT, truth.on_setpoint)
             self.nodes[spec.id], self.truth[spec.id] = node, truth
             self.sensors[spec.id] = DroneSensors(scn, spec.id)
         self.intruders = [IntruderTruth(i) for i in scn.intruders]
         self.result = SwarmResult(scn.name, naive={d.id for d in scn.drones if d.naive})
         self.result.max_error = {d.id: 0.0 for d in scn.drones}
+        self.attackers = [
+            RadioAttacker(a, self.radio, scn.secure_comms, scn.seed + i, scn.sectors(), self.clock)
+            for i, a in enumerate(scn.attackers)]
+        self._pending_operator = sorted(scn.operator, key=lambda o: o.at)
         self._pending_failures = sorted(scn.failures, key=lambda f: f.at)
         self._failed: dict[int, tuple[float, set[int]]] = {}  # node -> (time, sectors it held)
         g = self.ground.bus
@@ -129,7 +152,10 @@ class SwarmSim:
 
         positions = {0: self.ground_pos} | {i: self.truth[i].pos for i in self.alive_ids()}
         self.radio.set_positions(t, positions)
+        for a in self.attackers:
+            a.step(t)
         self.radio.deliver(t)
+        self._operator_step(t)
 
         for it in self.intruders:
             it.step(t, scn.dt)
@@ -137,7 +163,8 @@ class SwarmSim:
 
         for nid in self.alive_ids():
             node, truth, sens = self.nodes[nid], self.truth[nid], self.sensors[nid]
-            delta = truth.step(scn.dt, node.nav.pos)
+            delta = truth.step(scn.dt, node.nav.pos, node.nav.vel)
+            node.bus.publish(SENSOR_IMU, sens.imu(t, scn.dt, truth.accel))
             # Odometry for (t-dt, t] first, then fixes stamped t: publishing a fix before the
             # motion that led to it biases gnss-vio by one step along the velocity, and that
             # bias flips sign on every turn - which looks exactly like a spoof to the monitor.
@@ -145,11 +172,19 @@ class SwarmSim:
             fix = sens.gnss(t, truth.pos)
             if fix is not None:
                 node.bus.publish(SENSOR_GNSS, fix)
-            mm = sens.mapmatch(t, truth.pos)
-            if mm is not None:
-                node.bus.publish(SENSOR_MAPMATCH, mm)
-            for c in sens.eo(t, truth.pos, intruder_pos):
-                node.bus.publish(SENSOR_EO, c)
+            if self.terrain is not None:
+                if sens.camera_due(t):
+                    node.on_camera(self.terrain.camera(truth.pos, sens.rng), t)
+            else:
+                mm = sens.mapmatch(t, truth.pos)
+                if mm is not None:
+                    node.bus.publish(SENSOR_MAPMATCH, mm)
+            if scn.eo_mode == "pixels":
+                for chip in sens.eo_chips(t, truth.pos, intruder_pos):
+                    node.bus.publish(SENSOR_EO_CHIPS, chip)
+            else:
+                for c in sens.eo(t, truth.pos, intruder_pos):
+                    node.bus.publish(SENSOR_EO, c)
             if sens.spoof_offset.norm_h() > 0 and nid not in self.result.naive:
                 self.result.guarded_spoofed.add(nid)
             node.battery = max(0.0, node.battery - scn.dt / scn.battery_endurance_s)
@@ -175,6 +210,28 @@ class SwarmSim:
         if self.recorder:
             self.recorder.capture(t, self)
 
+    def _operator_step(self, t: float) -> None:
+        """Scripted operator actions and (optional) automatic approval of task requests."""
+        while self._pending_operator and self._pending_operator[0].at <= t:
+            o = self._pending_operator.pop(0)
+            c = self.ground.command(o.command, o.target, o.position, operator=o.operator, role=o.role)
+            if self.recorder:
+                self.recorder.event(t, "operator", o.target,
+                                    f"{o.operator} ({o.role}): {o.command} D{o.target}"
+                                    + ("" if c else " - REFUSED"), "info" if c else "warning")
+        delay = self.scn.auto_approve_tasks_after_s
+        if delay is None:
+            return
+        for task in self.ground.tasks:
+            if task.status == "pending" and t - task.request.stamp >= delay:
+                r = task.request
+                c = self.ground.approve(task.task_id, operator="auto-approve", role="operator",
+                                        radius_m=float(r.details.get("radius_m", 300.0)))
+                if c and self.recorder:
+                    self.recorder.event(t, "operator", c.target,
+                                        f"task #{task.task_id} approved: D{c.target} investigates "
+                                        f"({r.details.get('reason', r.capability)})", "info")
+
     @property
     def ground_pos(self) -> Vec3:
         return self.scn.ground_station
@@ -191,6 +248,19 @@ class SwarmSim:
                 if st["state"] == "failed":
                     r.failed_extensions.append(f"{owner}: {name} ({st['error']})")
         r.radio_delivered, r.radio_dropped = self.radio.delivered, self.radio.dropped
+        r.radio_bytes = self.radio.bytes
+        r.attack_frames = sum(a.sent for a in self.attackers)
+        forged = RadioAttacker.FORGED_ID_BASE
+        for i, n in self.nodes.items():
+            r.forged_obeyed += [(i, f"command {c.command}") for c in n.executed if c.command_id >= forged]
+            if n.tasking.epoch >= 10**6:
+                r.forged_obeyed.append((i, "forged sector table"))
+        if self.scn.secure_comms:
+            for t in self.transports.values():
+                for k, v in vars(t.stats).items():
+                    if k.startswith("rejected_"):
+                        r.security_rejected[k[9:]] = r.security_rejected.get(k[9:], 0) + v
+        r.tasks, r.audit = list(self.ground.tasks), list(self.ground.audit)
         for n in self.nodes.values():
             n.shutdown()
         self.ground.shutdown()
@@ -236,6 +306,11 @@ def evaluate_swarm(scn: SwarmScenario, r: SwarmResult) -> list[tuple[str, bool, 
         p50 = statistics.median(r.track_errors) if r.track_errors else math.inf
         out.append(("track_error_p50_m", p50 <= c.track_error_p50_m,
                     f"{p50:.0f} <= {c.track_error_p50_m} ({len(r.track_errors)} updates)"))
+    if c.track_precision_min is not None:
+        e = r.track_errors
+        prec = sum(x <= 60 for x in e) / len(e) if e else 0.0
+        out.append(("track_precision_min", prec >= c.track_precision_min,
+                    f"{prec:.0%} >= {c.track_precision_min:.0%} of {len(e)} track updates within 60 m"))
     if c.min_tracks is not None:
         out.append(("min_tracks", len(r.track_ids) >= c.min_tracks, f"{len(r.track_ids)} >= {c.min_tracks}"))
     if c.max_guarded_error_m is not None:
@@ -249,5 +324,16 @@ def evaluate_swarm(scn: SwarmScenario, r: SwarmResult) -> list[tuple[str, bool, 
     if c.naive_worse_than_guarded:
         out.append(("naive_worse_than_guarded", r.naive_max_error() > 3 * r.guarded_max_error(),
                     f"naive {r.naive_max_error():.0f} m vs guarded {r.guarded_max_error():.0f} m"))
+    if c.attack_contained:
+        rej = sum(r.security_rejected.values())
+        out.append(("attack_contained", not r.forged_obeyed and (r.attack_frames == 0 or rej > 0),
+                    f"{r.attack_frames} hostile frames, {rej} rejected, obeyed: {r.forged_obeyed or 'none'}"))
+    if c.attack_effective:
+        out.append(("attack_effective", bool(r.forged_obeyed),
+                    f"{len(r.forged_obeyed)} drone(s) obeyed forged traffic"))
+    if c.task_investigated:
+        done = [t for t in r.tasks if t.status == "approved" and t.assigned_to is not None]
+        out.append(("task_investigated", bool(done),
+                    f"{len(done)} approved / {len(r.tasks)} requested"))
     out.append(("extensions_healthy", not r.failed_extensions, "; ".join(r.failed_extensions) or "all ok"))
     return out

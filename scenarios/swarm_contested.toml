@@ -1,6 +1,8 @@
 type = "swarm"
 description = "Six drones survey a 2 km area while a jammer, a spoofer and two intruder drones are active. Drone 6 runs a naive legacy autopilot; drone 3 fails at t=300s."
 seed = 7
+wind_mps = [4.0, 1.5]
+gust_sigma = 1.5
 duration = 600.0
 ground_station = [150, 150]
 sector_grid = [3, 2]
@@ -83,6 +85,7 @@ jammer_error_m = 150.0
 spoof_zone_within_sigma = 2.0
 track_error_p50_m = 60.0
 min_tracks = 1
+track_precision_min = 0.85
 max_guarded_error_m = 25.0
 reassign_within_s = 10.0
 naive_worse_than_guarded = true

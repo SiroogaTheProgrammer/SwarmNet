@@ -4,7 +4,7 @@ A drone swarm that can **navigate without trusting GPS** and **coordinate withou
 
 The project has two layers. The **backbone** keeps each drone alive and accurate. **Extensions** turn what the drones sense into intelligence. The backbone has to solve the self-protection version of each problem first. For example, a drone must notice when its *own* GPS is being spoofed before any extension can map spoofers for the whole area.
 
-> Status: **P0 done; P1–P5 running in simulation** (simplified physics, no real flight stack yet). See [docs/ROADMAP.md](docs/ROADMAP.md).
+> Status: **P0 done; P1–P5 running in simulation** (point-mass physics with wind; no real flight stack or hardware yet). See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start
 
@@ -34,6 +34,18 @@ python -m swarmnet.ground.viewer out/swarm_contested.json    # opens http://127.
 | Intruder drones triangulated from bearings | ~20 m median error |
 | Failed drone's sectors re-assigned | ~2 s |
 
+### Live mode: command the swarm
+
+```bash
+python -m swarmnet.sim.swarm.live scenarios/swarm_contested.toml --speed 5 --demo-users
+```
+
+`--demo-users` prints throw-away `operator` and `viewer` passwords. For real accounts use `python -m swarmnet.ground.auth add alice --role operator` and `--users ops.users.json`. Log in, pick a drone in the fleet table, and send *return to base*, *resume* or *declare lost*, or approve the task requests extensions raise. Viewers can watch but every command is refused, and all attempts land in the audit log. The server binds to localhost and has no TLS.
+
+### Cyber scenario
+
+`scenarios/swarm_cyber.toml` puts a hostile radio over the swarm. It forges an "everyone return to base" command and a sector table, and replays captured frames. With signed and encrypted comms (`secure_comms = true`) nothing is obeyed. The test suite runs the same attack with security off and checks that it works, so the protection is shown to matter.
+
 The viewer replays the run with a **Truth** view (what really happened) and a **Ground picture** view (only what reached the operator, with staleness). In the ground picture the naive drone looks perfectly healthy while it is being dragged away. Space plays and pauses, `g` switches views, the mouse wheel zooms, a double-click refits the map.
 
 ## Layout
@@ -61,7 +73,7 @@ tests/            includes test_architecture.py, which fails if a layer imports 
 ## Rules that keep it modular
 
 - Dependencies point downward only: `extensions -> contracts <- backbone <- ground`. An extension never imports another extension or anything inside the backbone. CI enforces this.
-- `contracts`, `backbone` and `ground` use the Python standard library only, so they run on a bare companion computer.
+- `contracts`, `backbone` and `ground` use the Python standard library only, so they run on a bare companion computer. One approved exception: secure comms use `cryptography` (`pip install -e ".[secure]"`, [ADR 0004](docs/adr/0004-crypto-dependency.md)).
 - Extensions talk to the backbone only through an `ExtensionContext`. The runtime refuses topics the extension's manifest doesn't declare, and isolates crashes so one failing extension can't take others down.
 
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), then [docs/EXTENSION_CONTRACT.md](docs/EXTENSION_CONTRACT.md) to write an extension.

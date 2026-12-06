@@ -13,11 +13,14 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+secure = ["cryptography>=44"]  # signed + encrypted mesh (docs/adr/0004-crypto-dependency.md)
+dev = ["pytest>=8", "ruff>=0.6", "cryptography>=44"]
 
 [project.scripts]
 swarmnet-sim = "swarmnet.sim.__main__:main"
 swarmnet-viewer = "swarmnet.ground.viewer.__main__:main"
+swarmnet-live = "swarmnet.sim.swarm.live:main"
+swarmnet-auth = "swarmnet.ground.auth:main"
 
 # Third-party extensions register themselves here; the runtime discovers them
 # without the backbone ever importing them.

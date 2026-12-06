@@ -5,16 +5,25 @@ Guarantees the backbone relies on:
   * it can subscribe/publish only to topics its manifest declares;
   * an exception inside an extension marks *that* extension FAILED and detaches
     it; the backbone and other extensions keep running;
-  * extensions written against an incompatible contract major version are refused.
+  * extensions written against an incompatible contract major version are refused;
+  * **timers**: ``ctx.every(interval, cb)`` runs ``cb`` on the node clock (fired by
+    ``tick``), so an extension can act on a schedule without waiting for a message;
+  * **CPU budgets**: every callback is timed. CPU seconds used per *node-clock*
+    second is the load the extension would put on a real companion computer
+    running in real time (in simulation it answers "would this keep up?"). Above
+    ``manifest.max_cpu_fraction`` the extension is reported DEGRADED; with
+    ``enforce_budgets`` it gets an allowance per window (fraction x window) and
+    callbacks beyond it are shed until the next window, so a runaway extension
+    cannot starve navigation.
 
-Process-level isolation and CPU/bandwidth budgets arrive in P3; the interface
-here does not change when they do.
+Process-level isolation is still to come; the interface does not change when it does.
 """
 
 from __future__ import annotations
 
 import importlib
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
@@ -44,11 +53,24 @@ class ContractError(RuntimeError):
 
 
 @dataclass
+class _Timer:
+    interval: float
+    callback: Callable[[], None]
+    due: float
+
+
+@dataclass
 class Handle:
     ext: Extension
     state: State = State.LOADED
     error: str | None = None
     subs: list[Subscription] = field(default_factory=list)
+    timers: list[_Timer] = field(default_factory=list)
+    cpu_window: float = 0.0  # CPU seconds used in the current budget window
+    cpu_fraction: float = 0.0  # last completed window: CPU s per node-clock s
+    over_budget: bool = False
+    throttled: bool = False  # hit its allowance in the current window
+    shed: int = 0  # callbacks skipped because of the budget
 
     @property
     def name(self) -> str:
@@ -85,14 +107,14 @@ class _Context:
         h, rt = self._h, self._rt
 
         def guarded(msg: T) -> None:
-            if h.state is not State.ACTIVE:
-                return
-            try:
-                callback(msg)
-            except Exception as exc:  # isolate: one bad extension must not stop the drone
-                rt._fail(h, f"callback on {topic.name}: {exc!r}")
+            rt._run(h, lambda: callback(msg), f"callback on {topic.name}")
 
         h.subs.append(self._rt.bus.subscribe(topic, guarded))
+
+    def every(self, interval_s: float, callback: Callable[[], None]) -> None:
+        if interval_s <= 0:
+            raise ContractError(f"{self._h.name}: timer interval must be positive")
+        self._h.timers.append(_Timer(interval_s, callback, self._rt.clock.now() + interval_s))
 
     def publish(self, topic: Topic[T], msg: T) -> None:
         if topic not in self._h.ext.manifest.produces:
@@ -118,11 +140,16 @@ def resolve(spec: str | type[Extension]) -> type[Extension]:
 
 
 class ExtensionRuntime:
-    def __init__(self, bus: Bus, clock: Clock, node_id: int) -> None:
+    def __init__(self, bus: Bus, clock: Clock, node_id: int, *, budget_window_s: float = 10.0,
+                 enforce_budgets: bool = False, cpu_clock: Callable[[], float] = time.perf_counter) -> None:
         self.bus = bus
         self.clock = clock
         self.node_id = node_id
         self.handles: dict[str, Handle] = {}
+        self.budget_window_s = budget_window_s
+        self.enforce_budgets = enforce_budgets
+        self._cpu_clock = cpu_clock
+        self._window_start = clock.now()
         self._log = logging.getLogger("swarmnet.runtime")
 
     def load(self, spec: str | type[Extension], config: dict[str, Any] | None = None) -> Handle:
@@ -177,10 +204,50 @@ class ExtensionRuntime:
                     health = h.ext.health()
                 except Exception as exc:
                     self._fail(h, f"health(): {exc!r}")
-            out[name] = {"state": h.state.value, "health": health.value, "error": h.error}
+            if health is Health.OK and h.over_budget:
+                health = Health.DEGRADED
+            out[name] = {"state": h.state.value, "health": health.value, "error": h.error,
+                         "cpu_fraction": round(h.cpu_fraction, 4), "over_budget": h.over_budget,
+                         "shed": h.shed}
         return out
 
+    def tick(self, now: float) -> None:
+        """Fire due timers and roll the CPU budget window. Call from the node's periodic loop."""
+        for h in list(self.handles.values()):
+            for timer in list(h.timers):
+                if now + 1e-9 >= timer.due:
+                    timer.due = max(timer.due + timer.interval, now)
+                    self._run(h, timer.callback, "timer")
+        elapsed = now - self._window_start
+        if elapsed >= self.budget_window_s:
+            for h in self.handles.values():
+                h.cpu_fraction = h.cpu_window / elapsed
+                was = h.over_budget
+                h.over_budget = h.throttled or h.cpu_fraction > h.ext.manifest.max_cpu_fraction
+                h.throttled = False
+                if h.over_budget and not was:
+                    self._log.warning("extension %s over CPU budget: %.0f%% > %.0f%%", h.name,
+                                      100 * h.cpu_fraction, 100 * h.ext.manifest.max_cpu_fraction)
+                h.cpu_window = 0.0
+            self._window_start = now
+
     # ------------------------------------------------------------------ internals
+    def _run(self, h: Handle, fn: Callable[[], None], what: str) -> None:
+        """Run one extension callback: only while active, timed, isolated, budget-aware."""
+        if h.state is not State.ACTIVE:
+            return
+        if self.enforce_budgets and h.cpu_window >= h.ext.manifest.max_cpu_fraction * self.budget_window_s:
+            h.throttled = True  # allowance for this window used up: shed until the next one
+            h.shed += 1
+            return
+        t0 = self._cpu_clock()
+        try:
+            fn()
+        except Exception as exc:  # isolate: one bad extension must not stop the drone
+            self._fail(h, f"{what}: {exc!r}")
+        finally:
+            h.cpu_window += self._cpu_clock() - t0
+
     def _call(self, h: Handle, hook: str, *args: Any, next_state: State) -> None:
         try:
             getattr(h.ext, hook)(*args)
@@ -199,3 +266,4 @@ class ExtensionRuntime:
         for s in h.subs:
             s.cancel()
         h.subs.clear()
+        h.timers.clear()

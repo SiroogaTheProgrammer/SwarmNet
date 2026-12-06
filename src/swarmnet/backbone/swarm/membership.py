@@ -61,6 +61,15 @@ class Membership:
                 peer.suspected = True
                 self._notify(pid, False)
 
+    def forget(self, node_id: int) -> None:
+        """Operator declared ``node_id`` lost for good: drop it from the quorum base.
+
+        This is the human decision that unblocks a swarm which lost half its members.
+        If the drone is heard again it simply rejoins.
+        """
+        if self._peers.pop(node_id, None) is not None:
+            self._notify(node_id, False)
+
     def live_members(self) -> list[int]:
         return sorted([self.node_id] + [pid for pid, p in self._peers.items() if not p.suspected])
 

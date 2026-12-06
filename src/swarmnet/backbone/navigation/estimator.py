@@ -1,10 +1,24 @@
-"""Navigation estimator: fuse VIO and (when trusted) GNSS into a PoseEstimate.
+"""Navigation estimator: a Kalman filter fusing IMU, VIO, map-matching and (when trusted) GNSS.
 
-P0 is a per-axis linear Kalman filter: VIO deltas propagate position and grow
-variance; trusted GNSS fixes correct it. That is deliberately simple so the
-integrity logic around it can be tested first. P1 replaces the filter internals
-(error-state EKF or factor graph, visual map-matching as a second absolute
-source) behind the same topics, so nothing downstream changes.
+State, per axis (east, north, up): position and velocity, with a 2x2 covariance.
+The axes are independent because every sensor here measures each axis separately
+(no attitude in the state yet - that arrives with the PX4 bridge, where an
+error-state EKF over attitude and IMU biases replaces this filter behind the same
+topics).
+
+  * **IMU** (accelerometer, ENU, gravity removed) drives the prediction:
+    ``p += v dt + a dt^2 / 2``, ``v += a dt``, with process noise from the
+    accelerometer noise.
+  * **VIO** gives a velocity measurement (``delta / dt``).
+  * **GNSS** (if the integrity monitor trusts it) and **map-matching** give
+    position measurements.
+
+Without an IMU (the single-drone P0 runner) the filter falls back to odometry
+mode: VIO deltas propagate position directly, as in P0, so those results stay
+comparable.
+
+The integrity monitor never sees this filter's output: it compares GNSS with a
+separate, pure VIO track, so a fooled filter cannot hide its own spoofing.
 """
 
 from __future__ import annotations
@@ -16,10 +30,12 @@ from swarmnet.contracts import (
     NAV_INTEGRITY,
     NAV_POSE,
     SENSOR_GNSS,
+    SENSOR_IMU,
     SENSOR_MAPMATCH,
     SENSOR_VIO,
     Anomaly,
     GnssFix,
+    ImuSample,
     IntegrityLevel,
     MapMatchFix,
     NavIntegrityEvent,
@@ -29,20 +45,70 @@ from swarmnet.contracts import (
 )
 
 from ..platform import Bus, Clock
-from .integrity import GnssIntegrityMonitor, IntegrityConfig
+from .integrity import GnssIntegrityMonitor, IntegrityConfig, Verdict
 
 
 @dataclass(frozen=True)
 class NavConfig:
     initial_position: Vec3 = Vec3()
     initial_sigma: float = 1.0
+    initial_velocity_sigma: float = 0.5
     gnss_timeout_s: float = 2.0
     jamming_cn0_dbhz: float = 30.0  # below this before an outage -> jamming rather than plain loss
     lost_sigma_m: float = 50.0  # horizontal 1-sigma above which integrity is LOST
     use_integrity_monitor: bool = True  # False = naive fusion, for A/B comparison only
     use_map_matching: bool = True  # fuse visual map-matching fixes when the sensor provides them
     crosscheck_max_age_s: float = 0.5  # GNSS fix must be this fresh to cross-check against map-matching
+    accel_noise: float = 0.3  # process noise: accelerometer noise + unmodelled bias [m/s^2]
+    imu_timeout_s: float = 0.5  # no IMU for this long -> odometry mode
+    # VIO's scale error is systematic, so repeated velocity readings do NOT average it away.
+    # Model it as a noise floor proportional to speed, inflated by how many consecutive
+    # readings share the same error (correlation time / sample interval).
+    vio_scale_sigma: float = 0.005
+    vio_correlation_s: float = 10.0
     integrity: IntegrityConfig = field(default_factory=IntegrityConfig)
+
+
+class Axis:
+    """One axis of a constant-acceleration-input Kalman filter: x = [p, v]."""
+
+    __slots__ = ("p", "v", "pp", "pv", "vv")
+
+    def __init__(self, p: float, sigma_p: float, sigma_v: float) -> None:
+        self.p, self.v = p, 0.0
+        self.pp, self.pv, self.vv = sigma_p ** 2, 0.0, sigma_v ** 2
+
+    def predict(self, a: float, dt: float, q: float) -> None:
+        self.p += self.v * dt + 0.5 * a * dt * dt
+        self.v += a * dt
+        # P = F P F' + Q, F = [[1, dt], [0, 1]], Q = q [[dt^4/4, dt^3/2], [dt^3/2, dt^2]]
+        pp = self.pp + 2 * dt * self.pv + dt * dt * self.vv + q * dt ** 4 / 4
+        pv = self.pv + dt * self.vv + q * dt ** 3 / 2
+        vv = self.vv + q * dt * dt
+        self.pp, self.pv, self.vv = pp, pv, vv
+
+    def odometry(self, delta: float, dt: float, var: float) -> None:
+        """Fallback without IMU: propagate position by a measured displacement."""
+        self.p += delta
+        self.pp += var
+        if dt > 0:
+            self.v = delta / dt
+
+    def update_p(self, z: float, r: float) -> None:
+        s = self.pp + r
+        k0, k1 = self.pp / s, self.pv / s
+        y = z - self.p
+        self.p += k0 * y
+        self.v += k1 * y
+        self.pp, self.pv, self.vv = (1 - k0) * self.pp, (1 - k0) * self.pv, self.vv - k1 * self.pv
+
+    def update_v(self, z: float, r: float) -> None:
+        s = self.vv + r
+        k0, k1 = self.pv / s, self.vv / s
+        y = z - self.v
+        self.p += k0 * y
+        self.v += k1 * y
+        self.pp, self.pv, self.vv = self.pp - k0 * self.pv, (1 - k1) * self.pv, (1 - k1) * self.vv
 
 
 class NavigationEstimator:
@@ -50,34 +116,64 @@ class NavigationEstimator:
         self.bus, self.clock, self.node_id = bus, clock, node_id
         self.cfg = cfg or NavConfig()
         self.monitor = GnssIntegrityMonitor(self.cfg.integrity)
-        s2 = self.cfg.initial_sigma ** 2
-        self.pos = self.cfg.initial_position
-        self.var = Vec3(s2, s2, s2)
-        self.vel = Vec3()
-        self.vio_pos = self.cfg.initial_position  # pure VIO track, the monitor's independent reference
+        p0, sp, sv = self.cfg.initial_position, self.cfg.initial_sigma, self.cfg.initial_velocity_sigma
+        self.axes = (Axis(p0.x, sp, sv), Axis(p0.y, sp, sv), Axis(p0.z, sp, sv))
+        self.vio_pos = p0  # pure VIO track, the monitor's independent reference
+        self._last_imu_t: float | None = None
         self._last_gnss_t: float | None = None
         self._last_cn0 = math.inf
         self._gnss_available = False
         self._last_fix: GnssFix | None = None
         self._last_mm_t: float | None = None
+        bus.subscribe(SENSOR_IMU, self._on_imu)
         bus.subscribe(SENSOR_VIO, self._on_vio)
         bus.subscribe(SENSOR_GNSS, self._on_gnss)
         if self.cfg.use_map_matching:
             bus.subscribe(SENSOR_MAPMATCH, self._on_mapmatch)
 
+    # ------------------------------------------------------------------ state views
+    @property
+    def pos(self) -> Vec3:
+        return Vec3(self.axes[0].p, self.axes[1].p, self.axes[2].p)
+
+    @property
+    def vel(self) -> Vec3:
+        return Vec3(self.axes[0].v, self.axes[1].v, self.axes[2].v)
+
+    @property
+    def var(self) -> Vec3:
+        return Vec3(self.axes[0].pp, self.axes[1].pp, self.axes[2].pp)
+
     @property
     def gnss_in_use(self) -> bool:
         return self._gnss_available and (self.monitor.trusted or not self.cfg.use_integrity_monitor)
 
+    def _imu_mode(self, t: float) -> bool:
+        return self._last_imu_t is not None and t - self._last_imu_t <= self.cfg.imu_timeout_s
+
     # ------------------------------------------------------------------ inputs
+    def _on_imu(self, m: ImuSample) -> None:
+        if self._last_imu_t is not None:
+            dt = m.stamp - self._last_imu_t
+            if 0 < dt < 1.0:
+                q = self.cfg.accel_noise ** 2 + m.sigma ** 2
+                for axis, a in zip(self.axes, (m.accel.x, m.accel.y, m.accel.z), strict=True):
+                    axis.predict(a, dt, q)
+        self._last_imu_t = m.stamp
+
     def _on_vio(self, m: VioDelta) -> None:
-        self.pos = self.pos + m.delta
         self.vio_pos = self.vio_pos + m.delta
         self.monitor.add_vio(m.delta)
-        q = m.sigma ** 2
-        self.var = Vec3(self.var.x + q, self.var.y + q, self.var.z + q)
-        if m.dt > 0:
-            self.vel = m.delta * (1.0 / m.dt)
+        deltas = (m.delta.x, m.delta.y, m.delta.z)
+        if self._imu_mode(m.stamp) and m.dt > 0:
+            white = (m.sigma / m.dt) ** 2
+            corr = self.cfg.vio_correlation_s / m.dt
+            for axis, d in zip(self.axes, deltas, strict=True):
+                v = d / m.dt
+                axis.update_v(v, white + corr * (self.cfg.vio_scale_sigma * v) ** 2)
+        else:
+            for axis, d in zip(self.axes, deltas, strict=True):
+                axis.odometry(d, m.dt, m.sigma ** 2)
         self._check_timeout(m.stamp)
         self.bus.publish(NAV_POSE, self.pose(m.stamp))
 
@@ -101,7 +197,7 @@ class NavigationEstimator:
         # Horizontal only: map-matching says nothing reliable about altitude.
         self._correct(Vec3(m.position.x, m.position.y, self.pos.z), m.sigma, math.inf)
 
-    def _report(self, t: float, v) -> None:
+    def _report(self, t: float, v: Verdict) -> None:
         if v.anomaly is None:
             return
         confidence = 1.0 if v.anomaly is Anomaly.SOURCE_RESTORED else min(
@@ -110,18 +206,10 @@ class NavigationEstimator:
 
     # ------------------------------------------------------------------ filter
     def _correct(self, z_pos: Vec3, sigma_h: float, sigma_v: float) -> None:
-        rh, rv = sigma_h ** 2, sigma_v ** 2
-
-        def upd(x: float, p: float, z: float, r: float) -> tuple[float, float]:
-            if math.isinf(r):
-                return x, p
-            k = p / (p + r)
-            return x + k * (z - x), (1 - k) * p
-
-        x, px = upd(self.pos.x, self.var.x, z_pos.x, rh)
-        y, py = upd(self.pos.y, self.var.y, z_pos.y, rh)
-        z, pz = upd(self.pos.z, self.var.z, z_pos.z, rv)
-        self.pos, self.var = Vec3(x, y, z), Vec3(px, py, pz)
+        zs, sigmas = (z_pos.x, z_pos.y, z_pos.z), (sigma_h, sigma_h, sigma_v)
+        for axis, z, s in zip(self.axes, zs, sigmas, strict=True):
+            if not math.isinf(s):
+                axis.update_p(z, s * s)
 
     def _check_timeout(self, t: float) -> None:
         if not self._gnss_available or self._last_gnss_t is None:
@@ -137,14 +225,16 @@ class NavigationEstimator:
 
     # ------------------------------------------------------------------ outputs
     def pose(self, t: float) -> PoseEstimate:
-        sigma = Vec3(math.sqrt(self.var.x), math.sqrt(self.var.y), math.sqrt(self.var.z))
+        var = self.var
+        sigma = Vec3(math.sqrt(max(var.x, 0.0)), math.sqrt(max(var.y, 0.0)), math.sqrt(max(var.z, 0.0)))
         if self.gnss_in_use:
             level = IntegrityLevel.NOMINAL
         elif max(sigma.x, sigma.y) < self.cfg.lost_sigma_m:
             level = IntegrityLevel.DEGRADED
         else:
             level = IntegrityLevel.LOST
-        sources = ["vio"]
+        sources = ["imu"] if self._imu_mode(t) else []
+        sources.append("vio")
         if self.gnss_in_use:
             sources.append("gnss")
         if self._last_mm_t is not None and t - self._last_mm_t < 2.0:

@@ -6,10 +6,13 @@ from .messages import (
     Alert,
     Anomaly,
     Assignment,
+    Command,
     Detection,
+    EoChip,
     EoContact,
     GnssFix,
     Heartbeat,
+    ImuSample,
     IntegrityLevel,
     MapMatchFix,
     Mission,
@@ -24,6 +27,7 @@ from .messages import (
 from .topics import (
     ALL_TOPICS,
     ASSIGNMENTS,
+    COMMANDS,
     EXT_ALERTS,
     EXT_DETECTIONS,
     MISSION,
@@ -31,7 +35,9 @@ from .topics import (
     NAV_POSE,
     NAV_SETPOINT,
     SENSOR_EO,
+    SENSOR_EO_CHIPS,
     SENSOR_GNSS,
+    SENSOR_IMU,
     SENSOR_MAPMATCH,
     SENSOR_VIO,
     SWARM_HEARTBEAT,
@@ -39,14 +45,15 @@ from .topics import (
     Topic,
 )
 
-CONTRACT_VERSION = "0.2"
+CONTRACT_VERSION = "0.3"
 
 __all__ = [
-    "ALL_TOPICS", "ASSIGNMENTS", "CONTRACT_VERSION", "EXT_ALERTS", "EXT_DETECTIONS", "MISSION",
-    "NAV_INTEGRITY", "NAV_POSE", "NAV_SETPOINT", "SENSOR_EO", "SENSOR_GNSS", "SENSOR_MAPMATCH",
-    "SENSOR_VIO", "SWARM_HEARTBEAT", "TASK_REQUESTS",
-    "Alert", "Anomaly", "Assignment", "Detection", "EoContact", "Extension", "ExtensionContext",
-    "GnssFix", "Health", "Heartbeat", "IntegrityLevel", "Logger", "MapMatchFix", "Manifest", "Mission",
+    "ALL_TOPICS", "ASSIGNMENTS", "COMMANDS", "CONTRACT_VERSION", "EXT_ALERTS", "EXT_DETECTIONS", "MISSION",
+    "NAV_INTEGRITY", "NAV_POSE", "NAV_SETPOINT", "SENSOR_EO", "SENSOR_EO_CHIPS", "SENSOR_GNSS", "SENSOR_IMU",
+    "SENSOR_MAPMATCH", "SENSOR_VIO", "SWARM_HEARTBEAT", "TASK_REQUESTS",
+    "Alert", "Anomaly", "Assignment", "Command", "Detection", "EoChip", "EoContact", "Extension",
+    "ExtensionContext", "GnssFix", "Health", "Heartbeat", "ImuSample", "IntegrityLevel", "Logger",
+    "MapMatchFix", "Manifest", "Mission",
     "NavIntegrityEvent", "PoseEstimate", "Sector", "Setpoint", "Severity", "TaskRequest", "Topic", "Vec3",
     "VioDelta",
 ]

@@ -52,6 +52,10 @@ class IntegrityConfig:
     cross_threshold: float = 5.0  # sigma of the mean residual -> spoofing
     cross_agree: float = 2.0  # sigma of the mean residual below which map-matching vouches for GNSS
     cross_min_samples: int = 8
+    # Map-matching errors are correlated along the track (neighbouring frames share terrain),
+    # so part of them never averages away. Measured in simulation: 20-frame mean error ~0.35 m
+    # median, 0.9 m worst, vs 0.16 m if independent.
+    cross_bias_floor_m: float = 0.7
 
 
 @dataclass(frozen=True)
@@ -96,7 +100,8 @@ class GnssIntegrityMonitor:
         if n < c.cross_min_samples:
             return Verdict(None, 0.0, self.trusted)
         mean = Vec3.mean([r for _, r, _ in self._cross])
-        sigma = math.sqrt(sum(s * s for _, _, s in self._cross) / n) / math.sqrt(n)
+        white = math.sqrt(sum(s * s for _, _, s in self._cross) / n) / math.sqrt(n)
+        sigma = math.hypot(white, c.cross_bias_floor_m)
         stat = mean.norm_h() / sigma
         if self.trusted and stat > c.cross_threshold:
             self._reject(t, reference=self._recent_mean())

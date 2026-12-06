@@ -42,6 +42,30 @@ class VioDelta:
 
 
 @dataclass(frozen=True, slots=True)
+class EoChip:
+    """A small image window around a candidate object from the EO camera (v0.3).
+
+    Pixels are brightness 0..1, row 0 = bottom. Stays on the drone's bus (never
+    sent over the mesh). ``ifov_rad`` is the angle one pixel covers.
+    """
+
+    stamp: float
+    bearing_rad: float  # ENU azimuth of the chip centre, counter-clockwise from east
+    elevation_rad: float
+    pixels: tuple[tuple[float, ...], ...]
+    ifov_rad: float
+
+
+@dataclass(frozen=True, slots=True)
+class ImuSample:
+    """Accelerometer reading rotated into ENU with gravity removed (v0.3)."""
+
+    stamp: float
+    accel: Vec3  # [m/s^2]
+    sigma: float  # 1-sigma noise per axis [m/s^2]
+
+
+@dataclass(frozen=True, slots=True)
 class MapMatchFix:
     """Absolute position from matching the downward camera to geo-referenced imagery (v0.2).
     Radio cannot spoof it; it is unavailable over featureless terrain (water, forest, snow)."""
@@ -163,6 +187,28 @@ class Heartbeat:
     load: float = 0.0  # 0..1
     capabilities: tuple[str, ...] = ()
     position: Vec3 | None = None
+    available: bool = True  # False on an operator override (RTB, investigate): sectors go elsewhere (v0.3)
+
+
+@dataclass(frozen=True, slots=True)
+class Command:
+    """An operator's order, sent from the ground (v0.3).
+
+    Commands: ``declare_lost`` (target is gone for good: shrinks the quorum base),
+    ``rtb`` (target returns to base), ``resume`` (target goes back to its tasks),
+    ``investigate`` (target loiters around ``position`` for ``args['duration_s']``).
+    ``target`` 0 means every drone. Drones act only on commands that passed
+    authentication on the mesh; the ground checks the operator's role first.
+    """
+
+    stamp: float
+    node_id: int  # always the ground station (0)
+    command_id: int
+    command: str
+    target: int = 0
+    position: Vec3 | None = None
+    operator: str = ""
+    args: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

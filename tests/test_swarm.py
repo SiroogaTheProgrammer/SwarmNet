@@ -242,8 +242,10 @@ def test_contested_scenario_checks_pass(contested) -> None:
     assert not failed
 
 
-def test_no_false_spoof_alarms_without_threats() -> None:
-    scn = dataclasses.replace(load_swarm(CONTESTED), spoofers=(), jammers=(), intruders=(), duration=300)
+@pytest.mark.parametrize("seed", [3, 7, 9])  # 3 and 9 once exposed correlated map-matching bias
+def test_no_false_spoof_alarms_without_threats(seed: int) -> None:
+    scn = dataclasses.replace(load_swarm(CONTESTED), seed=seed, spoofers=(), jammers=(), intruders=(),
+                              duration=300)
     res = run_swarm(scn)
     assert [e for e in res.integrity if e.anomaly is Anomaly.SPOOFING_SUSPECTED] == []
 
