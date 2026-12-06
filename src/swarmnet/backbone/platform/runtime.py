@@ -16,7 +16,9 @@ Guarantees the backbone relies on:
     callbacks beyond it are shed until the next window, so a runaway extension
     cannot starve navigation.
 
-Process-level isolation is still to come; the interface does not change when it does.
+  * **process isolation** (``load(..., isolated=True)``): the extension runs in
+    a child process behind a proxy (``sandbox.py``), so a segfault, a hang or a
+    memory blow-up costs only that extension. Same contract, same supervision.
 """
 
 from __future__ import annotations
@@ -152,22 +154,36 @@ class ExtensionRuntime:
         self._window_start = clock.now()
         self._log = logging.getLogger("swarmnet.runtime")
 
-    def load(self, spec: str | type[Extension], config: dict[str, Any] | None = None) -> Handle:
-        cls = resolve(spec)
+    def load(self, spec: str | type[Extension], config: dict[str, Any] | None = None, *,
+             isolated: bool = False, call_timeout_s: float = 2.0, memory_mb: int | None = 1024) -> Handle:
+        instance: Extension | None = None
+        if isolated:
+            from .sandbox import spawn  # imported lazily: most nodes never isolate anything
+            instance = spawn(spec, call_timeout_s=call_timeout_s, memory_mb=memory_mb)
+            cls = type(instance)
+        else:
+            cls = resolve(spec)
         manifest = getattr(cls, "manifest", None)
         if manifest is None:
             raise ContractError(f"{cls.__name__} has no manifest")
         if not _compatible(manifest.contract):
+            if instance is not None:
+                instance.terminate()
             raise ContractError(
                 f"{manifest.name} targets contract {manifest.contract}, runtime provides {CONTRACT_VERSION}"
             )
+        problem = None
         if manifest.name in self.handles:
-            raise ContractError(f"extension {manifest.name!r} already loaded")
+            problem = f"extension {manifest.name!r} already loaded"
         merged = {**manifest.config_schema, **(config or {})}
         unknown = set(merged) - set(manifest.config_schema)
         if unknown:
-            raise ContractError(f"{manifest.name}: unknown config keys {sorted(unknown)}")
-        handle = Handle(cls())
+            problem = f"{manifest.name}: unknown config keys {sorted(unknown)}"
+        if problem:
+            if instance is not None:
+                instance.terminate()
+            raise ContractError(problem)
+        handle = Handle(instance if instance is not None else cls())
         self.handles[manifest.name] = handle
         self._call(handle, "configure", _Context(self, handle, merged), next_state=State.CONFIGURED)
         return handle
@@ -267,3 +283,9 @@ class ExtensionRuntime:
             s.cancel()
         h.subs.clear()
         h.timers.clear()
+        terminate = getattr(h.ext, "terminate", None)  # isolated: stop the child process
+        if terminate is not None:
+            try:
+                terminate()
+            except Exception as exc:
+                self._log.warning("could not stop %s cleanly: %r", h.name, exc)

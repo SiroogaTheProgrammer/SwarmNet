@@ -10,6 +10,7 @@ from .messages import (
     Detection,
     EoChip,
     EoContact,
+    EoFrame,
     GnssFix,
     Heartbeat,
     ImuSample,
@@ -36,6 +37,7 @@ from .topics import (
     NAV_SETPOINT,
     SENSOR_EO,
     SENSOR_EO_CHIPS,
+    SENSOR_EO_FRAMES,
     SENSOR_GNSS,
     SENSOR_IMU,
     SENSOR_MAPMATCH,
@@ -45,13 +47,14 @@ from .topics import (
     Topic,
 )
 
-CONTRACT_VERSION = "0.3"
+CONTRACT_VERSION = "0.4"
 
 __all__ = [
     "ALL_TOPICS", "ASSIGNMENTS", "COMMANDS", "CONTRACT_VERSION", "EXT_ALERTS", "EXT_DETECTIONS", "MISSION",
-    "NAV_INTEGRITY", "NAV_POSE", "NAV_SETPOINT", "SENSOR_EO", "SENSOR_EO_CHIPS", "SENSOR_GNSS", "SENSOR_IMU",
+    "NAV_INTEGRITY", "NAV_POSE", "NAV_SETPOINT", "SENSOR_EO", "SENSOR_EO_CHIPS", "SENSOR_EO_FRAMES",
+    "SENSOR_GNSS", "SENSOR_IMU",
     "SENSOR_MAPMATCH", "SENSOR_VIO", "SWARM_HEARTBEAT", "TASK_REQUESTS",
-    "Alert", "Anomaly", "Assignment", "Command", "Detection", "EoChip", "EoContact", "Extension",
+    "Alert", "Anomaly", "Assignment", "Command", "Detection", "EoChip", "EoContact", "EoFrame", "Extension",
     "ExtensionContext", "GnssFix", "Health", "Heartbeat", "ImuSample", "IntegrityLevel", "Logger",
     "MapMatchFix", "Manifest", "Mission",
     "NavIntegrityEvent", "PoseEstimate", "Sector", "Setpoint", "Severity", "TaskRequest", "Topic", "Vec3",

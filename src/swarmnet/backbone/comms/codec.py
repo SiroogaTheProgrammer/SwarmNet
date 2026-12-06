@@ -2,13 +2,16 @@
 
 Versioned, self-describing JSON with type tags. Only types defined in
 ``swarmnet.contracts`` can be decoded (no pickle, no arbitrary classes), and
-frames are size-limited before parsing. JSON is not the most compact choice;
-it keeps the format inspectable while the contracts are still moving. A binary
-codec (CBOR/protobuf) can replace it behind the same two functions.
+frames are size-limited before parsing (the mesh limit by default; the
+extension sandbox passes a larger one for on-board traffic such as camera
+frames). JSON is not the most compact choice; it keeps the format inspectable
+while the contracts are still moving. A binary codec (CBOR/protobuf) can
+replace it behind the same two functions.
 """
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import json
 from enum import Enum
@@ -39,6 +42,8 @@ def _enc(x: Any) -> Any:
         return {"_t": type(x).__name__, "f": fields}
     if isinstance(x, tuple):
         return {"_tu": [_enc(v) for v in x]}
+    if isinstance(x, (bytes, bytearray)):
+        return {"_b": base64.b64encode(x).decode()}
     if isinstance(x, list):
         return [_enc(v) for v in x]
     if isinstance(x, dict):
@@ -69,21 +74,26 @@ def _dec(x: Any) -> Any:
         return cls(**{k: _dec(v) for k, v in data.items()})
     if "_tu" in x:
         return tuple(_dec(v) for v in x["_tu"])
+    if "_b" in x:
+        try:
+            return base64.b64decode(x["_b"], validate=True)
+        except (ValueError, TypeError) as exc:
+            raise CodecError("bad bytes field") from exc
     return {k: _dec(v) for k, v in x.items()}
 
 
-def encode(topic: Topic, msg: Any) -> bytes:
+def encode(topic: Topic, msg: Any, max_bytes: int = MAX_FRAME_BYTES) -> bytes:
     if not isinstance(msg, topic.msg_type):
         raise CodecError(f"{topic.name} expects {topic.msg_type.__name__}")
     body = json.dumps({"v": WIRE_VERSION, "topic": topic.name, "msg": _enc(msg)}, separators=(",", ":"))
     data = body.encode()
-    if len(data) > MAX_FRAME_BYTES:
+    if len(data) > max_bytes:
         raise CodecError(f"message too large ({len(data)} bytes)")
     return data
 
 
-def decode(data: bytes) -> tuple[Topic, Any]:
-    if len(data) > MAX_FRAME_BYTES:
+def decode(data: bytes, max_bytes: int = MAX_FRAME_BYTES) -> tuple[Topic, Any]:
+    if len(data) > max_bytes:
         raise CodecError("frame too large")
     try:
         obj = json.loads(data.decode())

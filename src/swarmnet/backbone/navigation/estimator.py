@@ -58,7 +58,13 @@ class NavConfig:
     lost_sigma_m: float = 50.0  # horizontal 1-sigma above which integrity is LOST
     use_integrity_monitor: bool = True  # False = naive fusion, for A/B comparison only
     use_map_matching: bool = True  # fuse visual map-matching fixes when the sensor provides them
-    crosscheck_max_age_s: float = 0.5  # GNSS fix must be this fresh to cross-check against map-matching
+    crosscheck_max_age_s: float = 0.5
+    # Innovation gate on map-matching fixes: refuse a fix further than this many sigma
+    # (fix + filter) from the prediction - typically a wrong peak on repetitive terrain.
+    # After this many consecutive refusals the filter accepts one anyway, so an
+    # overconfident filter cannot lock itself out of its only absolute reference.
+    mapmatch_gate: float = 5.0
+    mapmatch_recover_after: int = 5  # GNSS fix must be this fresh to cross-check against map-matching
     accel_noise: float = 0.3  # process noise: accelerometer noise + unmodelled bias [m/s^2]
     imu_timeout_s: float = 0.5  # no IMU for this long -> odometry mode
     # VIO's scale error is systematic, so repeated velocity readings do NOT average it away.
@@ -125,6 +131,8 @@ class NavigationEstimator:
         self._gnss_available = False
         self._last_fix: GnssFix | None = None
         self._last_mm_t: float | None = None
+        self._mm_refused_run = 0
+        self.mapmatch_refused = 0
         bus.subscribe(SENSOR_IMU, self._on_imu)
         bus.subscribe(SENSOR_VIO, self._on_vio)
         bus.subscribe(SENSOR_GNSS, self._on_gnss)
@@ -194,6 +202,14 @@ class NavigationEstimator:
                 and m.stamp - fix.stamp <= self.cfg.crosscheck_max_age_s):
             v = self.monitor.crosscheck(m.stamp, fix.position, fix.sigma_h, m.position, m.sigma)
             self._report(m.stamp, v)
+        var = self.var
+        innov = math.hypot(m.position.x - self.pos.x, m.position.y - self.pos.y)
+        if innov > self.cfg.mapmatch_gate * math.sqrt(m.sigma ** 2 + max(var.x, var.y, 0.0)):
+            self._mm_refused_run += 1
+            self.mapmatch_refused += 1
+            if self._mm_refused_run < self.cfg.mapmatch_recover_after:
+                return
+        self._mm_refused_run = 0
         # Horizontal only: map-matching says nothing reliable about altitude.
         self._correct(Vec3(m.position.x, m.position.y, self.pos.z), m.sigma, math.inf)
 

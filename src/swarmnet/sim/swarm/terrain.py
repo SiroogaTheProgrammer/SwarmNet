@@ -4,8 +4,11 @@
   several scales); featureless zones (lakes) are nearly flat;
 * the drone's **reference map** is the same terrain seen in another season and
   light: a different gain/offset plus fixed per-pixel differences;
-* the **camera** samples the world texture at the drone's *true* position
-  (bilinear, so position is not quantised) and adds lighting change and noise.
+* the **camera** samples the world texture at the drone's *true* position,
+  heading and height (bilinear, so position is not quantised), with gimbal
+  pointing error, lighting change and noise;
+* repetitive zones (orchards, housing grids) are periodic, so several positions
+  look alike.
 
 So the matcher has to cope with real appearance differences, and it fails over
 water because there is genuinely nothing to match - not because a flag says so.
@@ -13,6 +16,7 @@ water because there is genuinely nothing to match - not because a flag says so.
 
 from __future__ import annotations
 
+import math
 import random
 
 from swarmnet.backbone.navigation.mapmatch import ReferenceMap
@@ -50,13 +54,15 @@ class Terrain:
         self.world = [[sum(o[r][c] * w for o, w in octaves) for c in range(self.cols)]
                       for r in range(self.rows)]
         for z in scn.terrain:
-            if z.kind != "featureless":
-                continue
             c0, r0 = self._px(z.min.x, z.min.y)
             c1, r1 = self._px(z.max.x, z.max.y)
             for r in range(max(0, int(r0)), min(self.rows, int(r1) + 1)):
                 for c in range(max(0, int(c0)), min(self.cols, int(c1) + 1)):
-                    self.world[r][c] = 0.3 + 0.01 * rng.random()  # water: flat, faint ripples
+                    if z.kind == "featureless":
+                        self.world[r][c] = 0.3 + 0.01 * rng.random()  # water: flat, faint ripples
+                    elif z.kind == "repetitive":  # orchard / housing grid: period 4 px in both axes
+                        self.world[r][c] = (0.5 + 0.25 * math.sin(math.pi * c / 2) * math.sin(math.pi * r / 2)
+                                            + 0.02 * rng.random())
         season = random.Random(scn.seed * 101 + 9)
         self.reference = ReferenceMap(
             [[0.85 * v + 0.08 + season.gauss(0, 0.02) for v in row] for row in self.world],
@@ -76,11 +82,23 @@ class Terrain:
         b = w[ir + 1][ic] + (w[ir + 1][ic + 1] - w[ir + 1][ic]) * fc
         return a + (b - a) * fr
 
-    def camera(self, truth: Vec3, rng: random.Random, n: int = 25) -> list[list[float]]:
-        """Downward image centred on the true position (north-up, map resolution)."""
+    def camera(self, truth: Vec3, rng: random.Random, yaw: float = math.pi / 2, gsd_m: float | None = None,
+               n: int = 25, gimbal_error_rad: float = 0.005) -> list[list[float]]:
+        """Downward frame from a gimballed camera that turns with the airframe.
+
+        Row 0 is the bottom of the frame; "up" in the frame is the nose (``yaw``).
+        ``gsd_m`` (metres per pixel) follows height x ifov; default: map resolution.
+        The gimbal holds the camera level to within ``gimbal_error_rad``, which shifts
+        the footprint by height x tan(error).
+        """
         half = (n - 1) / 2
+        g = gsd_m or self.res
         gain, offset = rng.uniform(0.8, 1.2), rng.uniform(-0.1, 0.1)
-        return [[gain * self._sample(truth.x + (c - half) * self.res, truth.y + (r - half) * self.res)
+        h = max(truth.z, 1.0)
+        cx = truth.x + h * math.tan(rng.gauss(0, gimbal_error_rad))
+        cy = truth.y + h * math.tan(rng.gauss(0, gimbal_error_rad))
+        rx, ry = math.sin(yaw) * g, -math.cos(yaw) * g  # one pixel to the right
+        fx, fy = math.cos(yaw) * g, math.sin(yaw) * g  # one pixel forward
+        return [[gain * self._sample(cx + (c - half) * rx + (r - half) * fx,
+                                     cy + (c - half) * ry + (r - half) * fy)
                  + offset + rng.gauss(0, 0.03) for c in range(n)] for r in range(n)]
-
-

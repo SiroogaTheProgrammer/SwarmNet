@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any
 
 from swarmnet.contracts import (
     ASSIGNMENTS,
@@ -60,7 +59,7 @@ class DroneConfig:
     member_timeout_s: float = 2.5
     speed: float = 12.0
     nav: NavConfig = field(default_factory=NavConfig)
-    extensions: tuple[tuple[str, dict[str, Any]], ...] = ()
+    extensions: tuple[tuple, ...] = ()  # (spec, config) or (spec, config, load options)
     reference_map: ReferenceMap | None = None  # on-board imagery for visual map-matching
 
 
@@ -77,8 +76,8 @@ class DroneNode:
         self.bridge = CommsBridge(self.bus, clock, cfg.node_id, transport, DRONE_UPLINK, DRONE_ACCEPT,
                                   reliable=DRONE_RELIABLE, sink=GROUND_ID)
         self.runtime = ExtensionRuntime(self.bus, clock, cfg.node_id)
-        for spec, ext_cfg in cfg.extensions:
-            self.runtime.load(spec, ext_cfg)
+        for spec, ext_cfg, *opts in cfg.extensions:  # opts: load options, e.g. {"isolated": True}
+            self.runtime.load(spec, ext_cfg, **(opts[0] if opts else {}))
         self.runtime.activate_all()
         self.matcher = MapMatcher(cfg.reference_map) if cfg.reference_map is not None else None
         self.battery = 1.0
@@ -102,12 +101,21 @@ class DroneNode:
         if pose.node_id == self.node_id:
             self.pose = pose
 
-    def on_camera(self, image: list[list[float]], stamp: float) -> None:
-        """Downward camera frame -> visual map-matching -> position fix on the bus."""
+    def on_camera(self, image: list[list[float]], stamp: float, heading_rad: float | None = None,
+                  height_m: float | None = None, ifov_rad: float | None = None,
+                  heading_sigma_rad: float = 0.0) -> None:
+        """Downward camera frame -> visual map-matching -> position fix on the bus.
+
+        The camera driver tags each frame with the AHRS heading and the altimeter's
+        height above ground; without them the frame must already be north-up at map
+        resolution.
+        """
         if self.matcher is None or not self.cfg.nav.use_map_matching:
             return
         var = self.nav.var
-        fix = self.matcher.match(image, self.nav.pos, math.sqrt(max(var.x, var.y, 0.0)), stamp)
+        gsd = height_m * ifov_rad if height_m is not None and ifov_rad is not None else None
+        fix = self.matcher.match(image, self.nav.pos, math.sqrt(max(var.x, var.y, 0.0)), stamp,
+                                 heading_rad=heading_rad, gsd_m=gsd, heading_sigma_rad=heading_sigma_rad)
         if fix is not None:
             self.bus.publish(SENSOR_MAPMATCH, fix)
 

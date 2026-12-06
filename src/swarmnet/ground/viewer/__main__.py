@@ -14,10 +14,12 @@ import sys
 import webbrowser
 from pathlib import Path
 
+from swarmnet.ground.tls import HardenedHandler, check_bind
+
 STATIC = Path(__file__).resolve().parent / "static"
 
 
-class Handler(http.server.SimpleHTTPRequestHandler):
+class Handler(HardenedHandler):
     def __init__(self, *args, run_file: Path | None = None, **kwargs) -> None:
         self.run_file = run_file
         super().__init__(*args, directory=str(STATIC), **kwargs)
@@ -48,6 +50,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args(argv)
+    problem = check_bind(args.host, tls=False)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
     run_file = args.recording.resolve() if args.recording else None
     if run_file and not run_file.exists():
         print(f"no such file: {run_file}", file=sys.stderr)

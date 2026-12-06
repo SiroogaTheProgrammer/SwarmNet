@@ -16,6 +16,7 @@ from .messages import (
     Detection,
     EoChip,
     EoContact,
+    EoFrame,
     GnssFix,
     Heartbeat,
     ImuSample,
@@ -47,6 +48,7 @@ SENSOR_MAPMATCH = Topic("sensors/mapmatch", MapMatchFix)
 SENSOR_EO = Topic("sensors/eo_contacts", EoContact)
 SENSOR_IMU = Topic("sensors/imu", ImuSample)
 SENSOR_EO_CHIPS = Topic("sensors/eo_chips", EoChip)
+SENSOR_EO_FRAMES = Topic("sensors/eo_frames", EoFrame)
 
 # Navigation (published by backbone.navigation / guidance)
 NAV_POSE = Topic("nav/pose", PoseEstimate)
@@ -67,7 +69,7 @@ EXT_ALERTS = Topic("ext/alerts", Alert)
 TASK_REQUESTS = Topic("swarm/task_requests", TaskRequest)
 
 ALL_TOPICS: tuple[Topic, ...] = (
-    SENSOR_GNSS, SENSOR_VIO, SENSOR_MAPMATCH, SENSOR_EO, SENSOR_IMU, SENSOR_EO_CHIPS,
+    SENSOR_GNSS, SENSOR_VIO, SENSOR_MAPMATCH, SENSOR_EO, SENSOR_IMU, SENSOR_EO_CHIPS, SENSOR_EO_FRAMES,
     NAV_POSE, NAV_INTEGRITY, NAV_SETPOINT,
     SWARM_HEARTBEAT, ASSIGNMENTS, MISSION, COMMANDS,
     EXT_DETECTIONS, EXT_ALERTS, TASK_REQUESTS,

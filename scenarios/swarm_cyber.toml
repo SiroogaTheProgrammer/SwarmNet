@@ -1,11 +1,12 @@
 type = "swarm"
-description = "Cyber attack on the mesh: a hostile radio forges an 'everyone return to base' command, forges a sector table, and replays captured frames. Secure comms on. Drone 4 is lost at 200 s and the operator declares it lost."
+description = "Cyber attack on the mesh: a hostile radio forges an 'everyone return to base' command, forges a sector table, and replays captured frames. Secure comms on, group key rotated every 120 s. Drone 4 is lost at 200 s, its keys are extracted at 215 s and used to rejoin the swarm, until the operator declares it lost at 230 s (keys revoked, group key rotated)."
 seed = 3
 duration = 420.0
 area_max = [1600, 1200]
 ground_station = [100, 100]
 sector_grid = [2, 2]
 secure_comms = true
+key_rotation_s = 120.0
 auto_approve_tasks_after_s = 20.0
 wind_mps = [3.0, 0.0]
 gust_sigma = 1.0
@@ -53,6 +54,14 @@ start = 110.0
 interval_s = 5.0
 range_m = 1200.0
 
+[[attackers]]
+position = [900, 700]
+kind = "captured"
+node = 4
+start = 215.0
+interval_s = 0.5
+range_m = 1200.0
+
 [[failures]]
 node = 4
 at = 200.0
@@ -76,6 +85,7 @@ where = "drone"
 [[extensions]]
 spec = "gnss_mapper"
 where = "ground"
+isolated = true   # runs in its own process: a crash or hang there cannot touch the ground station
 
 [checks]
 attack_contained = true
@@ -83,3 +93,4 @@ max_guarded_error_m = 25.0
 reassign_within_s = 10.0
 jammer_error_m = 150.0
 task_investigated = true
+captured_contained = true

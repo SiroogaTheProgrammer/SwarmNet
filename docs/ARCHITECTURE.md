@@ -57,7 +57,7 @@ sequenceDiagram
   N->>S: nav/pose (NOMINAL / DEGRADED / LOST)
   S->>W: nav/setpoint (lawnmower over assigned sectors)
   N->>X: pose, integrity events
-  W->>X: GNSS fixes, EO contacts
+  W->>X: GNSS fixes, EO frames (sky ring) or chips
   X->>B: detections (C/N0 samples, spoof onsets, bearings)
   B->>G: over the mesh (held in an outbox while the ground is unreachable)
   G->>G: ground extensions fuse: jammer fit, spoof zone, triangulated tracks
@@ -76,16 +76,19 @@ sequenceDiagram
 
 ## Operators (`ground/station.py`, `ground/auth.py`, `sim/swarm/live.py`)
 
-- Accounts use salted PBKDF2 hashes, roles (`viewer`, `operator`, `commander`), expiring sessions, and lockout after repeated failures.
+- Accounts use salted PBKDF2 hashes, roles (`viewer`, `operator`, `commander`), expiring sessions, and lockout after repeated failures. **Operators and commanders need two factors**: password plus a TOTP code (RFC 6238, any authenticator app); each code works once.
+- The web servers (`ground/tls.py`) send a strict Content-Security-Policy and other hardening headers. Live mode serves **HTTPS** with `--tls-cert/--tls-key` (or `--self-signed` for localhost) and refuses plain HTTP on anything but loopback.
 - `GroundStation.command` checks the role and writes **every attempt**, allowed or refused, to the audit log. Commands are re-sent a few times over the lossy mesh; drones execute each command id once.
 - Extensions raise `TaskRequest`s (for example, "this jammer is only known to ±800 m, circle it"). An operator approves (the nearest fresh drone investigates) or rejects. Unattended runs can auto-approve after a delay.
 - Live mode runs the simulation in scaled real time behind a small HTTP API. Every call except login needs a session, and the server enforces roles even if the page is bypassed.
+- `declare_lost` also **revokes the drone's keys** on a secure mesh (a lost drone may be in hostile hands); the audit entry records the new key epoch.
 ## Comms rules (`backbone/comms/bridge.py`)
 
 - **No relay loops:** a node forwards only messages it originated. Multi-hop relaying is the transport's job.
 - **Need to know:** a drone accepts only peers' heartbeats, assignments and the mission onto its bus. This rule exists because of a real bug found while building the simulation: peers' poses leaked onto drone buses, and guidance briefly steered by another drone's position.
 - **Store and forward:** integrity events, detections and alerts are held while the ground is unreachable and flushed when a route returns. A report dies only if its drone dies first.
 - **Secure frames** (`security.py`, optional): every frame is Ed25519-signed by its sender, ChaCha20-Poly1305-encrypted under the swarm key, counter- and timestamp-checked against replay, and its message must carry the sender's own `node_id`. In `swarm_cyber`, a hostile radio forging "everyone return to base" and a sector table is obeyed by every drone without it, and by none with it. This needs the `cryptography` package, the one approved exception to the standard-library rule ([ADR 0004](adr/0004-crypto-dependency.md)).
+- **Key rotation and revocation:** the ground station owns the group key. Each node also holds its own key-encryption key, known only to it and the ground. A rotation wraps a fresh group key separately for every non-revoked member and broadcasts it in a signed rekey frame (re-sent at 1, 2, 4 s, then every 10 s for members that were out of range). Old-epoch frames are accepted for a 10 s grace period. Revoking a node puts it on a signed list: its frames are refused despite valid signatures, and it never receives the new key. In `swarm_cyber`, an attacker who extracted a lost drone's keys rejoins the swarm and reads traffic until the operator declares the drone lost; after that, it reads nothing and nobody accepts its frames. A member cut off from the ground learns of the revocation only when it reconnects, and the scenario reports that exposure window.
 
 ## Key design decisions
 
@@ -101,8 +104,16 @@ A Kalman filter per axis with position and velocity. The accelerometer drives th
 
 ## Perception
 
-- **Map-matching** (`backbone/navigation/mapmatch.py`, standard library): normalised cross-correlation of a 25×25 downward camera patch against the on-board reference map, within 3σ of the estimate, refined to sub-pixel. It accepts only high, *distinct* peaks, so over water it returns nothing. In simulation the reference map differs from the camera view by season and lighting.
-- **Small-UAV detection** (`extensions/small_uav`): contrast-to-noise and blob shape from EO chips. Drones are compact and steady; birds flap. Ground triangulation rejects ghosts with **negative evidence** (a nearby drone that is seeing targets, but not in that direction) and only confirms tracks after 5 consistent updates.
+- **Map-matching** (`backbone/navigation/mapmatch.py`, standard library): the downward camera is gimballed level but turns with the airframe. Each frame is rotated by the AHRS heading and rescaled by the altimeter's height into a north-up patch at map resolution, then matched by normalised cross-correlation against the on-board reference map within 3σ of the estimate (refined to sub-pixel, small heading errors searched). It accepts only high peaks that stand clear of every other local maximum in the window, which refuses repetitive terrain (orchards, housing grids) instead of guessing. It also needs texture across most of the frame: a strip of shore pins position across the shore but not along it. The reported sigma is calibrated against true errors. The navigation filter also gates each fix against its prediction. In simulation the reference map differs from the camera view by season and lighting.
+- **Small-UAV detection** (`extensions/small_uav`): in frames mode, the detector finds candidates itself in full 360° sky-ring frames (running background, robust noise threshold, blobs). In chips mode, the simulator hands it windows around objects. Each track is then classified by a **small neural network** trained on simulated drone and bird tracks (`tools/train_uav_classifier.py`). Birds are world objects that several drones can see at once; they flap (their brightness flickers) and fly erratically. At a 3% bird pass rate, about 80% of drone tracks are kept; the old hand-written rule passed ~27% of birds. Ground triangulation rejects ghosts with **negative evidence** (a nearby drone that is seeing targets, but not in that direction) and only confirms tracks after 5 consistent updates.
+
+## Flight model (`sim/swarm/flight.py`)
+
+The simulated airframe is a multirotor. It can only push along its thrust axis, so it must tilt before it accelerates sideways. Motor thrust and attitude respond with lags, drag acts on airspeed (wind plus gusts), and power grows with thrust^1.5, so wind and speed drain the battery. A PX4-style cascade (position → velocity PI → thrust vector → tilt and thrust) flies it from the *navigation estimate*, never from truth. Not modelled: individual rotors, rotor failure, ground effect.
+
+## Process isolation (`backbone/platform/sandbox.py`)
+
+`runtime.load(spec, isolated=True)` (or `isolated = true` in a scenario) runs an extension in a child process behind a proxy. The manifest, topic checks, timers and CPU budgets work exactly as in-process. Messages cross a pipe in the wire codec, and the child's clock is the node clock sent with each call, so runs stay deterministic. A segfault or `os._exit`, a hang (per-call deadline) or a memory blow-up (`RLIMIT_AS`) costs only that extension. This is containment, not a security sandbox: the child runs as the same user, and hostile code needs OS-level confinement.
 
 ## Navigation integrity (B1), current state
 

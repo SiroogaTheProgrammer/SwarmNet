@@ -44,7 +44,7 @@ from swarmnet.contracts import (
     VioDelta,
 )
 from swarmnet.extensions.small_uav import BearingTriangulator, chip_features
-from swarmnet.ground.auth import Authenticator
+from swarmnet.ground.auth import Authenticator, totp
 from swarmnet.sim.swarm import evaluate_swarm, load_swarm, run_swarm
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -226,12 +226,13 @@ def test_image_map_matching_is_accurate_and_refuses_featureless_water() -> None:
 
 
 def test_pixel_features_separate_drones_from_birds() -> None:
-    from swarmnet.sim.swarm.world import DroneSensors
-    s = DroneSensors(load_swarm(CONTESTED), 1)
-    drone = [chip_features(s._chip(0.6 / (200 * s.IFOV), 1.1, 0.5, 0.25)) for _ in range(10)]
-    bird = [chip_features(s._chip(0.6 / (150 * s.IFOV), 1 + 2 * abs(math.sin(k)), 0.2, 0.2))
-            for k in range(10)]
-    empty = [chip_features(s._chip(0, 1, 0, 0.0)) for _ in range(10)]
+    from swarmnet.sim.swarm.eo import Appearance, render_chip
+    rng, ifov = random.Random(1), 0.0005
+    drone = [chip_features(render_chip(rng, Appearance(0, 0, 200, 0.6 / (200 * ifov), 1.1, 0.5, 0.25)))
+             for _ in range(10)]
+    bird = [chip_features(render_chip(rng, Appearance(0, 0, 150, 0.6 / (150 * ifov), 1 + 2 * abs(math.sin(k)),
+                                                      0.2, 0.2))) for k in range(10)]
+    empty = [chip_features(render_chip(rng, None)) for _ in range(10)]
     import statistics as st
     assert st.median(f[0] for f in drone) > 4.5 > st.median(f[0] for f in empty)
     assert st.pstdev([f[2] for f in bird]) > 0.35 > st.pstdev([f[2] for f in drone])
@@ -280,7 +281,7 @@ def test_busy_drone_gives_sectors_away() -> None:
 
 def test_auth_hashes_locks_out_and_expires() -> None:
     now = [1000.0]
-    a = Authenticator(clock=lambda: now[0])
+    a = Authenticator(clock=lambda: now[0], require_2fa=())  # password-only here; TOTP: test_simplified
     a.add_user("alice", "correct horse battery", "operator", iterations=1000)
     assert "correct" not in json.dumps(a.users)
     assert a.login("alice", "wrong") is None
@@ -307,6 +308,7 @@ def test_live_server_requires_login_and_enforces_roles() -> None:
     live = LiveRun(scn, speed=50)
     auth = Authenticator()
     auth.add_user("op", "operator-pass-123", "operator", iterations=1000)
+    secret = auth.enroll_totp("op")
     auth.add_user("vw", "viewer-pass-123", "viewer", iterations=1000)
     srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, live=live, auth=auth))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -327,7 +329,10 @@ def test_live_server_requires_login_and_enforces_roles() -> None:
         assert call("/api/state")[0] == 401
         assert call("/api/login", {"user": "op", "password": "nope"})[0] == 401
         vw = call("/api/login", {"user": "vw", "password": "viewer-pass-123"})[1]["token"]
-        op = call("/api/login", {"user": "op", "password": "operator-pass-123"})[1]["token"]
+        code, body = call("/api/login", {"user": "op", "password": "operator-pass-123"})
+        assert code == 401 and body["reason"] == "code_required"  # operators need two factors
+        op = call("/api/login", {"user": "op", "password": "operator-pass-123",
+                                 "code": totp(secret, time.time())})[1]["token"]
         time.sleep(0.5)
         code, st = call("/api/state?since=0", token=vw)
         assert code == 200 and st["frames"] and "meta" in st

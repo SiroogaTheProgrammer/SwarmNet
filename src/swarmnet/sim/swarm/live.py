@@ -4,11 +4,13 @@
     python -m swarmnet.sim.swarm.live scenarios/swarm_contested.toml --users ops.users.json
 
 Every API call except login needs a session token. Viewers can watch; operators
-can command drones and approve or reject task requests. Every attempt, allowed or
-refused, lands in the ground station's audit log.
+can command drones and approve or reject task requests. Operators and commanders
+log in with a password **and** a 6-digit authenticator code (TOTP). Every attempt,
+allowed or refused, lands in the ground station's audit log.
 
-Binds to 127.0.0.1 by default. There is no TLS: do not expose it on a network
-without a TLS reverse proxy in front.
+HTTPS: ``--tls-cert cert.pem --tls-key key.pem``, or ``--self-signed`` for a
+throw-away localhost certificate. Plain HTTP is only served on loopback
+(127.0.0.1, the default) unless you pass ``--insecure-http``.
 """
 
 from __future__ import annotations
@@ -27,7 +29,8 @@ from pathlib import Path
 from typing import Any
 
 from swarmnet.contracts import Vec3
-from swarmnet.ground.auth import Authenticator
+from swarmnet.ground.auth import Authenticator, totp_uri
+from swarmnet.ground.tls import HardenedHandler, check_bind, server_context
 from swarmnet.ground.viewer.__main__ import STATIC
 
 from .recorder import Recorder
@@ -104,9 +107,46 @@ class LiveRun:
             return g.reject(task_id, operator=user, role=role)
 
 
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, live: LiveRun, auth: Authenticator, **kwargs) -> None:
-        self.live, self.auth = live, auth
+LOGIN_MESSAGES = {
+    "invalid": "invalid credentials or code (or locked out)",
+    "code_required": "enter the 6-digit code from your authenticator app",
+    "enroll_required": "this role needs two-factor login: enroll an authenticator (swarmnet-auth add --totp)",
+}
+
+
+def make_self_signed(directory: Path) -> tuple[Path, Path]:
+    """Throw-away ECDSA certificate for localhost / 127.0.0.1 (30 days). Needs ``cryptography``."""
+    import datetime
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    directory.mkdir(parents=True, exist_ok=True)
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "SwarmNet localhost")])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=30))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost"),
+                                                        x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+                           critical=False)
+            .sign(key, hashes.SHA256()))
+    cert_path, key_path = directory / "live-cert.pem", directory / "live-key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.touch(mode=0o600)
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return cert_path, key_path
+
+
+class Handler(HardenedHandler):
+    def __init__(self, *args, live: LiveRun, auth: Authenticator, tls: bool = False, **kwargs) -> None:
+        self.live, self.auth, self.tls = live, auth, tls
         super().__init__(*args, directory=str(STATIC), **kwargs)
 
     def log_message(self, fmt: str, *args) -> None:
@@ -162,9 +202,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._json(400, {"error": "bad request"})
             return
         if self.path == "/api/login":
-            s = self.auth.login(str(body.get("user", "")), str(body.get("password", "")))
+            code = body.get("code")
+            s, why = self.auth.attempt(str(body.get("user", "")), str(body.get("password", "")),
+                                       str(code) if code else None)
             if s is None:
-                self._json(401, {"error": "invalid credentials (or locked out)"})
+                self._json(401, {"error": LOGIN_MESSAGES.get(why, "login failed"), "reason": why})
             else:
                 self._json(200, {"token": s.token, "user": s.user, "role": s.role})
             return
@@ -202,11 +244,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--speed", type=float, default=5.0, help="simulated seconds per real second")
     ap.add_argument("--users", type=Path, help="users file from `python -m swarmnet.ground.auth add`")
     ap.add_argument("--demo-users", action="store_true",
-                    help="create throw-away 'operator' and 'viewer' accounts with random passwords (printed)")
+                    help="throw-away 'operator' (with authenticator secret) and 'viewer' accounts, printed")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8766)
+    ap.add_argument("--tls-cert", type=Path)
+    ap.add_argument("--tls-key", type=Path)
+    ap.add_argument("--self-signed", action="store_true", help="generate a localhost certificate in out/tls/")
+    ap.add_argument("--insecure-http", action="store_true", help="allow plain HTTP on a non-loopback address")
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args(argv)
+    if args.self_signed:
+        args.tls_cert, args.tls_key = make_self_signed(Path("out/tls"))
+    tls = args.tls_cert is not None and args.tls_key is not None
+    problem = check_bind(args.host, tls, args.insecure_http)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
     if args.users:
         auth = Authenticator.from_file(args.users)
     elif args.demo_users:
@@ -214,15 +267,24 @@ def main(argv: list[str] | None = None) -> int:
         for user, role in (("operator", "operator"), ("viewer", "viewer")):
             pw = secrets.token_urlsafe(9)
             auth.add_user(user, pw, role, iterations=100_000)
-            print(f"demo account  {user:9s} password: {pw}   ({role})", flush=True)
+            line = f"demo account  {user:9s} password: {pw}   ({role})"
+            if role in auth.require_2fa:
+                secret = auth.enroll_totp(user)
+                pad = "\n" + " " * 14
+                line += (f"{pad}authenticator secret: {secret}{pad}{totp_uri(secret, user)}"
+                         f"{pad}current code: python -m swarmnet.ground.auth code {secret}")
+            print(line, flush=True)
     else:
         print("give --users FILE or --demo-users", file=sys.stderr)
         return 2
     live = LiveRun(load_swarm(args.scenario), args.speed)
     live.start()
     server = http.server.ThreadingHTTPServer((args.host, args.port),
-                                             functools.partial(Handler, live=live, auth=auth))
-    url = f"http://{args.host}:{args.port}/"
+                                             functools.partial(Handler, live=live, auth=auth, tls=tls))
+    if tls:
+        ctx = server_context(args.tls_cert, args.tls_key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    url = f"{'https' if tls else 'http'}://{args.host}:{args.port}/"
     print(f"SwarmNet live on {url}  ({args.speed}x real time, Ctrl+C to stop)", flush=True)
     if not args.no_browser:
         webbrowser.open(url)

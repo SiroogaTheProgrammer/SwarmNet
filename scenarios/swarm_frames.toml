@@ -1,0 +1,51 @@
+type = "swarm"
+description = "Small-drone detection from full 360-degree sky frames: four drones, two intruders and shared birds. The detector finds candidates itself (background subtraction), the learned classifier rejects birds, the ground triangulates."
+seed = 5
+duration = 300.0
+area_max = [1600, 1600]
+ground_station = [100, 100]
+sector_grid = [2, 2]
+eo_mode = "frames"
+eo_frame_hz = 1.0
+wind_mps = [3.0, 1.0]
+gust_sigma = 1.0
+
+[radio]
+range_m = 1400.0
+
+[[drones]]
+id = 1
+launch = [80, 80]
+[[drones]]
+id = 2
+launch = [130, 80]
+[[drones]]
+id = 3
+launch = [80, 130]
+[[drones]]
+id = 4
+launch = [130, 130]
+
+[[intruders]]
+waypoints = [[0, 900, 75], [1600, 950, 75]]
+speed = 14.0
+start = 30.0
+
+[[intruders]]
+waypoints = [[600, 500, 70], [1100, 500, 70], [1100, 1100, 70], [600, 1100, 70]]
+speed = 11.0
+start = 60.0
+
+[[extensions]]
+spec = "small_uav_detector"
+where = "drone"
+
+[[extensions]]
+spec = "bearing_triangulator"
+where = "ground"
+
+[checks]
+track_error_p50_m = 60.0
+min_tracks = 1
+track_precision_min = 0.85
+max_guarded_error_m = 25.0

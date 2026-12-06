@@ -8,12 +8,16 @@ Operators act through ``command`` (role-checked and written to an audit log
 whether allowed or refused) and through ``approve``/``reject`` of task requests
 raised by extensions. Commands are re-sent a few times because the mesh is
 lossy; drones execute each command id once.
+
+The ground is the key authority of a secure mesh: declaring a drone lost also
+revokes its keys and rotates the group key (a lost drone may be in hostile
+hands), and scheduled rotations run from ``tick``. With a plain transport these
+steps are skipped.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
 
 from swarmnet.backbone.comms import CommsBridge, Transport
 from swarmnet.backbone.platform import Bus, Clock, ExtensionRuntime
@@ -91,12 +95,13 @@ class Picture:
 
 class GroundStation:
     def __init__(self, clock: Clock, transport: Transport, mission: Mission | None = None,
-                 extensions: tuple[tuple[str, dict[str, Any]], ...] = (),
+                 extensions: tuple[tuple, ...] = (),
                  mission_interval_s: float = 5.0, command_resends: int = 5,
                  command_resend_interval_s: float = 4.0) -> None:
         self.node_id = GROUND_ID
         self.clock = clock
         self.bus = Bus()
+        self.transport = transport
         self.bridge = CommsBridge(self.bus, clock, GROUND_ID, transport, GROUND_DOWNLINK)
         self.fleet: dict[int, FleetEntry] = {}
         self.picture = Picture()
@@ -120,8 +125,8 @@ class GroundStation:
         self.bus.subscribe(EXT_DETECTIONS, self._on_detection)
         self.bus.subscribe(ASSIGNMENTS, self._on_assignment)
         self.runtime = ExtensionRuntime(self.bus, clock, GROUND_ID)
-        for spec, cfg in extensions:
-            self.runtime.load(spec, cfg)
+        for spec, cfg, *opts in extensions:  # opts: load options, e.g. {"isolated": True}
+            self.runtime.load(spec, cfg, **(opts[0] if opts else {}))
         self.runtime.activate_all()
 
     # ------------------------------------------------------------------ inputs
@@ -171,6 +176,9 @@ class GroundStation:
         detail = ""
         if not allowed:
             detail = "role may not command" if role not in COMMAND_ROLES else "unknown command"
+        revoke = getattr(self.transport, "revoke", None)
+        if allowed and command == "declare_lost" and revoke is not None and target != GROUND_ID:
+            detail = f"keys revoked, group key rotated to epoch {revoke(target)}"
         self.audit.append(AuditEntry(now, operator, role, command, target, allowed, detail))
         if not allowed:
             return None
@@ -218,6 +226,9 @@ class GroundStation:
     # ------------------------------------------------------------------ periodic
     def tick(self, now: float) -> None:
         self.runtime.tick(now)
+        transport_tick = getattr(self.transport, "tick", None)
+        if transport_tick is not None:
+            transport_tick(now)  # key authority: scheduled rotation, rekey re-sends
         for item in self._resend:
             if item[1] > 0 and now - item[2] >= self.command_resend_interval_s:
                 item[1] -= 1

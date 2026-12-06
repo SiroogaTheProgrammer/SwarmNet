@@ -97,6 +97,7 @@ button, select, input { font: inherit; color: inherit; }
 
 .login, .cmds { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
 .login input { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; width: 110px; }
+.login input.code { width: 92px; letter-spacing: 1px; }
 .login button, .cmds button, .tasks button { background: var(--panel-2); border: 1px solid #2e5873; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
 .cmds button:disabled, .tasks button:disabled { opacity: .4; cursor: not-allowed; }
 .cmds button.danger { border-color: #7a2f38; color: #ff8a95; }

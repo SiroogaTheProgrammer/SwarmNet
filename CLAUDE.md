@@ -8,7 +8,8 @@ Read `README.md`, `docs/ARCHITECTURE.md` and `docs/EXTENSION_CONTRACT.md` first.
 - `ruff check .`
 - `python -m swarmnet.sim scenarios --compare -v`: scenario battery (single-drone and swarm); exit 1 on a failed check.
 - `python -m swarmnet.sim scenarios/swarm_contested.toml --record out/swarm_contested.json` then `python -m swarmnet.ground.viewer out/swarm_contested.json`: record and replay a swarm run.
-- `python -m swarmnet.sim.swarm.live scenarios/swarm_cyber.toml --speed 5 --demo-users`: live run with operator login and commands.
+- `python -m swarmnet.sim.swarm.live scenarios/swarm_cyber.toml --speed 5 --demo-users`: live run with operator login (password + TOTP code) and commands; add `--self-signed` for HTTPS.
+- `python tools/train_uav_classifier.py`: retrain the small-UAV classifier (writes `extensions/small_uav/model.json`); `--check` evaluates the committed model. Retrain whenever the EO renderer or `track_features` changes.
 
 ## Invariants
 - Dependency rule (enforced by `tests/test_architecture.py`): extensions -> contracts only; backbone -> contracts; ground -> backbone + contracts; sim -> ground + backbone + contracts. Never weaken the test to make an import pass.

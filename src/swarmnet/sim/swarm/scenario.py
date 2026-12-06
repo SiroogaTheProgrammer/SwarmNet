@@ -56,7 +56,7 @@ class Intruder:
 class Zone:
     min: Vec3
     max: Vec3
-    kind: str = "featureless"  # map-matching unavailable (water, forest, snow)
+    kind: str = "featureless"  # featureless (water, snow: no map-matching) | repetitive (periodic texture)
     label: str = ""
 
     def contains(self, p: Vec3) -> bool:
@@ -68,7 +68,8 @@ class Attacker:
     """A hostile radio on the ground. Only transmits into the swarm's own mesh (simulation)."""
 
     position: Vec3
-    kind: str = "forge_rtb"  # forge_rtb | forge_assignment | replay
+    kind: str = "forge_rtb"  # forge_rtb | forge_assignment | replay | captured
+    node: int = 0  # captured: the drone whose keys the attacker extracted (from ``start``)
     start: float = 0.0
     end: float = math.inf
     interval_s: float = 15.0
@@ -113,6 +114,7 @@ class SwarmChecks:
     attack_contained: bool | None = None  # no drone obeyed a forged command, no forged table adopted
     attack_effective: bool | None = None  # (insecure runs) the attack did take effect
     task_investigated: bool | None = None  # an extension's task request was approved and flown
+    captured_contained: bool | None = None  # after revocation a captured drone's keys read and send nothing
 
 
 @dataclass(frozen=True)
@@ -135,16 +137,20 @@ class SwarmScenario:
     gnss_cn0_dbhz: float = 42.0
     gnss_loss_cn0_dbhz: float = 28.0
     mapmatch_sigma: float = 4.0  # only for mapmatch_mode = "model"
-    eo_mode: str = "pixels"  # "pixels": rendered chips + pixel classifier; "contacts": pre-classified
+    eo_mode: str = "pixels"  # "frames": full sky frames | "pixels": windows around objects | "contacts"
+    eo_frame_hz: float = 1.0  # frames mode
+    bird_rate_per_s: float = 0.2  # new birds per second (world-wide, near the drones)
+    max_birds: int = 12
     mapmatch_mode: str = "image"  # "image": render camera + real NCC matching; "model": noisy-truth stand-in
     vio_sigma: float = 0.02
     vio_scale_error: float = 0.003
     battery_endurance_s: float = 1800.0
-    # flight physics
-    max_accel: float = 4.0  # [m/s^2]
+    # flight physics (multirotor model: see sim/swarm/flight.py; [flight] overrides any FlightParams)
+    max_accel: float = 4.0  # autopilot horizontal acceleration limit [m/s^2]
     velocity_tau_s: float = 0.8  # velocity controller time constant
     wind_mps: Vec3 = Vec3()
-    wind_drag: float = 0.15  # [1/s]: how strongly the airframe is pushed toward the wind velocity
+    wind_drag: float = 0.15  # [1/s]: linear aerodynamic drag on airspeed
+    flight: dict[str, Any] = field(default_factory=dict)
     gust_sigma: float = 0.0  # [m/s]
     gust_tau_s: float = 5.0
     imu_sigma: float = 0.05  # accelerometer white noise [m/s^2]
@@ -160,9 +166,10 @@ class SwarmScenario:
     attackers: tuple[Attacker, ...] = ()
     operator: tuple[OperatorAction, ...] = ()
     secure_comms: bool = False
+    key_rotation_s: float | None = None  # scheduled group-key rotation by the ground (secure comms)
     auto_approve_tasks_after_s: float | None = None  # None: tasks wait for a human
-    drone_extensions: tuple[tuple[str, dict[str, Any]], ...] = ()
-    ground_extensions: tuple[tuple[str, dict[str, Any]], ...] = ()
+    drone_extensions: tuple[tuple, ...] = ()  # (spec, config, load options)
+    ground_extensions: tuple[tuple, ...] = ()
     checks: SwarmChecks = field(default_factory=SwarmChecks)
 
     def sectors(self) -> tuple[Sector, ...]:
@@ -223,9 +230,11 @@ def load_swarm(path: str | Path) -> SwarmScenario:
         elif key == "extensions":
             for i, e in enumerate(value):
                 where = e.get("where", "drone")
-                if where not in exts or "spec" not in e or set(e) - {"spec", "where", "config"}:
-                    raise ValueError(f"{path.name} extensions[{i}]: need spec, where = drone|ground, config")
-                exts[where].append((e["spec"], dict(e.get("config", {}))))
+                if where not in exts or "spec" not in e or set(e) - {"spec", "where", "config", "isolated"}:
+                    raise ValueError(f"{path.name} extensions[{i}]: need spec, where = drone|ground, "
+                                     "config, optional isolated = true")
+                opts = {"isolated": bool(e.get("isolated"))}
+                exts[where].append((e["spec"], dict(e.get("config", {})), opts))
         elif key == "sector_grid":
             kw[key] = (int(value[0]), int(value[1]))
         elif key in _VEC_KEYS:

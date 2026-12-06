@@ -14,7 +14,8 @@ dependencies = []
 
 [project.optional-dependencies]
 secure = ["cryptography>=44"]  # signed + encrypted mesh (docs/adr/0004-crypto-dependency.md)
-dev = ["pytest>=8", "ruff>=0.6", "cryptography>=44"]
+vision = ["numpy>=1.26"]  # full-frame EO rendering and detection (docs/adr/0005-numpy-for-eo-frames.md)
+dev = ["pytest>=8", "ruff>=0.6", "cryptography>=44", "numpy>=1.26"]
 
 [project.scripts]
 swarmnet-sim = "swarmnet.sim.__main__:main"
@@ -36,6 +37,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "swarmnet.ground.viewer" = ["static/*"]
+"swarmnet.extensions.small_uav" = ["model.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -44,7 +46,7 @@ addopts = "-q"
 
 [tool.ruff]
 line-length = 110
-src = ["src", "tests"]
+src = ["src", "tests", "tools"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]

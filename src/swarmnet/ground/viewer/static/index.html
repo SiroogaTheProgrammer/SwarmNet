@@ -43,6 +43,7 @@
         <form id="login" class="login" hidden>
           <input id="l-user" autocomplete="username" placeholder="user" aria-label="User">
           <input id="l-pass" type="password" autocomplete="current-password" placeholder="password" aria-label="Password">
+          <input id="l-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code" aria-label="Authenticator code" class="code">
           <button type="submit">Log in</button>
           <span id="l-msg" class="msg"></span>
         </form>

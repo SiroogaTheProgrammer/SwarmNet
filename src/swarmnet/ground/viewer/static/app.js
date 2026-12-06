@@ -497,7 +497,9 @@ function bindUi() {
   $("file").onchange = async (e) => { const f = e.target.files[0]; if (f) { state.live = false; load(JSON.parse(await f.text())); } };
   $("login").onsubmit = async (e) => {
     e.preventDefault();
-    const r = await api("api/login", { user: $("l-user").value, password: $("l-pass").value });
+    const r = await api("api/login", { user: $("l-user").value, password: $("l-pass").value, code: $("l-code").value });
+    $("l-code").value = "";
+    if (!r.ok && r.data.reason === "code_required") { $("l-msg").textContent = r.data.error; $("l-msg").className = "msg err"; $("l-code").focus(); return; }
     $("l-pass").value = "";
     if (!r.ok) { $("l-msg").textContent = r.data.error || "login failed"; $("l-msg").className = "msg err"; return; }
     state.token = r.data.token; store.set("swarmnet-token", state.token); state.next = 0; state.run = null;

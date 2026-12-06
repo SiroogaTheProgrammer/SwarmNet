@@ -57,6 +57,26 @@ class EoChip:
 
 
 @dataclass(frozen=True, slots=True)
+class EoFrame:
+    """A full frame from the EO sky camera ring (v0.4). Stays on the drone's bus.
+
+    8-bit brightness, row-major, ``width x height`` bytes, row 0 = bottom. The
+    driver de-rotates the ring with the AHRS heading, so columns are world
+    azimuths: column ``c`` looks at ENU azimuth ``azimuth_rad + c * ifov_rad``
+    (counter-clockwise from east) and row ``r`` at elevation
+    ``elevation_rad + r * ifov_rad``.
+    """
+
+    stamp: float
+    azimuth_rad: float
+    elevation_rad: float
+    width: int
+    height: int
+    ifov_rad: float
+    pixels: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class ImuSample:
     """Accelerometer reading rotated into ENU with gravity removed (v0.3)."""
 
