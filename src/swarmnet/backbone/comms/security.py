@@ -368,3 +368,36 @@ class SecureTransport:
 
 def _wrap_aad(epoch: int, node_id: int) -> bytes:
     return b"swarmnet-rekey" + struct.pack("!IH", epoch, node_id)
+
+
+# ---------------------------------------------------------------------------------- release signing
+# Software releases are signed with a separate *release* key held offline by the
+# project, never with a swarm key: a captured drone must not be able to push firmware.
+
+def release_keypair(seed: int | None = None) -> tuple[bytes, bytes]:
+    """(private, public) raw Ed25519 bytes. ``seed`` makes them reproducible (simulation only)."""
+    _require_crypto()
+    from cryptography.hazmat.primitives import serialization
+    if seed is None:
+        key = Ed25519PrivateKey.generate()
+    else:
+        import hashlib
+        digest = hashlib.sha256(f"swarmnet-release-{seed}".encode()).digest()
+        key = Ed25519PrivateKey.from_private_bytes(digest)
+    raw = serialization.Encoding.Raw
+    priv = key.private_bytes(raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
+    return priv, key.public_key().public_bytes(raw, serialization.PublicFormat.Raw)
+
+
+def sign_release(private_key: bytes, data: bytes) -> bytes:
+    _require_crypto()
+    return Ed25519PrivateKey.from_private_bytes(private_key).sign(data)
+
+
+def verify_release(public_key: bytes, signature: bytes, data: bytes) -> bool:
+    _require_crypto()
+    try:
+        Ed25519PublicKey.from_public_bytes(public_key).verify(signature, data)
+        return True
+    except (InvalidSignature, ValueError):
+        return False

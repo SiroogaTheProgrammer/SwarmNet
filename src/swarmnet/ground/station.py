@@ -31,6 +31,9 @@ from swarmnet.contracts import (
     NAV_POSE,
     SWARM_HEARTBEAT,
     TASK_REQUESTS,
+    UPDATE_CHUNK,
+    UPDATE_OFFER,
+    UPDATE_STATUS,
     Alert,
     Assignment,
     Command,
@@ -43,10 +46,13 @@ from swarmnet.contracts import (
     Vec3,
 )
 
+from .fleet import FleetManager
+
 GROUND_ID = 0
-GROUND_DOWNLINK = {MISSION: 0.0, COMMANDS: 0.0}
+GROUND_DOWNLINK = {MISSION: 0.0, COMMANDS: 0.0, UPDATE_OFFER: 0.0, UPDATE_CHUNK: 0.0}
 COMMAND_ROLES = ("operator", "commander")
-COMMANDS_KNOWN = ("rtb", "resume", "investigate", "declare_lost")
+COMMANDS_KNOWN = ("rtb", "resume", "investigate", "declare_lost", "update_activate")
+COMMANDER_ONLY = ("update_activate",)
 
 
 @dataclass
@@ -78,6 +84,8 @@ class FleetEntry:
     capabilities: tuple[str, ...] = ()
     pose: PoseEstimate | None = None
     sectors: tuple[int, ...] = ()
+    software: str = ""
+    flight_time_s: float = 0.0
 
     def staleness(self, now: float) -> float:
         return now - self.last_seen
@@ -124,6 +132,8 @@ class GroundStation:
         self.bus.subscribe(EXT_ALERTS, self.picture.alerts.append)
         self.bus.subscribe(EXT_DETECTIONS, self._on_detection)
         self.bus.subscribe(ASSIGNMENTS, self._on_assignment)
+        self.fleet_manager = FleetManager(self)
+        self.bus.subscribe(UPDATE_STATUS, self.fleet_manager.on_status)
         self.runtime = ExtensionRuntime(self.bus, clock, GROUND_ID)
         for spec, cfg, *opts in extensions:  # opts: load options, e.g. {"isolated": True}
             self.runtime.load(spec, cfg, **(opts[0] if opts else {}))
@@ -141,6 +151,8 @@ class GroundStation:
     def _on_heartbeat(self, hb: Heartbeat) -> None:
         e = self._entry(hb.node_id)
         e.battery, e.capabilities = hb.battery, hb.capabilities
+        e.software, e.flight_time_s = hb.software, hb.flight_time_s
+        self.fleet_manager.on_heartbeat(hb)
 
     def _on_pose(self, p: PoseEstimate) -> None:
         self._entry(p.node_id).pose = p
@@ -158,7 +170,9 @@ class GroundStation:
             e.sectors = tuple(sorted(s for s, n in self.assignments.items() if n == e.node_id))
 
     def _on_task_request(self, r: TaskRequest) -> None:
-        for t in self.tasks:  # one open request per requester/capability/place
+        for t in self.tasks:  # one open request per requester/capability/place/subject
+            if t.request.details.get("suspect") != r.details.get("suspect"):
+                continue
             same_place = (r.position is None or t.request.position is None
                           or (t.request.position - r.position).norm_h() < 200)
             if (t.status == "pending" and t.request.requester == r.requester
@@ -172,10 +186,13 @@ class GroundStation:
                 role: str, args: dict[str, float] | None = None) -> Command | None:
         """Issue an operator command. Refused (and audited) unless ``role`` may command."""
         now = self.clock.now()
-        allowed = role in COMMAND_ROLES and command in COMMANDS_KNOWN
+        allowed = (role in COMMAND_ROLES and command in COMMANDS_KNOWN
+                   and (command not in COMMANDER_ONLY or role == "commander"))
         detail = ""
         if not allowed:
-            detail = "role may not command" if role not in COMMAND_ROLES else "unknown command"
+            detail = ("unknown command" if command not in COMMANDS_KNOWN
+                      else "commander only" if command in COMMANDER_ONLY and role in COMMAND_ROLES
+                      else "role may not command")
         revoke = getattr(self.transport, "revoke", None)
         if allowed and command == "declare_lost" and revoke is not None and target != GROUND_ID:
             detail = f"keys revoked, group key rotated to epoch {revoke(target)}"
@@ -193,13 +210,23 @@ class GroundStation:
 
     def approve(self, task_id: int, *, operator: str, role: str, duration_s: float = 120.0,
                 radius_m: float = 300.0) -> Command | None:
-        """Approve an extension's task request: the nearest fresh, live drone investigates."""
+        """Approve an extension's task request: the nearest fresh, live drone investigates; a
+        quarantine request declares the suspect lost."""
         task = next((t for t in self.tasks if t.task_id == task_id and t.status == "pending"), None)
-        if task is None or task.request.position is None:
+        if task is None:
+            return None
+        if task.request.capability == "swarm.quarantine":  # a convicted liar: declare it lost (revokes keys)
+            suspect = int(task.request.details["suspect"])
+            c = self.command("declare_lost", suspect, operator=operator, role=role)
+            if c is not None:
+                task.status, task.decided_by, task.assigned_to = "approved", operator, suspect
+            return c
+        if task.request.position is None:
             return None
         now, pos = self.clock.now(), task.request.position
         candidates = [e for e in self.fleet.values()
-                      if e.pose is not None and e.node_id not in self.declared_lost and e.staleness(now) < 30]
+                      if e.pose is not None and e.node_id not in self.declared_lost and e.staleness(now) < 30
+                      and self.fleet_manager.fit_for_tasking(e.node_id)]
         if not candidates:
             return None
         drone = min(candidates, key=lambda e: (e.pose.position - pos).norm_h())
@@ -226,6 +253,7 @@ class GroundStation:
     # ------------------------------------------------------------------ periodic
     def tick(self, now: float) -> None:
         self.runtime.tick(now)
+        self.fleet_manager.tick(now)
         transport_tick = getattr(self.transport, "tick", None)
         if transport_tick is not None:
             transport_tick(now)  # key authority: scheduled rotation, rekey re-sends

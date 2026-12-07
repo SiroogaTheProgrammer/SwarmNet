@@ -77,6 +77,43 @@ class EoFrame:
 
 
 @dataclass(frozen=True, slots=True)
+class PeerRange:
+    """Two-way radio ranging with a peer drone (v0.5).
+
+    ``node_id`` measured the distance to ``peer_id``; the peer embeds its own
+    claimed position and 1-sigma in the exchange. Distance comes from radio time
+    of flight, which the peer cannot fake by lying about where it is, so a
+    claimed position inconsistent with the measured range exposes a liar (or a
+    spoofed peer).
+    """
+
+    stamp: float
+    node_id: int
+    peer_id: int
+    range_m: float
+    sigma: float
+    peer_position: Vec3
+    peer_sigma: float
+
+
+@dataclass(frozen=True, slots=True)
+class IqBurst:
+    """Baseband samples of one received radio burst from the drone's SDR (v0.5). Stays on board.
+
+    ``samples``: interleaved signed 8-bit I and Q, ``scale`` volts (arbitrary
+    units) per count. ``center_hz`` is where the receiver was tuned; the
+    receiver's own oscillator error is part of what it measures.
+    """
+
+    stamp: float
+    center_hz: float
+    sample_rate_hz: float
+    samples: bytes
+    scale: float
+    rssi_dbm: float
+
+
+@dataclass(frozen=True, slots=True)
 class ImuSample:
     """Accelerometer reading rotated into ENU with gravity removed (v0.3)."""
 
@@ -208,6 +245,60 @@ class Heartbeat:
     capabilities: tuple[str, ...] = ()
     position: Vec3 | None = None
     available: bool = True  # False on an operator override (RTB, investigate): sectors go elsewhere (v0.3)
+    software: str = ""  # running software version (v0.5)
+    flight_time_s: float = 0.0  # airborne time since the last maintenance reset (v0.5)
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateOffer:
+    """A signed software release offered by the ground (v0.5).
+
+    ``signature`` is an Ed25519 signature by the *release* key (not a swarm
+    key) over ``release_manifest(campaign_id, version, size, sha256)``. Drones
+    verify it, the hash of the reassembled image, and that ``version`` is newer
+    than what they run (no rollback to old, vulnerable builds).
+    """
+
+    stamp: float
+    node_id: int
+    campaign_id: int
+    version: str
+    size: int
+    sha256: str
+    signature: bytes
+    chunk_size: int
+    targets: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateChunk:
+    stamp: float
+    node_id: int
+    campaign_id: int
+    index: int
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateStatus:
+    """A drone's progress on an update campaign (v0.5).
+
+    ``state``: downloading | staged | rejected | activating | healthy | rolled_back.
+    ``missing`` lists chunk indices still needed (the ground re-sends them).
+    """
+
+    stamp: float
+    node_id: int
+    campaign_id: int
+    version: str
+    state: str
+    missing: tuple[int, ...] = ()
+    detail: str = ""
+
+
+def release_manifest(campaign_id: int, version: str, size: int, sha256: str) -> bytes:
+    """The bytes a release signature covers."""
+    return f"swarmnet-release|{campaign_id}|{version}|{size}|{sha256}".encode()
 
 
 @dataclass(frozen=True, slots=True)

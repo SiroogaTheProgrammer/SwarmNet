@@ -12,6 +12,9 @@ topics).
   * **VIO** gives a velocity measurement (``delta / dt``).
   * **GNSS** (if the integrity monitor trusts it) and **map-matching** give
     position measurements.
+  * **Peer ranging** (``on_peer_range``) gives a distance to a better-localised
+    peer: a line-of-sight update, used only while this drone is lost (no GNSS,
+    no map-matching, e.g. over jammed water).
 
 Without an IMU (the single-drone P0 runner) the filter falls back to odometry
 mode: VIO deltas propagate position directly, as in P0, so those results stay
@@ -39,6 +42,7 @@ from swarmnet.contracts import (
     IntegrityLevel,
     MapMatchFix,
     NavIntegrityEvent,
+    PeerRange,
     PoseEstimate,
     Vec3,
     VioDelta,
@@ -63,8 +67,17 @@ class NavConfig:
     # (fix + filter) from the prediction - typically a wrong peak on repetitive terrain.
     # After this many consecutive refusals the filter accepts one anyway, so an
     # overconfident filter cannot lock itself out of its only absolute reference.
-    mapmatch_gate: float = 5.0
-    mapmatch_recover_after: int = 5  # GNSS fix must be this fresh to cross-check against map-matching
+    mapmatch_gate: float = 4.0  # 2-D: an honest fix lands beyond 4 sigma 0.03 % of the time
+    mapmatch_recover_after: int = 5
+    # Peer ranging: radio distance to a peer plus the peer's claimed position. Used only
+    # while this drone is poorly localised (sigma above ``peer_min_sigma_m``) and only
+    # from peers at least ``1 / peer_sigma_ratio`` times better localised, so position
+    # information flows from well-placed drones to lost ones and never round in circles
+    # (which would make the swarm confident about a shared error).
+    use_peer_ranging: bool = True
+    peer_min_sigma_m: float = 2.0
+    peer_sigma_ratio: float = 0.5
+    peer_gate: float = 4.0  # GNSS fix must be this fresh to cross-check against map-matching
     accel_noise: float = 0.3  # process noise: accelerometer noise + unmodelled bias [m/s^2]
     imu_timeout_s: float = 0.5  # no IMU for this long -> odometry mode
     # VIO's scale error is systematic, so repeated velocity readings do NOT average it away.
@@ -133,6 +146,9 @@ class NavigationEstimator:
         self._last_mm_t: float | None = None
         self._mm_refused_run = 0
         self.mapmatch_refused = 0
+        self.peer_ranges_used = 0
+        self.peer_ranges_refused = 0
+        self._last_peer_t: float | None = None
         bus.subscribe(SENSOR_IMU, self._on_imu)
         bus.subscribe(SENSOR_VIO, self._on_vio)
         bus.subscribe(SENSOR_GNSS, self._on_gnss)
@@ -213,6 +229,39 @@ class NavigationEstimator:
         # Horizontal only: map-matching says nothing reliable about altitude.
         self._correct(Vec3(m.position.x, m.position.y, self.pos.z), m.sigma, math.inf)
 
+    def on_peer_range(self, m: PeerRange) -> None:
+        """Range to a peer -> one scalar update along the line of sight (horizontal axes)."""
+        cfg = self.cfg
+        var = self.var
+        own_sigma = math.sqrt(max(var.x, var.y, 0.0))
+        if (not cfg.use_peer_ranging or own_sigma < cfg.peer_min_sigma_m
+                or m.peer_sigma > cfg.peer_sigma_ratio * own_sigma):
+            return
+        pos = self.pos
+        d = Vec3(pos.x - m.peer_position.x, pos.y - m.peer_position.y, pos.z - m.peer_position.z)
+        pred = d.norm()
+        if pred < 1.0:
+            return
+        u = (d.x / pred, d.y / pred)
+        s = u[0] ** 2 * var.x + u[1] ** 2 * var.y + m.sigma ** 2 + m.peer_sigma ** 2
+        y = m.range_m - pred
+        if abs(y) > cfg.peer_gate * math.sqrt(s):
+            self.peer_ranges_refused += 1  # inconsistent: a lying or spoofed peer, or a bad estimate
+            return
+        # A range pins position along the line of sight, not across it. The per-axis filter
+        # cannot hold the resulting x-y correlation, so add it back as variance on both axes:
+        # diag(a + |c|, b + |c|) is the smallest diagonal bound on [[a, c], [c, b]]. Without
+        # this, repeated ranges from one neighbour made the filter 6x overconfident.
+        c = abs(var.x * u[0] * u[1] * var.y / s)
+        for axis, uk in zip(self.axes[:2], u, strict=True):
+            kp, kv = axis.pp * uk / s, axis.pv * uk / s
+            axis.p += kp * y
+            axis.v += kv * y
+            axis.pp, axis.pv, axis.vv = axis.pp - kp * uk * axis.pp + c, axis.pv - kp * uk * axis.pv, \
+                axis.vv - kv * uk * axis.pv
+        self.peer_ranges_used += 1
+        self._last_peer_t = m.stamp
+
     def _report(self, t: float, v: Verdict) -> None:
         if v.anomaly is None:
             return
@@ -255,6 +304,8 @@ class NavigationEstimator:
             sources.append("gnss")
         if self._last_mm_t is not None and t - self._last_mm_t < 2.0:
             sources.append("mapmatch")
+        if self._last_peer_t is not None and t - self._last_peer_t < 2.0:
+            sources.append("peers")
         return PoseEstimate(t, self.node_id, self.pos, self.vel, sigma, level, tuple(sources))
 
     def _event(self, t: float, anomaly: Anomaly, confidence: float, stat: float) -> None:

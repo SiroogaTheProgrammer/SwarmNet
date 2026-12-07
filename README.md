@@ -4,7 +4,7 @@ A drone swarm that can **navigate without trusting GPS** and **coordinate withou
 
 The project has two layers. The **backbone** keeps each drone alive and accurate. **Extensions** turn what the drones sense into intelligence. The backbone has to solve the self-protection version of each problem first. For example, a drone must notice when its *own* GPS is being spoofed before any extension can map spoofers for the whole area.
 
-> Status: **P0 done; P1–P5 running in simulation** (multirotor flight dynamics, rendered camera imagery, simulated radio; no real flight stack or hardware yet). See [docs/ROADMAP.md](docs/ROADMAP.md).
+> Status: **P0 done; P1–P6 running in simulation**, and a SwarmNet drone flies on the **real PX4 autopilot** (SITL in Docker, [docs/PX4.md](docs/PX4.md)). No hardware yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start
 
@@ -36,6 +36,22 @@ python -m swarmnet.ground.viewer out/swarm_contested.json    # opens http://127.
 
 `swarm_frames` does small-drone detection the hard way: the detector searches full 360° sky-camera frames for candidates itself, and a learned classifier (a small neural network trained on simulated drones and birds, `tools/train_uav_classifier.py`) rejects birds.
 
+### More scenarios
+
+| Scenario | What it shows |
+|---|---|
+| `swarm_peers` | Radio ranging between drones holds a drone that is over jammed water (no GNSS, no map-matching). A member with valid keys but hostile software reports false positions and accuses an honest peer. The others catch it from ranges it cannot fake, the ground convicts it, and quarantine revokes its keys. |
+| `swarm_rf` | **RF fingerprinting**: five transmitters, including two units of the same model, are told apart by their hardware quirks (frequency offset, IQ imbalance, DC leakage) and located from signal strength. Drones that lose GNSS report their drifting oscillators honestly. |
+| `swarm_fleet` | **Fleet operations**: a signed update rolls out canary-first while the swarm keeps surveying. A broken build is rolled back on its canary and halts the campaign. Forged releases are rejected before download. Only a commander may push software. A drone past its service interval is flagged. |
+
+### On PX4
+
+```bash
+tools/px4_sitl.sh build && tools/px4_sitl.sh start   # PX4 v1.15 SITL in Docker
+python -m swarmnet.sim.px4_run --listen 127.0.0.1:14540
+python -m swarmnet.sim.px4_run --fake                # same code against a built-in PX4 stand-in
+```
+
 ### Live mode: command the swarm
 
 ```bash
@@ -60,14 +76,19 @@ src/swarmnet/
     navigation/   estimator, GNSS integrity monitor, map-matching cross-check
     swarm/        membership, quorum-guarded sector tasking, lawnmower guidance
     comms/        mesh bridge (need-to-know, store-and-forward), wire codec, secure frames + key rotation
+    drivers/      MAVLink v2 codec and the PX4 bridge (offboard setpoints in, IMU/GPS/position out)
+    update.py     on-drone update agent: verify, download, A/B stage, safe activation, rollback
     node.py       DroneNode: one drone's whole backbone, assembled
   extensions/
     hello/        reference extension: integrity events -> alerts and detections
     gnss_mapping/ E2: drone observer + ground mapper (locate jammers, spoof zones)
     small_uav/    E3: drone detector + ground bearing triangulator
-  ground/         ground station (fleet, mission intent, picture), logins with 2FA, HTTPS helpers, viewer
+    rf_fingerprint/ E1: drone SDR fingerprinter + ground emitter registry and geolocation
+    peer_integrity/ E4: drone range-vs-claim observer + ground judge (catches lying members)
+  ground/         ground station (fleet, mission intent, picture), fleet maintenance + update campaigns,
+                  logins with 2FA, HTTPS helpers, viewer
   sim/            single-drone runner (P0) and swarm/ (flight model, terrain, EO world, radio, threats, recorder)
-tools/            offline tools (training the small-UAV classifier)
+tools/            offline tools: classifier training, release signing, PX4 SITL in Docker
 scenarios/        reproducible TOML test scenarios with pass/fail checks
 docs/             architecture, extension contract, roadmap, ADRs, legacy notes
 tests/            includes test_architecture.py, which fails if a layer imports what it shouldn't

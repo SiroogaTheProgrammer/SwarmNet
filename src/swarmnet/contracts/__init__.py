@@ -15,15 +15,21 @@ from .messages import (
     Heartbeat,
     ImuSample,
     IntegrityLevel,
+    IqBurst,
     MapMatchFix,
     Mission,
     NavIntegrityEvent,
+    PeerRange,
     PoseEstimate,
     Sector,
     Setpoint,
     Severity,
     TaskRequest,
+    UpdateChunk,
+    UpdateOffer,
+    UpdateStatus,
     VioDelta,
+    release_manifest,
 )
 from .topics import (
     ALL_TOPICS,
@@ -40,23 +46,29 @@ from .topics import (
     SENSOR_EO_FRAMES,
     SENSOR_GNSS,
     SENSOR_IMU,
+    SENSOR_IQ,
     SENSOR_MAPMATCH,
+    SENSOR_PEER_RANGE,
     SENSOR_VIO,
     SWARM_HEARTBEAT,
     TASK_REQUESTS,
+    UPDATE_CHUNK,
+    UPDATE_OFFER,
+    UPDATE_STATUS,
     Topic,
 )
 
-CONTRACT_VERSION = "0.4"
+CONTRACT_VERSION = "0.5"
 
 __all__ = [
     "ALL_TOPICS", "ASSIGNMENTS", "COMMANDS", "CONTRACT_VERSION", "EXT_ALERTS", "EXT_DETECTIONS", "MISSION",
     "NAV_INTEGRITY", "NAV_POSE", "NAV_SETPOINT", "SENSOR_EO", "SENSOR_EO_CHIPS", "SENSOR_EO_FRAMES",
     "SENSOR_GNSS", "SENSOR_IMU",
-    "SENSOR_MAPMATCH", "SENSOR_VIO", "SWARM_HEARTBEAT", "TASK_REQUESTS",
+    "SENSOR_MAPMATCH", "SENSOR_VIO", "SWARM_HEARTBEAT", "TASK_REQUESTS", "SENSOR_IQ", "SENSOR_PEER_RANGE",
+    "UPDATE_CHUNK", "UPDATE_OFFER", "UPDATE_STATUS",
     "Alert", "Anomaly", "Assignment", "Command", "Detection", "EoChip", "EoContact", "EoFrame", "Extension",
     "ExtensionContext", "GnssFix", "Health", "Heartbeat", "ImuSample", "IntegrityLevel", "Logger",
     "MapMatchFix", "Manifest", "Mission",
     "NavIntegrityEvent", "PoseEstimate", "Sector", "Setpoint", "Severity", "TaskRequest", "Topic", "Vec3",
-    "VioDelta",
+    "VioDelta", "IqBurst", "PeerRange", "UpdateChunk", "UpdateOffer", "UpdateStatus", "release_manifest",
 ]

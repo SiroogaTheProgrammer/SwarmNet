@@ -1,4 +1,4 @@
-# Extension contract (v0.4)
+# Extension contract (v0.5)
 
 An extension is a Python package that subclasses `swarmnet.contracts.Extension`. It imports **only** from `swarmnet.contracts`. Copy [`src/swarmnet/extensions/hello`](../src/swarmnet/extensions/hello/__init__.py) to start a new one.
 
@@ -28,6 +28,8 @@ The same contract works on a drone and on the ground station. Each node has its 
 |---|---|---|
 | E2 GNSS interference | `gnss_observer` | `gnss_mapper` |
 | E3 small UAVs | `small_uav_detector` | `bearing_triangulator` |
+| E1 RF fingerprinting | `rf_fingerprinter` | `rf_registry` |
+| E4 lying members | `peer_integrity_observer` | `peer_judge` |
 
 Scenarios choose with `where = "drone"` or `where = "ground"`.
 
@@ -78,6 +80,7 @@ Record every change in the changelog below.
 
 ## Changelog
 
+- **0.5**: sensors `PeerRange` (`sensors/peer_range`, radio ranging with a peer plus its claimed position) and `IqBurst` (`sensors/iq`, SDR baseband samples); software updates `UpdateOffer`/`UpdateChunk` (`ground/update_offer`, `ground/update_chunk`), `UpdateStatus` (`swarm/update_status`) and `release_manifest()`; `Heartbeat.software`, `Heartbeat.flight_time_s`. Additions only, so 0.1-0.4 extensions still load.
 - **0.4**: sensor `EoFrame` on `sensors/eo_frames` (full 8-bit frames from the EO sky camera ring, world-azimuth columns). The wire codec now carries `bytes` fields. Additions only, so 0.1-0.3 extensions still load.
 - **0.1**: initial: sensors (`GnssFix`, `VioDelta`), `PoseEstimate`, `NavIntegrityEvent`, `Detection`, `Alert`, `TaskRequest`, `Heartbeat`.
 - **0.3**: sensors `ImuSample`, `EoChip`; operator `Command` on `ground/commands`; `Heartbeat.available`; `ExtensionContext.every` (timers); CPU budgets reported per extension. Additions only, so 0.1/0.2 extensions still load.

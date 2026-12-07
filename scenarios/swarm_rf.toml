@@ -1,0 +1,62 @@
+type = "swarm"
+description = "RF fingerprinting: five ground transmitters - two units of the same controller model 250 m apart, two of another model, one telemetry radio that switches on at 180 s - are told apart by their hardware quirks (frequency offset, IQ imbalance, DC leakage) and located from signal strength. A jammer in one corner makes the drones there lose GNSS, so their receivers' oscillators drift and they report a wider frequency uncertainty."
+seed = 2
+duration = 360.0
+area_max = [1600, 1200]
+ground_station = [100, 100]
+sector_grid = [2, 2]
+wind_mps = [2.0, 1.0]
+gust_sigma = 0.8
+
+[radio]
+range_m = 1400.0
+
+[[drones]]
+id = 1
+launch = [80, 80]
+[[drones]]
+id = 2
+launch = [130, 80]
+[[drones]]
+id = 3
+launch = [80, 130]
+[[drones]]
+id = 4
+launch = [130, 130]
+
+[[jammers]]
+position = [1450, 1100]
+power_db = 61.0
+start = 30.0
+
+[[emitters]]
+position = [500, 400]
+model = "ctrl-A"
+[[emitters]]
+position = [750, 400]
+model = "ctrl-A"
+[[emitters]]
+position = [1200, 800]
+model = "ctrl-B"
+[[emitters]]
+position = [300, 950]
+model = "ctrl-B"
+[[emitters]]
+position = [1000, 250]
+model = "telemetry-C"
+start = 180.0
+interval_s = 1.0
+
+[[extensions]]
+spec = "rf_fingerprinter"
+where = "drone"
+
+[[extensions]]
+spec = "rf_registry"
+where = "ground"
+
+[checks]
+rf_emitters_identified = true
+rf_locate_within_sigma = 3.0
+rf_locate_error_m = 150.0
+max_guarded_error_m = 25.0

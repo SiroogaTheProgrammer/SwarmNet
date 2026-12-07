@@ -29,6 +29,19 @@
         "8766"
       ],
       "port": 8766
+    },
+    {
+      "name": "viewer-rf",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": [
+        "-m",
+        "swarmnet.ground.viewer",
+        "out/swarm_rf.json",
+        "--no-browser",
+        "--port",
+        "8767"
+      ],
+      "port": 8767
     }
   ]
 }

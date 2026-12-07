@@ -8,6 +8,7 @@ Sensors come in on the bus (from drivers or the simulator); setpoints go out.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from swarmnet.contracts import (
@@ -19,10 +20,16 @@ from swarmnet.contracts import (
     NAV_INTEGRITY,
     NAV_POSE,
     SENSOR_MAPMATCH,
+    SENSOR_PEER_RANGE,
     SWARM_HEARTBEAT,
     TASK_REQUESTS,
+    UPDATE_CHUNK,
+    UPDATE_OFFER,
+    UPDATE_STATUS,
     Command,
     Heartbeat,
+    IntegrityLevel,
+    PeerRange,
     PoseEstimate,
     Vec3,
 )
@@ -32,6 +39,7 @@ from .navigation import NavConfig, NavigationEstimator
 from .navigation.mapmatch import MapMatcher, ReferenceMap
 from .platform import Bus, Clock, ExtensionRuntime
 from .swarm import Guidance, Membership, Tasking
+from .update import UpdateAgent
 
 # What a drone shares on the mesh, and how often (seconds between sends; 0 = every message).
 DRONE_UPLINK = {
@@ -42,11 +50,12 @@ DRONE_UPLINK = {
     EXT_DETECTIONS: 0.0,
     EXT_ALERTS: 0.0,
     TASK_REQUESTS: 0.0,
+    UPDATE_STATUS: 0.0,
 }
 # What a drone accepts from the mesh onto its own bus (need to know).
-DRONE_ACCEPT = (SWARM_HEARTBEAT, ASSIGNMENTS, MISSION, COMMANDS)
+DRONE_ACCEPT = (SWARM_HEARTBEAT, ASSIGNMENTS, MISSION, COMMANDS, UPDATE_OFFER, UPDATE_CHUNK)
 # Held while the ground is out of reach and delivered later (store and forward).
-DRONE_RELIABLE = (NAV_INTEGRITY, EXT_DETECTIONS, EXT_ALERTS)
+DRONE_RELIABLE = (NAV_INTEGRITY, EXT_DETECTIONS, EXT_ALERTS, UPDATE_STATUS)
 GROUND_ID = 0
 
 
@@ -61,6 +70,9 @@ class DroneConfig:
     nav: NavConfig = field(default_factory=NavConfig)
     extensions: tuple[tuple, ...] = ()  # (spec, config) or (spec, config, load options)
     reference_map: ReferenceMap | None = None  # on-board imagery for visual map-matching
+    software_version: str = "1.0.0"
+    release_key: bytes | None = None  # public key that signs software releases (provisioned at manufacture)
+    flight_time_s: float = 0.0  # airborne time since the last maintenance (carried over from the logbook)
 
 
 class DroneNode:
@@ -87,8 +99,16 @@ class DroneNode:
         self.bus.subscribe(NAV_POSE, self._on_pose)
         self.bus.subscribe(SWARM_HEARTBEAT, lambda hb: self.membership.on_heartbeat(hb, clock.now()))
         self.bus.subscribe(COMMANDS, self._on_command)
+        self.bus.subscribe(SENSOR_PEER_RANGE, self._on_peer_range)
+        self.excluded: set[int] = set()  # peers the operator declared lost: their ranging is ignored
         self._seen_commands: set[int] = set()
         self.executed: list[Command] = []  # audit trail of commands this drone acted on
+        self.flight_time_s = cfg.flight_time_s
+        self.on_software: Callable[[str], None] | None = None  # hook: a new build starts (sim injects faults)
+        self.update = UpdateAgent(self.bus, clock, cfg.node_id, cfg.software_version, cfg.release_key,
+                                  self.health_check, self._software_changed)
+        self._updating = False
+        self._last_tick: float | None = None
 
     @property
     def capabilities(self) -> tuple[str, ...]:
@@ -119,6 +139,32 @@ class DroneNode:
         if fix is not None:
             self.bus.publish(SENSOR_MAPMATCH, fix)
 
+    def health_check(self) -> str | None:
+        """None if this build looks healthy: navigation alive, no failed extensions."""
+        now = self.clock.now()
+        if self.pose is None or now - self.pose.stamp > 1.0:
+            return "navigation silent"
+        if self.pose.integrity is IntegrityLevel.LOST:
+            return "navigation lost"
+        failed = [n for n, st in self.runtime.status().items() if st["state"] == "failed"]
+        return f"extension failed: {', '.join(failed)}" if failed else None
+
+    def _software_changed(self, version: str) -> None:
+        self.restart_extensions()  # a new (or restored) build starts its extensions fresh
+        if self.on_software is not None:
+            self.on_software(version)
+
+    def restart_extensions(self) -> None:
+        self.runtime.shutdown_all()
+        self.runtime = ExtensionRuntime(self.bus, self.clock, self.node_id)
+        for spec, ext_cfg, *opts in self.cfg.extensions:
+            self.runtime.load(spec, ext_cfg, **(opts[0] if opts else {}))
+        self.runtime.activate_all()
+
+    def _on_peer_range(self, m: PeerRange) -> None:
+        if m.node_id == self.node_id and m.peer_id not in self.excluded:
+            self.nav.on_peer_range(m)
+
     def _on_command(self, c: Command) -> None:
         """Act on an operator command. Authenticity is the transport's job (signed frames);
         here: only the ground issues commands, each one is executed once."""
@@ -132,10 +178,16 @@ class DroneNode:
         if c.command == "declare_lost":
             if c.target != self.node_id:
                 self.membership.forget(c.target)
+                self.excluded.add(c.target)
         elif c.command == "rtb":
             self.guidance.return_to_base()
         elif c.command == "resume":
             self.guidance.resume()
+        elif c.command == "update_activate":
+            if not self.update.request_activation():
+                return
+            self.guidance.return_to_base()  # switch builds at home, not over the survey area
+            self._updating = True
         elif c.command == "investigate" and c.position is not None:
             radius, duration = c.args.get("radius_m", 300.0), c.args.get("duration_s", 120.0)
             self.guidance.loiter(c.position, radius, now + duration)
@@ -147,6 +199,17 @@ class DroneNode:
         """Periodic work: heartbeat, failure detection, allocation (if leader), outbox flush."""
         self.membership.tick(now)
         self.bridge.flush()
+        dt = now - self._last_tick if self._last_tick is not None else 0.0
+        self._last_tick = now
+        if self.pose is not None and self.pose.position.z > 5.0:  # airborne
+            self.flight_time_s += dt
+        self.update.tick(now)
+        if self.update.pending_activation and self.pose is not None \
+                and (self.pose.position - self.cfg.home).norm_h() < 15.0:
+            self.update.activate_now()
+        if self._updating and not self.update.busy:
+            self._updating = False
+            self.guidance.resume()
         self.tasking.available = self.guidance.override is None
         if now - self._last_hb >= self.cfg.heartbeat_interval_s:
             self._last_hb = now
@@ -154,7 +217,8 @@ class DroneNode:
             self.bus.publish(SWARM_HEARTBEAT, Heartbeat(
                 now, self.node_id, self._seq, self.cfg.priority, self.battery,
                 float(len(self.tasking.own_sectors())), self.capabilities,
-                self.pose.position if self.pose else self.cfg.home, self.tasking.available))
+                self.pose.position if self.pose else self.cfg.home, self.tasking.available,
+                self.update.version, round(self.flight_time_s, 1)))
         self.tasking.tick(now)
         self.runtime.tick(now)
 

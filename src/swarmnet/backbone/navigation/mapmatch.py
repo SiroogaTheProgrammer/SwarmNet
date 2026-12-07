@@ -14,7 +14,9 @@ of the on-board reference map, searched around the navigation estimate.
     matcher returns nothing instead of a guess;
   * texture must cover at least 6 of 9 blocks of the patch: a frame that is
     mostly water with a strip of shore gives a confident peak that is only
-    pinned across the shore, not along it (errors of 10-30 m measured).
+    pinned across the shore, not along it (errors of 10-30 m measured); the
+    reported sigma grows as texture coverage falls, and when the correlation
+    peak is a ridge (flat along a shoreline or road) rather than a point.
 
 Camera geometry: the camera is on a roll/pitch gimbal, so it looks straight down,
 but it turns with the airframe. Each frame comes with the AHRS **heading** and the
@@ -83,7 +85,8 @@ class MapMatcher:
     def __init__(self, ref: ReferenceMap, min_ncc: float = 0.55, min_margin: float = 0.08,
                  max_search_px: int = 10, base_sigma_px: float = 0.12, min_ambiguity_px: int = 4,
                  heading_step_rad: float = math.radians(3.0), resample_sigma_px: float = 0.15,
-                 min_block_std: float = 0.03, min_textured_blocks: int = 6) -> None:
+                 min_block_std: float = 0.03, min_textured_blocks: int = 6,
+                 ridge_anisotropy: float = 0.4) -> None:
         self.ref = ref
         self.min_ambiguity_px, self.heading_step_rad = min_ambiguity_px, heading_step_rad
         # Extra error once a frame is rotated and rescaled: interpolation, residual heading
@@ -91,9 +94,11 @@ class MapMatcher:
         # at 8 m map cells, against 0.96 m predicted without it).
         self.resample_sigma_px = resample_sigma_px
         self.min_block_std, self.min_textured_blocks = min_block_std, min_textured_blocks
+        self.ridge_anisotropy = ridge_anisotropy
         self.min_ncc, self.min_margin = min_ncc, min_margin
         self.max_search_px, self.base_sigma_px = max_search_px, base_sigma_px
         self.attempts = self.accepted = 0
+        self.last_anisotropy = 1.0
 
     def resample(self, image: list[list[float]], heading_rad: float,
                  gsd_m: float) -> list[list[float]] | None:
@@ -142,7 +147,8 @@ class MapMatcher:
                 if patch is None:
                     return None
                 candidates.append((dh, patch))
-        if not self._textured(candidates[0][1]):
+        textured = self._textured(candidates[0][1])
+        if textured < self.min_textured_blocks:
             return None
         # full search (with the ambiguity test) at the measured heading; the heading
         # alternatives only refine around that peak and win if they correlate better
@@ -150,6 +156,7 @@ class MapMatcher:
         if best is None:
             return None
         best = (*best, 0.0)
+        anisotropy = self.last_anisotropy  # peak shape of the full search (refinements below overwrite it)
         for dh, patch in candidates[1:]:
             found = self._search(patch, Vec3(best[2], best[3], prior.z), 0.0, radius=2, ambiguity=False)
             if found is not None and found[0] > best[0]:
@@ -160,10 +167,13 @@ class MapMatcher:
         sigma = self.ref.res * self.base_sigma_px / max(0.25, min(1.0, quality * 4))
         if heading_rad is not None:
             sigma = math.hypot(sigma, self.ref.res * self.resample_sigma_px)
+        sigma *= math.sqrt(9 / textured)  # less texture, fewer constraints (a shoreline pins one axis)
+        if anisotropy < self.ridge_anisotropy:  # elongated peak: the flat direction is poorly fixed
+            sigma *= math.sqrt(self.ridge_anisotropy / max(anisotropy, 0.1))
         self.accepted += 1
         return MapMatchFix(stamp, Vec3(x, y, prior.z), sigma, max(0.0, min(1.0, peak)))
 
-    def _textured(self, patch: list[list[float]]) -> bool:
+    def _textured(self, patch: list[list[float]]) -> int:
         """Texture must cover most of the patch. A frame that is mostly water with a strip of
         shore has one usable edge: it pins position across the shore but not along it, yet
         the correlation peak still looks confident. Check a 3x3 grid of blocks."""
@@ -177,7 +187,7 @@ class MapMatcher:
                 mean = sum(vals) / len(vals)
                 if math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals)) >= self.min_block_std:
                     textured += 1
-        return textured >= self.min_textured_blocks
+        return textured
 
     def _search(self, image: list[list[float]], prior: Vec3, prior_sigma: float, radius: int | None = None,
                 ambiguity: bool = True) -> tuple[float, float, float, float] | None:
@@ -241,4 +251,15 @@ class MapMatcher:
         sub_r = parabola(ncc(br - 1, bc), peak, ncc(br + 1, bc))
         sub_c = parabola(ncc(br, bc - 1), peak, ncc(br, bc + 1))
         x, y = ref.to_world(c_mid + bc + sub_c + half, r_mid + br + sub_r + half)
+        # Peak shape: curvature of the NCC surface along its flattest and sharpest directions
+        # (second differences 2 px out). A shoreline or a straight road gives a ridge: sharp
+        # across, flat along, so the fix is only good across it.
+        h = 2
+        hrr = 2 * peak - ncc(br - h, bc) - ncc(br + h, bc)
+        hcc = 2 * peak - ncc(br, bc - h) - ncc(br, bc + h)
+        hrc = (ncc(br + h, bc + h) - ncc(br + h, bc - h) - ncc(br - h, bc + h) + ncc(br - h, bc - h)) / 4
+        tr, det = hrr + hcc, hrr * hcc - hrc * hrc
+        disc = math.sqrt(max(tr * tr / 4 - det, 0.0))
+        lmax, lmin = tr / 2 + disc, tr / 2 - disc
+        self.last_anisotropy = max(lmin, 0.0) / lmax if lmax > 1e-9 else 0.0
         return peak, peak - second, x, y

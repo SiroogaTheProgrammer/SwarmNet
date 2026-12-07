@@ -118,3 +118,5 @@ button, select, input { font: inherit; color: inherit; }
   .side { border-left: 0; border-top: 1px solid var(--line); overflow: visible; }
   body { height: auto; }
 }
+
+.sw { color: var(--muted, #8aa); font-size: 10px; margin-left: 3px; }

@@ -111,6 +111,27 @@ A Kalman filter per axis with position and velocity. The accelerometer drives th
 
 The simulated airframe is a multirotor. It can only push along its thrust axis, so it must tilt before it accelerates sideways. Motor thrust and attitude respond with lags, drag acts on airspeed (wind plus gusts), and power grows with thrust^1.5, so wind and speed drain the battery. A PX4-style cascade (position → velocity PI → thrust vector → tilt and thrust) flies it from the *navigation estimate*, never from truth. Not modelled: individual rotors, rotor failure, ground effect.
 
+## Peer cross-checks and lying members
+
+Drones range their direct neighbours by radio time of flight (`sensors/peer_range`). Each exchange carries the peer's *claimed* position. Two uses:
+
+- **Navigation** (`estimator.on_peer_range`): a lost drone (no GNSS, no map-matching, e.g. over jammed water) takes a line-of-sight update from better-localised peers. Information only flows from better- to worse-localised drones, so the swarm cannot grow confident about a shared error. A single range pins position along the line of sight only. The per-axis filter keeps that honest by adding the dropped cross-correlation back as variance; without this, it was 6× overconfident in testing. With 2% VIO, the lake drone's worst error halves (5–6.5 m vs 10–12.6 m) and the uncertainty stays honest.
+- **Integrity** (`extensions/peer_integrity`): a liar can fake its claimed position but not the signal's flight time. Drones report peers whose claims contradict the measured range. The ground convicts only on two or more *credible* accusers (a drone accusing several peers is discounted), then requests quarantine. Approving it declares the drone lost, which revokes its keys and drops it from ranging and quorum.
+
+## RF fingerprinting (`extensions/rf_fingerprint`)
+
+Each burst from a drone's SDR (`sensors/iq`) is synchronised on a known preamble. The extension estimates frequency offset (coarse, then fine) and fits IQ imbalance and DC leakage by least squares. The result is a 5-number fingerprint, each number with an honest noise estimate. The receiver's own oscillator error is part of the measurement: it is small while GNSS disciplines it and grows while the drone is jammed, and each report says so. The ground keeps an open-set registry (chi-square matching; new identities confirmed after several reports) and locates each identity from RSSI (free-space fit, unknown transmit power, sigma from the cost surface).
+
+## Fleet maintenance and software updates (`backbone/update.py`, `ground/fleet.py`)
+
+- **Releases** are signed with an offline *release* key (`tools/sign_release.py`), never with a swarm key. A captured drone or a compromised ground station cannot push firmware.
+- **Drones** verify the signature and that the version is newer (no rollback) *before* downloading. They reassemble chunks, check the SHA-256 and write the image to the inactive slot. They switch only at home on the ground's command, health-check for 20 s, and roll back on failure. Status is repeated over the lossy mesh.
+- **Ground**: only a commander may start a campaign (audited). One canary goes first, then one drone at a time, so coverage continues. Any rollback halts the campaign. Maintenance: airborne hours since service and battery come from heartbeats; drones due for service are flagged and no longer chosen for tasks.
+
+## PX4 bridge (`backbone/drivers/`)
+
+A standard-library MAVLink v2 codec (checksums tested against frames captured from real PX4) and a bridge that drives PX4 in offboard mode from `nav/setpoint` and turns PX4's IMU, GPS and local position into SwarmNet sensor topics. Verified flying a full survey on PX4 v1.15 SITL in Docker; see [PX4.md](PX4.md).
+
 ## Process isolation (`backbone/platform/sandbox.py`)
 
 `runtime.load(spec, isolated=True)` (or `isolated = true` in a scenario) runs an extension in a child process behind a proxy. The manifest, topic checks, timers and CPU budgets work exactly as in-process. Messages cross a pipe in the wire codec, and the child's clock is the node clock sent with each call, so runs stay deterministic. A segfault or `os._exit`, a hang (per-call deadline) or a memory blow-up (`RLIMIT_AS`) costs only that extension. This is containment, not a security sandbox: the child runs as the same user, and hostile code needs OS-level confinement.
@@ -124,7 +145,7 @@ The simulated airframe is a multirotor. It can only push along its thrust axis, 
 - **map-matching cross-check:** GNSS against an absolute, radio-independent fix. It catches slow drags the VIO tests cannot, and it can vouch for GNSS after long outages. It never accepts a constant false offset;
 - **fail-closed:** without map-matching, once VIO drift exceeds `max_readmit_sigma_m`, GNSS stays rejected.
 
-Known gaps: over featureless terrain (water, forest) there is no map-matching, so the VIO-only limits apply. Peer cross-checks between drones are not implemented yet.
+Known gaps: over featureless terrain (water, forest) there is no map-matching. Peer ranging bounds the error there when better-localised neighbours are in range; without them, the VIO-only limits apply.
 
 ## Simulation timing note
 

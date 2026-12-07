@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import random
 import statistics
 from dataclasses import dataclass, field, replace
 
@@ -19,12 +20,15 @@ from swarmnet.contracts import (
     SENSOR_EO_FRAMES,
     SENSOR_GNSS,
     SENSOR_IMU,
+    SENSOR_IQ,
     SENSOR_MAPMATCH,
+    SENSOR_PEER_RANGE,
     SENSOR_VIO,
     Alert,
     Detection,
     Mission,
     NavIntegrityEvent,
+    PeerRange,
     Vec3,
 )
 from swarmnet.ground import GroundStation
@@ -32,9 +36,10 @@ from swarmnet.ground import GroundStation
 from .eo import BirdField, SkyRing
 from .flight import FlightParams, Multirotor
 from .recorder import Recorder
+from .rf import Emitter, Receiver
 from .scenario import SwarmScenario
 from .terrain import Terrain
-from .world import DroneSensors, IntruderTruth, RadioAttacker, SimRadio
+from .world import DroneSensors, IntruderTruth, LyingTransport, RadioAttacker, SimRadio
 
 
 @dataclass
@@ -59,6 +64,11 @@ class SwarmResult:
     security_rejected: dict[str, int] = field(default_factory=dict)
     tasks: list = field(default_factory=list)  # PendingTask records from the ground
     captured: list[dict] = field(default_factory=list)  # per captured-drone attacker: what it achieved
+    flagged: dict[int, float] = field(default_factory=dict)  # node -> time the ground convicted it as a liar
+    software: dict[int, str] = field(default_factory=dict)  # node -> running version at the end (live drones)
+    campaigns: list = field(default_factory=list)
+    maintenance_due: set[int] = field(default_factory=set)
+    declared_lost: set[int] = field(default_factory=set)
     audit: list = field(default_factory=list)
 
     def guarded_max_error(self) -> float:
@@ -88,6 +98,13 @@ class SwarmSim:
         else:
             self.transports = {n: self.radio for n in ids}
         self.ground = GroundStation(self.clock, self.transports[0], self.mission, scn.ground_extensions)
+        self.ground.fleet_manager.service_interval_s = scn.service_interval_h * 3600
+        self._pending_campaigns = sorted(scn.campaigns, key=lambda c: c.at)
+        self._fleet_log_seen = 0
+        self.release_key = None
+        if scn.campaigns:
+            from swarmnet.backbone.comms.security import release_keypair
+            self.release_key = release_keypair(scn.seed)  # held offline by the project, simulated
         self.terrain = Terrain(scn) if scn.mapmatch_mode == "image" else None
         # downward camera: one pixel covers one map cell at mission altitude
         self.camera_ifov = (self.terrain.res if self.terrain else 8.0) / scn.altitude
@@ -99,11 +116,20 @@ class SwarmSim:
         for spec in scn.drones:
             start = Vec3(spec.launch.x, spec.launch.y, scn.altitude)
             nav = NavConfig(initial_position=start, integrity=integrity,
-                            use_integrity_monitor=not spec.naive, use_map_matching=not spec.naive)
+                            vio_scale_sigma=integrity.vio_scale_sigma, use_integrity_monitor=not spec.naive,
+                            use_map_matching=not spec.naive,
+                            use_peer_ranging=scn.peer_ranging and not spec.naive)
             cfg = DroneConfig(spec.id, home=start, priority=spec.priority, speed=scn.speed_mps, nav=nav,
                               extensions=scn.drone_extensions,
-                              reference_map=self.terrain.reference if self.terrain else None)
-            node = DroneNode(cfg, self.clock, self.transports[spec.id])
+                              reference_map=self.terrain.reference if self.terrain else None,
+                              release_key=self.release_key[1] if self.release_key else None,
+                              flight_time_s=spec.flight_time_h * 3600)
+            transport = self.transports[spec.id]
+            liar = next((x for x in scn.liars if x.node == spec.id), None)
+            if liar is not None:
+                transport = LyingTransport(transport, liar, self.clock)
+            node = DroneNode(cfg, self.clock, transport)
+            node.on_software = self._software_hook(node)
             truth = Multirotor(spec.id, start, flight, scn.wind_mps, scn.gust_sigma, scn.gust_tau_s, scn.seed)
             node.bus.subscribe(NAV_SETPOINT, truth.on_setpoint)
             self.nodes[spec.id], self.truth[spec.id] = node, truth
@@ -118,6 +144,11 @@ class SwarmSim:
                           self.transports)
             for i, a in enumerate(scn.attackers)]
         self._rotations_seen = 0
+        self._ranging_rng = random.Random(scn.seed * 97 + 5)
+        self._next_ranging = 0.0
+        self._next_accuse = {x.node: x.start for x in scn.liars if x.accuse}
+        self.emitters = [Emitter.build(i + 1, e, scn.seed) for i, e in enumerate(scn.emitters)]
+        self.receivers = {d.id: Receiver(scn.seed, d.id) for d in scn.drones} if self.emitters else {}
         self._pending_operator = sorted(scn.operator, key=lambda o: o.at)
         self._pending_failures = sorted(scn.failures, key=lambda f: f.at)
         self._failed: dict[int, tuple[float, set[int]]] = {}  # node -> (time, sectors it held)
@@ -128,6 +159,8 @@ class SwarmSim:
 
     # ------------------------------------------------------------------ scoring hooks
     def _on_ground_detection(self, d: Detection) -> None:
+        if d.kind == "swarm.liar":
+            self.result.flagged.setdefault(int(d.attributes["suspect"]), d.stamp)
         if d.kind == "gnss.spoof_onset":
             self.result.onsets_delivered += 1
         if d.kind == "uav.track" and d.position is not None:
@@ -171,6 +204,7 @@ class SwarmSim:
             a.step(t)
         self.radio.deliver(t)
         self._operator_step(t)
+        self._campaign_step(t)
 
         for it in self.intruders:
             it.step(t, scn.dt)
@@ -218,6 +252,12 @@ class SwarmSim:
             if err > self.result.max_error[nid]:
                 self.result.max_error[nid] = err
 
+        if self.emitters:
+            self._radio_emitters(t)
+        if scn.peer_ranging and t + 1e-9 >= self._next_ranging:
+            self._next_ranging += 1.0
+            self._ranging(t)
+        self._lies(t)
         self.ground.tick(t)
         rotations = getattr(self.transports[0], "rotations", [])
         for tr, epoch, revoked in rotations[self._rotations_seen:]:
@@ -240,6 +280,95 @@ class SwarmSim:
                                         "info")
         if self.recorder:
             self.recorder.capture(t, self)
+
+    def claimed(self, nid: int, t: float) -> tuple[Vec3, float]:
+        """What drone ``nid`` says about itself in a ranging exchange."""
+        nav = self.nodes[nid].nav
+        pos = nav.pos
+        liar = next((x for x in self.scn.liars if x.node == nid and t >= x.start), None)
+        if liar is not None:
+            pos = pos + liar.offset
+        return pos, math.sqrt(max(nav.var.x, nav.var.y, 0.0))
+
+    def _ranging(self, t: float) -> None:
+        """Two-way time-of-flight ranging between direct radio neighbours, both directions."""
+        scn, g = self.scn, self._ranging_rng.gauss
+        alive = self.alive_ids()
+        for a in alive:
+            for b in alive:
+                if a == b or self.radio.hops(a, b) != 1:
+                    continue
+                true = (self.truth[a].pos - self.truth[b].pos).norm()
+                if true > scn.ranging_range_m:
+                    continue
+                pos, sigma = self.claimed(b, t)
+                self.nodes[a].bus.publish(SENSOR_PEER_RANGE, PeerRange(
+                    t, a, b, true + g(0, scn.ranging_sigma_m), scn.ranging_sigma_m, pos, sigma))
+
+    def _software_hook(self, node):
+        broken = {c.version for c in self.scn.campaigns if c.broken}
+
+        def hook(version: str) -> None:
+            if version in broken and node.runtime.handles:  # the new build crashes an extension
+                h = next(iter(node.runtime.handles.values()))
+                node.runtime._fail(h, f"crash in build {version}")
+        return hook
+
+    def _campaign_step(self, t: float) -> None:
+        """Start scheduled update campaigns: build, sign (or tamper with) and hand to the ground."""
+        import hashlib
+
+        from swarmnet.backbone.comms.security import release_keypair, sign_release
+        from swarmnet.contracts import release_manifest
+        while self._pending_campaigns and self._pending_campaigns[0].at <= t:
+            spec = self._pending_campaigns.pop(0)
+            seed = hashlib.sha256(spec.version.encode()).digest()
+            image = (seed * (spec.size_kb * 1024 // len(seed) + 1))[:spec.size_kb * 1024]
+            cid = len(self.ground.fleet_manager.campaigns) + 1
+            manifest = release_manifest(cid, spec.version, len(image), hashlib.sha256(image).hexdigest())
+            key = release_keypair(None)[0] if spec.tamper == "signature" else self.release_key[0]
+            signature = sign_release(key, manifest)
+            if spec.tamper == "image":
+                image = image[:-16] + b"\xde\xad\xbe\xef" * 4  # swapped after signing: hash mismatch
+            fm = self.ground.fleet_manager
+            c = fm.start_campaign(image, spec.version, signature, operator=spec.operator, role=spec.role)
+            if self.recorder and c is None:
+                msg = f"{spec.operator} ({spec.role}): update {spec.version} - REFUSED"
+                self.recorder.event(t, "operator", 0, msg, "warning")
+        log = self.ground.fleet_manager.log
+        if self.recorder:
+            for tt, msg, sev in log[self._fleet_log_seen:]:
+                self.recorder.event(tt, "fleet", 0, msg, sev)
+        self._fleet_log_seen = len(log)
+
+    def _radio_emitters(self, t: float) -> None:
+        """Every drone's SDR hears each emitter burst it is in range of (own noise, own oscillator)."""
+        alive = self.alive_ids()
+        for nid in alive:
+            ok = self.sensors[nid].last_cn0 >= self.scn.gnss_loss_cn0_dbhz
+            self.receivers[nid].step(self.scn.dt, ok)
+        for e in self.emitters:
+            if not (e.start <= t < e.end) or t + 1e-9 < e._next:
+                continue
+            e._next += e.interval_s
+            for nid in alive:
+                tr = self.truth[nid]
+                burst = self.receivers[nid].receive(e, t, tr.pos, tr.vel)
+                if burst is not None:
+                    self.nodes[nid].bus.publish(SENSOR_IQ, burst)
+
+    def _lies(self, t: float) -> None:
+        """Liars that accuse an honest peer send fabricated suspicion reports."""
+        for liar in self.scn.liars:
+            due = self._next_accuse.get(liar.node)
+            if due is None or t + 1e-9 < due or liar.node not in self.alive_ids():
+                continue
+            self._next_accuse[liar.node] = t + 5.0
+            node = self.nodes[liar.node]
+            if node.pose is not None:
+                node.bus.publish(EXT_DETECTIONS, Detection(
+                    t, liar.node, "peer_integrity_observer", "swarm.peer_suspect", 1.0, sensor_pose=node.pose,
+                    attributes={"suspect": liar.accuse, "z": 9.0, "residual_m": 50.0, "samples": 10}))
 
     def _operator_step(self, t: float) -> None:
         """Scripted operator actions and (optional) automatic approval of task requests."""
@@ -292,6 +421,10 @@ class SwarmSim:
                     if k.startswith("rejected_"):
                         r.security_rejected[k[9:]] = r.security_rejected.get(k[9:], 0) + v
         r.tasks, r.audit = list(self.ground.tasks), list(self.ground.audit)
+        r.declared_lost = set(self.ground.declared_lost)
+        r.software = {i: self.nodes[i].update.version for i in self.alive_ids()}
+        r.campaigns = list(self.ground.fleet_manager.campaigns)
+        r.maintenance_due = set(self.ground.fleet_manager.maintenance_due)
         for a in self.attackers:
             if a.spec.kind == "captured":
                 r.captured.append(a.captured_report(self.transports))
@@ -384,5 +517,70 @@ def evaluate_swarm(scn: SwarmScenario, r: SwarmResult) -> list[tuple[str, bool, 
                            f"{rep['accepted']} heartbeats accepted; after: read {rep['read_after']}, "
                            f"{rep['accepted_after']} members still accepting")
         out.append(("captured_contained", ok, "; ".join(details) or "no captured-drone attacker"))
+    liars = {x.node: x.start for x in scn.liars}
+    if c.liar_flagged_within_s is not None:
+        lat = {n: r.flagged[n] - t0 if n in r.flagged else None for n, t0 in liars.items()}
+        ok = bool(lat) and all(v is not None and v <= c.liar_flagged_within_s for v in lat.values())
+        txt = ", ".join(f"D{n}: {'never' if v is None else f'{v:.0f} s'}" for n, v in lat.items())
+        out.append(("liar_flagged_within_s", ok, f"{txt} <= {c.liar_flagged_within_s}"))
+    if c.honest_never_flagged:
+        wrong = sorted(set(r.flagged) - set(liars))
+        out.append(("honest_never_flagged", not wrong, f"wrongly convicted: {wrong or 'none'}"))
+    if c.liar_quarantined:
+        missing = sorted(set(liars) - r.declared_lost)
+        out.append(("liar_quarantined", bool(liars) and not missing,
+                    f"declared lost: {sorted(r.declared_lost)}; not quarantined: {missing or 'none'}"))
+    if c.rf_emitters_identified or c.rf_locate_within_sigma is not None or c.rf_locate_error_m is not None:
+        t_end = scn.duration
+        truths = [e for e in scn.emitters if e.start <= t_end - 30 and e.end > t_end]
+        ests = [e for e in r.estimates if e.kind == "rf.emitter" and e.position is not None]
+        nearest = [min(range(len(truths)), key=lambda i: (truths[i].position - e.position).norm_h())
+                   for e in ests] if truths else []
+        if c.rf_emitters_identified:
+            one_to_one = sorted(nearest) == list(range(len(truths)))
+            out.append(("rf_emitters_identified", one_to_one,
+                        f"{len(ests)} identities for {len(truths)} active emitters"
+                        + ("" if one_to_one else f" (matched to {sorted(nearest)})")))
+        pairs = zip(ests, nearest, strict=True)
+        errs = [((truths[i].position - e.position).norm_h(), e.sigma.x) for e, i in pairs]
+        if c.rf_locate_within_sigma is not None:
+            k = c.rf_locate_within_sigma
+            ok = bool(errs) and all(err <= k * sg for err, sg in errs)
+            txt = ", ".join(f"{err:.0f} m <= {k} x {sg:.0f}" for err, sg in errs)
+            out.append(("rf_locate_within_sigma", ok, txt))
+        if c.rf_locate_error_m is not None:
+            ok = bool(errs) and all(err <= c.rf_locate_error_m for err, _ in errs)
+            out.append(("rf_locate_error_m", ok, ", ".join(f"{err:.0f}" for err, _ in errs)
+                        + f" <= {c.rf_locate_error_m}"))
+    def campaign(version):
+        return next((x for x in r.campaigns if x.version == version), None)
+
+    if c.update_rolled_out:
+        v, camp = c.update_rolled_out, campaign(c.update_rolled_out)
+        live = {n: sv for n, sv in r.software.items() if n not in r.declared_lost}
+        ok = bool(live) and all(sv == v for sv in live.values()) and camp is not None and camp.stage == "done"
+        out.append(("update_rolled_out", ok, f"campaign {camp.stage if camp else 'missing'}; running: "
+                    + ", ".join(f"D{n} {sv}" for n, sv in sorted(live.items()))))
+    if c.update_halted:
+        v, camp = c.update_halted, campaign(c.update_halted)
+        tried = sorted(n for n, st in (camp.states.items() if camp else ()) if st.state == "rolled_back")
+        ok = (camp is not None and camp.stage == "halted" and v not in r.software.values()
+              and len(tried) <= 1)
+        stage, detail = (camp.stage, camp.detail) if camp else ("missing", "")
+        running = sorted(n for n, sv in r.software.items() if sv == v) or "none"
+        out.append(("update_halted", ok, f"campaign {stage} ({detail}); rolled back on {tried or 'none'}; "
+                    f"running {v} on {running}"))
+    if c.update_rejected:
+        v, camp = c.update_rejected, campaign(c.update_rejected)
+        states = {n: st.state for n, st in camp.states.items()} if camp else {}
+        ok = (camp is not None and camp.stage == "halted" and bool(states)
+              and all(s == "rejected" for s in states.values()) and v not in r.software.values())
+        why = sorted({st.detail for st in camp.states.values()}) if camp else []
+        txt = f"{len(states)} drones: {sorted(set(states.values()))} ({'; '.join(why)})"
+        out.append(("update_rejected", ok, txt))
+    if c.maintenance_flagged is not None:
+        want = set(c.maintenance_flagged)
+        out.append(("maintenance_flagged", r.maintenance_due == want,
+                    f"flagged {sorted(r.maintenance_due)}, expected {sorted(want)}"))
     out.append(("extensions_healthy", not r.failed_extensions, "; ".join(r.failed_extensions) or "all ok"))
     return out

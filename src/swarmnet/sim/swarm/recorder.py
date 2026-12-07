@@ -67,6 +67,8 @@ class Recorder:
                           "end": None if math.isinf(s.end) else s.end} for s in scn.spoofers],
             "drones": [{"id": d.id, "naive": d.naive} for d in scn.drones],
             "failures": [{"node": f.node, "at": f.at} for f in scn.failures],
+            "emitters": [{"x": e.position.x, "y": e.position.y, "model": e.model, "start": e.start}
+                         for e in scn.emitters],
         }
 
     def capture(self, t: float, sim: SwarmSim) -> None:
@@ -94,6 +96,9 @@ class Recorder:
                 "lead": int(truth.alive and node.membership.is_leader()),  # leads its own partition
                 "quorum": int(truth.alive and node.membership.has_quorum()),
                 "bat": round(node.battery, 3),
+                "sw": node.update.version,
+                "maint": nid in ground.fleet_manager.maintenance_due,
+                "liar": nid in ground.declared_lost and any(x.node == nid for x in sim.scn.liars),
                 "hops": sim.radio.hops(nid, 0) if truth.alive else None,
                 "queued": len(node.bridge.outbox),
                 "sec": list(node.tasking.own_sectors()),
