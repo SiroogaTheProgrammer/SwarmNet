@@ -29,6 +29,7 @@ from swarmnet.contracts import (
     Command,
     Heartbeat,
     IntegrityLevel,
+    MapMatchFix,
     PeerRange,
     PoseEstimate,
     Vec3,
@@ -123,19 +124,26 @@ class DroneNode:
 
     def on_camera(self, image: list[list[float]], stamp: float, heading_rad: float | None = None,
                   height_m: float | None = None, ifov_rad: float | None = None,
-                  heading_sigma_rad: float = 0.0) -> None:
+                  heading_sigma_rad: float = 0.0, ground_offset: Vec3 | None = None) -> None:
         """Downward camera frame -> visual map-matching -> position fix on the bus.
 
         The camera driver tags each frame with the AHRS heading and the altimeter's
         height above ground; without them the frame must already be north-up at map
-        resolution.
+        resolution. A body-fixed (not gimballed) camera also passes ``ground_offset``:
+        where its optical axis meets the ground relative to the drone (height x tan of
+        the tilt, from the attitude); the fix is shifted back by it.
         """
         if self.matcher is None or not self.cfg.nav.use_map_matching:
             return
         var = self.nav.var
         gsd = height_m * ifov_rad if height_m is not None and ifov_rad is not None else None
-        fix = self.matcher.match(image, self.nav.pos, math.sqrt(max(var.x, var.y, 0.0)), stamp,
+        off = ground_offset or Vec3()
+        prior = Vec3(self.nav.pos.x + off.x, self.nav.pos.y + off.y, self.nav.pos.z)
+        fix = self.matcher.match(image, prior, math.sqrt(max(var.x, var.y, 0.0)), stamp,
                                  heading_rad=heading_rad, gsd_m=gsd, heading_sigma_rad=heading_sigma_rad)
+        if fix is not None and ground_offset is not None:
+            fix = MapMatchFix(fix.stamp, Vec3(fix.position.x - off.x, fix.position.y - off.y, fix.position.z),
+                              fix.sigma, fix.quality)
         if fix is not None:
             self.bus.publish(SENSOR_MAPMATCH, fix)
 

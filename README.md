@@ -4,7 +4,7 @@ A drone swarm that can **navigate without trusting GPS** and **coordinate withou
 
 The project has two layers. The **backbone** keeps each drone alive and accurate. **Extensions** turn what the drones sense into intelligence. The backbone has to solve the self-protection version of each problem first. For example, a drone must notice when its *own* GPS is being spoofed before any extension can map spoofers for the whole area.
 
-> Status: **P0 done; P1–P6 running in simulation**, and a SwarmNet drone flies on the **real PX4 autopilot** (SITL in Docker, [docs/PX4.md](docs/PX4.md)). No hardware yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> Status: **P0 done; P1–P6 running in simulation**, and a SwarmNet drone flies on the **real PX4 autopilot in Gazebo**: a 3D world, a downward camera, map-matching on rendered imagery ([docs/PX4.md](docs/PX4.md)). No hardware yet: [docs/HARDWARE.md](docs/HARDWARE.md) is the build plan. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start
 
@@ -50,6 +50,8 @@ python -m swarmnet.ground.viewer out/swarm_contested.json    # opens http://127.
 tools/px4_sitl.sh build && tools/px4_sitl.sh start   # PX4 v1.15 SITL in Docker
 python -m swarmnet.sim.px4_run --listen 127.0.0.1:14540
 python -m swarmnet.sim.px4_run --fake                # same code against a built-in PX4 stand-in
+tools/gz_sitl.sh build && tools/gz_sitl.sh start     # PX4 + Gazebo: terrain world, downward camera
+python -m swarmnet.sim.px4_run --gazebo --listen 127.0.0.1:14540
 ```
 
 ### Live mode: command the swarm

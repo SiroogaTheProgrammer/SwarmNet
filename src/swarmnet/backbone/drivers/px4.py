@@ -116,12 +116,13 @@ class Px4Bridge:
     def __init__(self, bus: Bus, clock: Clock, node_id: int, link: UdpLink, origin: Vec3,
                  setpoint_hz: float = 20.0, imu_sigma: float = 0.05, vio_sigma: float = 0.05,
                  gnss_cn0_dbhz: float = 40.0, auto_arm: bool = True,
-                 params: dict[str, float] | None = None) -> None:
+                 params: dict[str, float] | None = None, publish_vio: bool = True) -> None:
         self.bus, self.clock, self.node_id, self.link = bus, clock, node_id, link
         self.origin = origin
         self.setpoint_period = 1.0 / setpoint_hz
         self.imu_sigma, self.vio_sigma, self.cn0 = imu_sigma, vio_sigma, gnss_cn0_dbhz
         self.auto_arm = auto_arm
+        self.publish_vio = publish_vio  # False when a real (independent) odometry source is present
         self.params = dict(params or {})
         self.status = BridgeStatus(acks={}, texts=[])
         self.target: tuple[int, int] = (1, 1)
@@ -226,7 +227,7 @@ class Px4Bridge:
     def _rx_local_position_ned(self, now: float, sysid: int, f: dict) -> None:
         p = self.from_ned(f["x"], f["y"], f["z"])
         self.position = p
-        if self._last_local is not None:
+        if self._last_local is not None and self.publish_vio:
             t0, p0 = self._last_local
             if now > t0:
                 self.bus.publish(SENSOR_VIO, VioDelta(now, now - t0, p - p0, self.vio_sigma))
