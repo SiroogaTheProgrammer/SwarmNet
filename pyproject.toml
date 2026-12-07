@@ -31,6 +31,10 @@ gnss_observer = "swarmnet.extensions.gnss_mapping:GnssObserver"
 gnss_mapper = "swarmnet.extensions.gnss_mapping:GnssMapper"
 small_uav_detector = "swarmnet.extensions.small_uav:SmallUavDetector"
 bearing_triangulator = "swarmnet.extensions.small_uav:BearingTriangulator"
+peer_integrity_observer = "swarmnet.extensions.peer_integrity:PeerIntegrityObserver"
+peer_judge = "swarmnet.extensions.peer_integrity:PeerJudge"
+rf_fingerprinter = "swarmnet.extensions.rf_fingerprint:RfFingerprinter"
+rf_registry = "swarmnet.extensions.rf_fingerprint:RfRegistry"
 
 [tool.setuptools.packages.find]
 where = ["src"]

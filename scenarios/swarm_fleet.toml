@@ -1,0 +1,64 @@
+type = "swarm"
+description = "Fleet maintenance and software updates while the swarm keeps surveying. Release 1.1.0 rolls out canary-first, one drone at a time (each flies home, switches its inactive slot, health-checks). Release 1.2.0 crashes an extension: the canary rolls back and the campaign halts with no other drone touched. 1.3.0 is offered twice as a forgery (signed by a wrong key; image swapped after signing, so the signed hash no longer matches): every drone rejects it before downloading. An operator (not a commander) trying to push software is refused. Drone 3 comes in with 49.9 h since its last service and is flagged."
+seed = 6
+duration = 900.0
+area_max = [1400, 1000]
+ground_station = [100, 100]
+sector_grid = [2, 2]
+secure_comms = true
+service_interval_h = 50.0
+wind_mps = [2.0, 0.5]
+gust_sigma = 0.8
+
+[radio]
+range_m = 1400.0
+
+[[drones]]
+id = 1
+launch = [80, 80]
+[[drones]]
+id = 2
+launch = [130, 80]
+[[drones]]
+id = 3
+launch = [80, 130]
+flight_time_h = 49.9
+[[drones]]
+id = 4
+launch = [130, 130]
+
+[[campaigns]]
+at = 40.0
+version = "1.1.0"
+
+[[campaigns]]
+at = 60.0
+version = "1.1.5"
+operator = "ops-on-shift"
+role = "operator"
+
+[[campaigns]]
+at = 480.0
+version = "1.2.0"
+broken = true
+
+[[campaigns]]
+at = 700.0
+version = "1.3.0"
+tamper = "signature"
+
+[[campaigns]]
+at = 760.0
+version = "1.3.0"
+tamper = "image"
+
+[[extensions]]
+spec = "gnss_observer"
+where = "drone"
+
+[checks]
+update_rolled_out = "1.1.0"
+update_halted = "1.2.0"
+update_rejected = "1.3.0"
+maintenance_flagged = [3]
+max_guarded_error_m = 25.0

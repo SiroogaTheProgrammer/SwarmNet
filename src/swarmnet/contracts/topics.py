@@ -20,12 +20,17 @@ from .messages import (
     GnssFix,
     Heartbeat,
     ImuSample,
+    IqBurst,
     MapMatchFix,
     Mission,
     NavIntegrityEvent,
+    PeerRange,
     PoseEstimate,
     Setpoint,
     TaskRequest,
+    UpdateChunk,
+    UpdateOffer,
+    UpdateStatus,
     VioDelta,
 )
 
@@ -49,6 +54,8 @@ SENSOR_EO = Topic("sensors/eo_contacts", EoContact)
 SENSOR_IMU = Topic("sensors/imu", ImuSample)
 SENSOR_EO_CHIPS = Topic("sensors/eo_chips", EoChip)
 SENSOR_EO_FRAMES = Topic("sensors/eo_frames", EoFrame)
+SENSOR_PEER_RANGE = Topic("sensors/peer_range", PeerRange)
+SENSOR_IQ = Topic("sensors/iq", IqBurst)
 
 # Navigation (published by backbone.navigation / guidance)
 NAV_POSE = Topic("nav/pose", PoseEstimate)
@@ -62,6 +69,9 @@ ASSIGNMENTS = Topic("swarm/assignments", Assignment)
 # Ground segment
 MISSION = Topic("ground/mission", Mission)
 COMMANDS = Topic("ground/commands", Command)
+UPDATE_OFFER = Topic("ground/update_offer", UpdateOffer)
+UPDATE_CHUNK = Topic("ground/update_chunk", UpdateChunk)
+UPDATE_STATUS = Topic("swarm/update_status", UpdateStatus)
 
 # Extension outputs
 EXT_DETECTIONS = Topic("ext/detections", Detection)
@@ -70,7 +80,8 @@ TASK_REQUESTS = Topic("swarm/task_requests", TaskRequest)
 
 ALL_TOPICS: tuple[Topic, ...] = (
     SENSOR_GNSS, SENSOR_VIO, SENSOR_MAPMATCH, SENSOR_EO, SENSOR_IMU, SENSOR_EO_CHIPS, SENSOR_EO_FRAMES,
+    SENSOR_PEER_RANGE, SENSOR_IQ,
     NAV_POSE, NAV_INTEGRITY, NAV_SETPOINT,
-    SWARM_HEARTBEAT, ASSIGNMENTS, MISSION, COMMANDS,
+    SWARM_HEARTBEAT, ASSIGNMENTS, MISSION, COMMANDS, UPDATE_OFFER, UPDATE_CHUNK, UPDATE_STATUS,
     EXT_DETECTIONS, EXT_ALERTS, TASK_REQUESTS,
 )

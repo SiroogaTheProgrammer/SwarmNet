@@ -1,0 +1,66 @@
+type = "swarm"
+description = "Peer ranging and a lying member. A jammer sits over a lake, so the drone surveying it has neither GNSS nor map-matching and low-cost VIO drifts; radio ranging to its neighbours holds it. From 150 s drone 5 (valid keys, hostile software) reports positions shifted by 134 m and accuses drone 2. Honest drones catch the lie from ranges; the ground convicts it and quarantine is auto-approved (keys revoked)."
+seed = 4
+duration = 420.0
+area_max = [1500, 1000]
+ground_station = [100, 100]
+sector_grid = [3, 2]
+secure_comms = true
+auto_approve_tasks_after_s = 10.0
+peer_ranging = true
+vio_scale_error = 0.02        # low-cost VIO: 2 % of distance
+wind_mps = [2.0, 0.5]
+gust_sigma = 0.8
+
+[nav]
+vio_scale_sigma = 0.03        # the drones know their VIO class
+
+[radio]
+range_m = 1300.0
+
+[[drones]]
+id = 1
+launch = [80, 80]
+[[drones]]
+id = 2
+launch = [130, 80]
+[[drones]]
+id = 3
+launch = [80, 130]
+[[drones]]
+id = 4
+launch = [130, 130]
+[[drones]]
+id = 5
+launch = [180, 105]
+
+[[terrain]]
+kind = "featureless"
+label = "lake (no map-matching)"
+min = [520, 0]
+max = [1000, 500]
+
+[[jammers]]
+position = [760, 250]
+power_db = 61.0
+start = 0.0
+
+[[liars]]
+node = 5
+offset = [120, 60]
+start = 150.0
+accuse = 2
+
+[[extensions]]
+spec = "peer_integrity_observer"
+where = "drone"
+
+[[extensions]]
+spec = "peer_judge"
+where = "ground"
+
+[checks]
+max_guarded_error_m = 10.0
+liar_flagged_within_s = 30.0
+honest_never_flagged = true
+liar_quarantined = true

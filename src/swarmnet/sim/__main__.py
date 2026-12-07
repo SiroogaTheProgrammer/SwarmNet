@@ -50,8 +50,9 @@ def _run_swarm(path: Path, args) -> list[tuple[str, bool, str]]:
         tag = " (naive)" if nid in res.naive else ""
         print(f"    drone {nid}{tag}: max nav error {err:6.1f} m")
     for e in sorted(res.estimates, key=lambda d: d.kind):
-        print(f"    ground estimate {e.kind} #{int(e.attributes.get('cluster', 0))} at "
-              f"({e.position.x:.0f}, {e.position.y:.0f}) ±{e.sigma.x if e.sigma else 0:.0f} m")
+        where = (f"at ({e.position.x:.0f}, {e.position.y:.0f}) ±{e.sigma.x if e.sigma else 0:.0f} m"
+                 if e.position is not None else "(no position)")
+        print(f"    ground estimate {e.kind} #{int(e.attributes.get('cluster', 0))} {where}")
     if args.verbose:
         for a in res.alerts:
             print(f"    t={a.stamp:6.1f}s  [{a.severity.value}] {a.source}: {a.message}")

@@ -445,3 +445,28 @@ class RadioAttacker:
         if env is not None:
             self.sent += 1
             self.radio.inject(env, s.position, s.range_m)
+
+
+class LyingTransport:
+    """Wraps a compromised drone's transport: every position it shares leaves shifted."""
+
+    def __init__(self, inner, spec, clock) -> None:
+        self.inner, self.spec, self.clock = inner, spec, clock
+
+    def bind(self, node_id: int, receiver) -> None:
+        self.inner.bind(node_id, receiver)
+
+    def reachable(self, src: int, dst: int) -> bool:
+        return self.inner.reachable(src, dst)
+
+    def lying(self) -> bool:
+        return self.clock.now() >= self.spec.start
+
+    def send(self, env: Envelope) -> None:
+        import dataclasses
+        msg = env.msg
+        if self.lying() and getattr(msg, "position", None) is not None and type(msg).__name__ in (
+                "PoseEstimate", "Heartbeat"):
+            fake = dataclasses.replace(msg, position=msg.position + self.spec.offset)
+            env = Envelope(env.src, env.topic, fake, env.sent)
+        self.inner.send(env)

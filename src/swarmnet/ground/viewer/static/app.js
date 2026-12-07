@@ -266,6 +266,12 @@ function draw() {
       circle(s.x, s.y, s.radius, on ? "#c77dff" : "#4a3560", on ? "rgba(199,125,255,.08)" : null, [6, 4]);
       label(s.x, s.y, on ? "SPOOFER (truth)" : "spoofer (off)", on ? "#c77dff" : "#7d8fa1", 6, -6, 10);
     }
+    for (const m of run.static.emitters || []) {
+      const on = m.start <= t;
+      const [mx, my] = W2S(m.x, m.y);
+      ctx.fillStyle = on ? "#4de1d6" : "#2e5b58"; ctx.fillRect(mx - 3, my - 3, 6, 6);
+      label(m.x, m.y, `${m.model} (truth)`, on ? "#4de1d6" : "#7d8fa1", 6, -6, 10);
+    }
   }
 
   // ground station
@@ -321,6 +327,9 @@ function draw() {
     } else if (e.kind === "gnss.spoof_zone") {
       if (L.uncert) circle(e.x, e.y, e.s, "rgba(199,125,255,.8)", "rgba(199,125,255,.08)");
       crosshair(e.x, e.y, "#c77dff"); label(e.x, e.y, `spoof zone est ±${Math.round(e.s)}m`, "#c77dff", 10, 14);
+    } else if (e.kind === "rf.emitter") {
+      if (L.uncert) circle(e.x, e.y, e.s, "rgba(77,225,214,.8)", "rgba(77,225,214,.08)");
+      crosshair(e.x, e.y, "#4de1d6"); label(e.x, e.y, `E${e.id} ±${Math.round(e.s)}m`, "#4de1d6", 10, 14);
     } else if (e.kind === "uav.track") {
       const [sx, sy] = W2S(e.x, e.y);
       ctx.strokeStyle = "#ffe14d"; ctx.lineWidth = 2; ctx.strokeRect(sx - 6, sy - 6, 12, 12); ctx.lineWidth = 1;
@@ -394,7 +403,7 @@ function renderFleet() {
     let secs = (truth ? d.sec : d.gsec).map((s) => "S" + s).join(" ") || "—";
     if (d.alive && (d.mode === "rtb" || d.mode === "investigate")) secs += ` <span class="badge b-warn mode-b">${d.mode.toUpperCase()}</span>`;
     return `<tr data-id="${d.id}" class="${d.alive ? "" : "dead"} ${state.selected === d.id ? "sel" : ""}">
-      <td><span class="dot" style="background:${state.colors[d.id]}"></span>D${d.id}${d.lead && d.quorum ? " ★" : ""}${naive ? ` <span class="badge b-mute">naive</span>` : ""}</td>
+      <td><span class="dot" style="background:${state.colors[d.id]}"></span>D${d.id}${d.lead && d.quorum ? " ★" : ""}${naive ? ` <span class="badge b-mute">naive</span>` : ""}${d.liar ? ` <span class="badge b-bad">LIAR</span>` : ""}${d.maint ? ` <span class="badge b-warn">SERVICE</span>` : ""}${d.sw ? ` <span class="sw">${escapeHtml(d.sw)}</span>` : ""}</td>
       <td>${d.alive ? `<span class="badge ${lvl.cls}">${lvl.name}</span>` : `<span class="badge b-bad">LOST</span>`}</td>
       <td>${d.alive ? src : ""}</td><td>${link}</td><td>${secs}</td>
       <td><span class="bat"><i style="width:${Math.round(d.bat * 100)}%"></i></span></td>
@@ -406,7 +415,8 @@ function renderFleet() {
 function renderEstimates() {
   if (!state.run || !state.run.frames.length) return;
   const cur = frameAt(state.t).a;
-  const name = { "gnss.jammer": "GNSS jammer", "gnss.spoof_zone": "Spoofing zone", "uav.track": "Small UAV" };
+  const name = { "gnss.jammer": "GNSS jammer", "gnss.spoof_zone": "Spoofing zone", "uav.track": "Small UAV",
+    "rf.emitter": "RF emitter" };
   const items = cur.est.map((e) => {
     let extra = "";
     if (state.mode === "truth") {
@@ -414,12 +424,13 @@ function renderEstimates() {
       if (e.kind === "gnss.jammer") truthPts = state.run.static.jammers.map((j) => [j.x, j.y]);
       if (e.kind === "gnss.spoof_zone") truthPts = state.run.static.spoofers.map((s) => [s.x, s.y]);
       if (e.kind === "uav.track") truthPts = cur.i;
+      if (e.kind === "rf.emitter") truthPts = (state.run.static.emitters || []).filter((m) => m.start <= state.t).map((m) => [m.x, m.y]);
       if (truthPts.length) {
         const err = Math.min(...truthPts.map(([x, y]) => Math.hypot(x - e.x, y - e.y)));
         extra = ` · true err ${err.toFixed(0)} m`;
       }
     }
-    const tag = e.kind === "uav.track" ? `T${e.id}` : `#${e.id}`;
+    const tag = e.kind === "uav.track" ? `T${e.id}` : e.kind === "rf.emitter" ? `E${e.id}` : `#${e.id}`;
     return `<div class="est"><span class="k">${name[e.kind] || e.kind} ${tag}</span><span class="v">(${e.x.toFixed(0)}, ${e.y.toFixed(0)}) ±${e.s.toFixed(0)} m${extra}</span></div>`;
   });
   $("estimates").innerHTML = items.join("") || `<div class="empty">Nothing fused yet.</div>`;

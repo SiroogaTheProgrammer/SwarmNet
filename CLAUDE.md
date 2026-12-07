@@ -9,6 +9,8 @@ Read `README.md`, `docs/ARCHITECTURE.md` and `docs/EXTENSION_CONTRACT.md` first.
 - `python -m swarmnet.sim scenarios --compare -v`: scenario battery (single-drone and swarm); exit 1 on a failed check.
 - `python -m swarmnet.sim scenarios/swarm_contested.toml --record out/swarm_contested.json` then `python -m swarmnet.ground.viewer out/swarm_contested.json`: record and replay a swarm run.
 - `python -m swarmnet.sim.swarm.live scenarios/swarm_cyber.toml --speed 5 --demo-users`: live run with operator login (password + TOTP code) and commands; add `--self-signed` for HTTPS.
+- `tools/px4_sitl.sh build|start|stop` then `python -m swarmnet.sim.px4_run --listen 127.0.0.1:14540`: fly one drone on real PX4 SITL in Docker (`--fake` uses the built-in stand-in). `SWARMNET_PX4=1 pytest tests/test_px4.py` runs the real-PX4 test.
+- `python tools/sign_release.py keygen|sign|verify`: offline release signing for software updates.
 - `python tools/train_uav_classifier.py`: retrain the small-UAV classifier (writes `extensions/small_uav/model.json`); `--check` evaluates the committed model. Retrain whenever the EO renderer or `track_features` changes.
 
 ## Invariants

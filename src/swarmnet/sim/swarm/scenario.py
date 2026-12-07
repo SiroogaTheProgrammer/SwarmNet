@@ -16,7 +16,7 @@ from typing import Any
 from swarmnet.contracts import Sector, Vec3
 
 _VEC_KEYS = {"position", "launch", "min", "max", "drag_mps", "ground_station", "area_min", "area_max",
-             "wind_mps"}
+             "wind_mps", "offset"}
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,7 @@ class DroneSpec:
     launch: Vec3
     naive: bool = False  # legacy autopilot: trusts GNSS blindly, no map-matching
     priority: float = 1.0
+    flight_time_h: float = 0.0  # airborne hours since its last service (from the logbook)
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,48 @@ class Attacker:
 
 
 @dataclass(frozen=True)
+class EmitterSpec:
+    """A ground radio transmitter with its own hardware fingerprint (models: see sim/swarm/rf.py)."""
+
+    position: Vec3
+    model: str = "ctrl-A"
+    power_dbm: float = 20.0
+    interval_s: float = 0.5
+    start: float = 0.0
+    end: float = math.inf
+
+
+@dataclass(frozen=True)
+class CampaignSpec:
+    """A software update campaign started from the ground at ``at``.
+
+    ``broken``: the build crashes an extension once running (the health check must catch
+    it and roll back). ``tamper``: "signature" (signed with a key that is not the release
+    key) or "image" (image swapped after signing, so its hash does not match).
+    """
+
+    at: float
+    version: str
+    operator: str = "release-manager"
+    role: str = "commander"
+    size_kb: int = 48
+    broken: bool = False
+    tamper: str = ""
+
+
+@dataclass(frozen=True)
+class Liar:
+    """A compromised member (valid keys, hostile software): from ``start`` it reports every
+    position it shares (ranging, heartbeats, poses) shifted by ``offset``, and optionally
+    accuses an honest peer (``accuse``) of lying. Its own flight stays correct."""
+
+    node: int
+    offset: Vec3
+    start: float = 0.0
+    accuse: int = 0
+
+
+@dataclass(frozen=True)
 class OperatorAction:
     """A scripted operator command (stands in for a human at the ground station)."""
 
@@ -115,6 +158,16 @@ class SwarmChecks:
     attack_effective: bool | None = None  # (insecure runs) the attack did take effect
     task_investigated: bool | None = None  # an extension's task request was approved and flown
     captured_contained: bool | None = None  # after revocation a captured drone's keys read and send nothing
+    liar_flagged_within_s: float | None = None  # every liar convicted by the ground within this time of lying
+    honest_never_flagged: bool | None = None
+    liar_quarantined: bool | None = None  # convicted liars declared lost (keys revoked on a secure mesh)
+    rf_emitters_identified: bool | None = None  # one ground identity per active emitter, no merges or ghosts
+    rf_locate_within_sigma: float | None = None  # every emitter within k x reported sigma
+    rf_locate_error_m: float | None = None
+    update_rolled_out: str | None = None  # this version runs on every live drone at the end
+    update_halted: str | None = None  # this (broken) version runs nowhere; campaign halted after the canary
+    update_rejected: str | None = None  # this (tampered) version was rejected by every drone, never staged
+    maintenance_flagged: tuple[int, ...] | None = None  # exactly these drones were flagged for service
 
 
 @dataclass(frozen=True)
@@ -167,6 +220,13 @@ class SwarmScenario:
     operator: tuple[OperatorAction, ...] = ()
     secure_comms: bool = False
     key_rotation_s: float | None = None  # scheduled group-key rotation by the ground (secure comms)
+    peer_ranging: bool = False  # radio time-of-flight ranging between direct neighbours
+    ranging_sigma_m: float = 0.5
+    ranging_range_m: float = 900.0
+    liars: tuple[Liar, ...] = ()
+    emitters: tuple[EmitterSpec, ...] = ()
+    campaigns: tuple[CampaignSpec, ...] = ()
+    service_interval_h: float = 50.0
     auto_approve_tasks_after_s: float | None = None  # None: tasks wait for a human
     drone_extensions: tuple[tuple, ...] = ()  # (spec, config, load options)
     ground_extensions: tuple[tuple, ...] = ()
@@ -218,7 +278,8 @@ def load_swarm(path: str | Path) -> SwarmScenario:
         raise ValueError(f"{path.name}: not a swarm scenario (missing type = \"swarm\")")
     kw: dict[str, Any] = {}
     lists = {"drones": DroneSpec, "terrain": Zone, "jammers": Jammer, "spoofers": Spoofer,
-             "intruders": Intruder, "failures": Failure, "attackers": Attacker, "operator": OperatorAction}
+             "intruders": Intruder, "failures": Failure, "attackers": Attacker, "operator": OperatorAction,
+             "liars": Liar, "emitters": EmitterSpec, "campaigns": CampaignSpec}
     exts: dict[str, list] = {"drone": [], "ground": []}
     for key, value in raw.items():
         if key in lists:
