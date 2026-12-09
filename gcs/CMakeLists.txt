@@ -9,6 +9,7 @@ project(swarmnet_gcs VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network Test)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
@@ -35,6 +36,10 @@ add_executable(swarmnet-gcs
     src/CodeEditor.cpp src/CodeEditor.h
     src/SelfUpdatePanel.cpp src/SelfUpdatePanel.h
     src/Paths.cpp src/Paths.h
+    src/Theme.cpp src/Theme.h
+    src/Plate.cpp src/Plate.h
+    src/Imagery.cpp src/Imagery.h
+    resources/resources.qrc
 )
 target_link_libraries(swarmnet-gcs PRIVATE gcs_core Qt6::Widgets)
 target_compile_options(swarmnet-gcs PRIVATE -Wall -Wextra)

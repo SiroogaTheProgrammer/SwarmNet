@@ -1,6 +1,8 @@
 #include "SelfUpdatePanel.h"
 
 #include "Paths.h"
+#include "Plate.h"
+#include "Theme.h"
 #include "UpdateVerifier.h"
 
 #include <QCoreApplication>
@@ -8,7 +10,6 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonDocument>
@@ -48,8 +49,10 @@ SelfUpdatePanel::SelfUpdatePanel(QWidget *parent) : QWidget(parent) {
     auto *srcRow = new QHBoxLayout;
     srcRow->addWidget(source_, 1);
     srcRow->addWidget(browse);
-    auto *box = new QGroupBox(tr("Update this app"));
-    auto *form = new QFormLayout(box);
+    auto *box = new Plate(tr("Update this app"));
+    auto *form = new QFormLayout;
+    box->body()->addLayout(form);
+    installBtn_->setProperty("kind", "primary");
     form->addRow(tr("Source"), srcRow);
     auto *btns = new QHBoxLayout;
     btns->addWidget(checkBtn);
@@ -57,10 +60,15 @@ SelfUpdatePanel::SelfUpdatePanel(QWidget *parent) : QWidget(parent) {
     btns->addStretch(1);
     btns->addWidget(publishBtn);
     form->addRow(QString(), btns);
+    auto *history = new Plate(tr("Activity"));
+    history->body()->addWidget(log_);
+    status_->setObjectName(QStringLiteral("dim"));
     auto *lay = new QVBoxLayout(this);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(10);
     lay->addWidget(status_);
     lay->addWidget(box);
-    lay->addWidget(log_, 1);
+    lay->addWidget(history, 1);
 }
 
 void SelfUpdatePanel::log(const QString &s) { log_->appendPlainText(s); }

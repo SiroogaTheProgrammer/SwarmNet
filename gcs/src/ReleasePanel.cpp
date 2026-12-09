@@ -2,12 +2,13 @@
 
 #include "ApiClient.h"
 #include "Paths.h"
+#include "Plate.h"
+#include "Theme.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonObject>
@@ -28,19 +29,24 @@ ReleasePanel::ReleasePanel(ApiClient *api, QWidget *parent) : QWidget(parent), a
     connect(keyBtn_, &QPushButton::clicked, this, &ReleasePanel::generateKey);
     version_ = new QLineEdit(QStringLiteral("1.1.0"));
     pushBtn_ = new QPushButton(tr("Package, sign and push to the fleet"));
+    pushBtn_->setProperty("kind", "primary");
     pushBtn_->setToolTip(tr("Commander only. Drones verify the signature, refuse older versions, install at home, "
                             "health-check and roll back on failure. One canary first."));
     connect(pushBtn_, &QPushButton::clicked, this, &ReleasePanel::buildSignPush);
 
-    auto *keyBox = new QGroupBox(tr("Release key"));
-    auto *kl = new QHBoxLayout(keyBox);
+    auto *keyBox = new Plate(tr("Release key"));
+    auto *kl = new QHBoxLayout;
     kl->addWidget(keyStatus_, 1);
     kl->addWidget(keyBtn_);
+    keyBox->body()->addLayout(kl);
 
-    auto *relBox = new QGroupBox(tr("New release from the current code"));
-    auto *form = new QFormLayout(relBox);
+    auto *relBox = new Plate(tr("New release from the current code"));
+    relBox->setAccent(theme::kUnknown);
+    auto *form = new QFormLayout;
+    version_->setFont(theme::mono(10));
     form->addRow(tr("Version"), version_);
     form->addRow(QString(), pushBtn_);
+    relBox->body()->addLayout(form);
 
     table_ = new QTableWidget(0, 5);
     table_->setHorizontalHeaderLabels({tr("Campaign"), tr("Version"), tr("Stage"), tr("Drones"), tr("Detail")});
@@ -49,13 +55,23 @@ ReleasePanel::ReleasePanel(ApiClient *api, QWidget *parent) : QWidget(parent), a
     log_ = new QPlainTextEdit;
     log_->setReadOnly(true);
     log_->setMaximumBlockCount(500);
+    log_->setPlaceholderText(tr("No campaigns yet. Generate a release key once, then push a release: the first "
+                                "drone installs it as a canary, the rest follow one at a time."));
 
+    auto *campaigns = new Plate(tr("Campaigns"));
+    campaigns->body()->addWidget(table_, 2);
+    campaigns->body()->addWidget(log_, 1);
+    table_->setShowGrid(false);
+    table_->verticalHeader()->hide();
     auto *lay = new QVBoxLayout(this);
-    lay->addWidget(keyBox);
-    lay->addWidget(relBox);
-    lay->addWidget(new QLabel(tr("Campaigns")));
-    lay->addWidget(table_, 2);
-    lay->addWidget(log_, 1);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(10);
+    auto *top = new QHBoxLayout;
+    top->setSpacing(10);
+    top->addWidget(keyBox, 1);
+    top->addWidget(relBox, 1);
+    lay->addLayout(top);
+    lay->addWidget(campaigns, 1);
     refreshKeyStatus();
 }
 
@@ -139,8 +155,8 @@ void ReleasePanel::setCampaigns(const QJsonArray &campaigns) {
                                 c.value(QStringLiteral("detail")).toString()};
         for (int k = 0; k < cells.size(); ++k) {
             auto *item = new QTableWidgetItem(cells[k]);
-            if (stage == QStringLiteral("halted")) item->setForeground(QColor(255, 107, 107));
-            else if (stage == QStringLiteral("done")) item->setForeground(QColor(61, 220, 132));
+            if (stage == QStringLiteral("halted")) item->setForeground(theme::kHostile);
+            else if (stage == QStringLiteral("done")) item->setForeground(theme::kNeutral);
             table_->setItem(i, k, item);
         }
     }

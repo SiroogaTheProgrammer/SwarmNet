@@ -1,6 +1,7 @@
 #include "CodeEditor.h"
 
 #include "Paths.h"
+#include "Theme.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -37,12 +38,12 @@ public:
                                 "except", "False", "finally", "for", "from", "if", "import", "in", "is", "lambda",
                                 "None", "not", "or", "pass", "raise", "return", "True", "try", "while", "with",
                                 "yield", "async", "await", "self", "true", "false"};
-        for (const QString &k : kw) rules_.append({QRegularExpression(QStringLiteral("\\b%1\\b").arg(k)), fmt(QColor(199, 146, 234), true)});
-        rules_.append({QRegularExpression(QStringLiteral("\\b[0-9]+(\\.[0-9]+)?\\b")), fmt(QColor(247, 140, 108))});
-        rules_.append({QRegularExpression(QStringLiteral("^\\s*\\[\\[?[^\\]]+\\]\\]?")), fmt(QColor(130, 170, 255), true)});  // TOML tables
-        rules_.append({QRegularExpression(QStringLiteral("@\\w+")), fmt(QColor(255, 203, 107))});
-        rules_.append({QRegularExpression(QStringLiteral("\"[^\"\\n]*\"|'[^'\\n]*'")), fmt(QColor(195, 232, 141))});
-        rules_.append({QRegularExpression(QStringLiteral("#[^\\n]*")), fmt(QColor(105, 125, 145))});
+        for (const QString &k : kw) rules_.append({QRegularExpression(QStringLiteral("\\b%1\\b").arg(k)), fmt(theme::kAcid, true)});
+        rules_.append({QRegularExpression(QStringLiteral("\\b[0-9]+(\\.[0-9]+)?\\b")), fmt(QColor(0xE8, 0xA9, 0x3A))});
+        rules_.append({QRegularExpression(QStringLiteral("^\\s*\\[\\[?[^\\]]+\\]\\]?")), fmt(QColor(0xE6, 0xEE, 0xF3), true)});  // TOML tables
+        rules_.append({QRegularExpression(QStringLiteral("@\\w+")), fmt(QColor(0xE8, 0xA9, 0x3A))});
+        rules_.append({QRegularExpression(QStringLiteral("\"[^\"\\n]*\"|'[^'\\n]*'")), fmt(QColor(0xBD, 0xBD, 0xA4))});
+        rules_.append({QRegularExpression(QStringLiteral("#[^\\n]*")), fmt(QColor(0x5E, 0x5E, 0x58))});
     }
 
 protected:
@@ -75,7 +76,7 @@ private:
 }  // namespace
 
 CodeArea::CodeArea(QWidget *parent) : QPlainTextEdit(parent), gutter_(new Gutter(this)) {
-    setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    setFont(theme::mono(10));
     setLineWrapMode(QPlainTextEdit::NoWrap);
     setTabStopDistance(fontMetrics().horizontalAdvance(QLatin1Char(' ')) * 4);
     connect(this, &QPlainTextEdit::blockCountChanged, this, [this]() { setViewportMargins(gutterWidth(), 0, 0, 0); });
@@ -113,10 +114,10 @@ void CodeArea::keyPressEvent(QKeyEvent *e) {
 
 void CodeArea::paintGutter(QPaintEvent *e) {
     QPainter p(gutter_);
-    p.fillRect(e->rect(), QColor(24, 32, 42));
+    p.fillRect(e->rect(), theme::kHull);
     QTextBlock block = firstVisibleBlock();
     int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
-    p.setPen(QColor(100, 120, 140));
+    p.setPen(theme::kDim);
     while (block.isValid() && top <= e->rect().bottom()) {
         if (block.isVisible())
             p.drawText(0, top, gutter_->width() - 6, fontMetrics().height(), Qt::AlignRight, QString::number(block.blockNumber() + 1));
@@ -163,7 +164,7 @@ CodeEditor::CodeEditor(QWidget *parent) : QWidget(parent) {
 
     console_ = new QPlainTextEdit;
     console_->setReadOnly(true);
-    console_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    console_->setFont(theme::mono(9));
     console_->setMaximumBlockCount(4000);
     proc_.setProcessChannelMode(QProcess::MergedChannels);
     connect(&proc_, &QProcess::readyRead, this, [this]() { console_->appendPlainText(QString::fromUtf8(proc_.readAll()).trimmed()); });
