@@ -1,0 +1,149 @@
+# TEMPLATE: a VTOL quadplane (conventional wing and tail, four lift rotors on booms, pusher for
+# cruise). Copy, rename to your code name, replace the numbers.
+
+[model]
+name = "Quadplane template"
+codename = "QPX"
+type = "quadplane"
+revision = 1
+date = "2026-12-01"
+notes = "Template: 2.0 m span, 4 x 13-inch lift rotors, 6S 10 Ah."
+autopilot = "undecided"
+parasite_cda_m2 = 0.0120   # fuselage plus booms and stopped lift rotors
+avionics_w = 9.0
+
+[[surface]]
+name = "wing"
+role = "wing"
+x = 0.35
+span = 2.00
+root_chord = 0.30
+tip_chord = 0.20
+dihedral_deg = 2.0
+twist_deg = -2.0
+incidence_deg = 2.0
+airfoil = "naca4412"
+controls = ["aileron", "flap"]
+
+[[surface]]
+name = "stab"
+role = "htail"
+x = 1.12
+span = 0.64
+root_chord = 0.17
+tip_chord = 0.13
+incidence_deg = 0.5
+airfoil = "naca0009"
+controls = ["elevator"]
+
+[[surface]]
+name = "fin"
+role = "fin"
+x = 1.08
+span = 0.26
+root_chord = 0.22
+tip_chord = 0.12
+sweep_deg = 25.0
+vertical = true
+mirror = false
+airfoil = "naca0009"
+controls = ["rudder"]
+
+[[mass]]
+name = "wing structure"
+kg = 0.62
+x = 0.44
+[[mass]]
+name = "fuselage and tail"
+kg = 0.55
+x = 0.61
+[[mass]]
+name = "booms"
+kg = 0.20
+x = 0.45
+[[mass]]
+name = "lift motors, props, ESCs"
+kg = 0.48
+x = 0.45
+[[mass]]
+name = "pusher motor and ESC"
+kg = 0.18
+x = 0.95
+[[mass]]
+name = "servos and wiring"
+kg = 0.12
+x = 0.55
+
+[[component]]
+id = "fc"
+name = "flight controller"
+kg = 0.05
+x = 0.40
+provides = ["imu", "baro", "compass"]
+[[component]]
+id = "gnss"
+name = "GNSS receiver"
+kg = 0.03
+x = 0.50
+provides = ["gnss", "compass"]
+[[component]]
+id = "companion"
+name = "companion computer (Jetson Orin Nano)"
+kg = 0.18
+x = 0.10
+provides = ["compute"]
+[[component]]
+id = "downcam"
+name = "downward camera"
+kg = 0.03
+x = 0.40
+provides = ["camera.down"]
+[[component]]
+id = "skyring"
+name = "360-degree sky camera ring"
+kg = 0.12
+x = 0.30
+provides = ["camera.eo"]
+[[component]]
+id = "sdr"
+name = "software-defined radio"
+kg = 0.10
+x = 0.32
+provides = ["sdr"]
+[[component]]
+id = "mesh"
+name = "mesh radio"
+kg = 0.04
+x = 0.35
+provides = ["radio.mesh"]
+[[component]]
+id = "uwb"
+name = "UWB ranging module"
+kg = 0.01
+x = 0.36
+provides = ["radio.ranging"]
+
+[propulsion]
+motor = "3515 650 kV pusher"
+prop = "13x8"
+max_power_w = 550
+static_thrust_n = 22
+prop_efficiency = 0.66
+motor_efficiency = 0.86
+
+[lift_rotors]
+count = 4
+diameter_m = 0.33
+figure_of_merit = 0.62
+max_power_w = 2400
+motor_efficiency = 0.85
+
+[battery]
+name = "6S 10 Ah Li-ion"
+wh = 222
+kg = 1.30
+x = 0.38
+usable_fraction = 0.85
+
+[software]
+extensions = ["gnss_observer", "peer_integrity_observer", "small_uav_detector", "rf_fingerprinter"]

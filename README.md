@@ -56,7 +56,9 @@ python -m swarmnet.sim.px4_run --gazebo --listen 127.0.0.1:14540
 
 ### Desktop app (C++ / Qt 6)
 
-`gcs/` is a native Ubuntu app for the ground station: the live map and fleet, commands and task approvals, signed drone software updates, a built-in code editor (save, test, restart the backend), and signed self-updates. See [gcs/README.md](gcs/README.md).
+`gcs/` is a native Ubuntu app and the project's workspace. Its home panel opens six areas: **Operations** (live map, fleet, commands, approvals, software rollout), **Simulator**, **Testing**, **Code** (onboard core, extensions, ground, design apart), **Field** (real drones) and **Design** (your drone models and units, vortex-lattice aerodynamics, logbooks, design history). A terminal under every area runs typed commands, or, in agent mode, lets a local language model (Ollama, llama.cpp, LM Studio) work the app through the same commands, with operator confirmation for anything that acts. See [gcs/README.md](gcs/README.md).
+
+`fleet/` holds your drone designs and aircraft as data: `fleet/models/<CODE>/rev-NNN.toml` (one file per design revision: geometry, mass, propulsion, hardware, extensions) and `fleet/units/<TAIL>.toml` (one physical drone, its swarm node id and its logbook). `python -m swarmnet.design check|analyse <CODE>` validates them and computes their aerodynamics.
 
 ### Live mode: command the swarm
 
@@ -93,9 +95,11 @@ src/swarmnet/
     peer_integrity/ E4: drone range-vs-claim observer + ground judge (catches lying members)
   ground/         ground station (fleet, mission intent, picture), fleet maintenance + update campaigns,
                   logins with 2FA, HTTPS helpers, viewer
+  design/         drone models and units (fleet/), checks, airfoils, vortex lattice, performance
   sim/            single-drone runner (P0) and swarm/ (flight model, terrain, EO world, radio, threats, recorder)
 tools/            offline tools: classifier training, release signing and packaging, PX4/Gazebo in Docker
-gcs/              C++/Qt 6 desktop ground-control app
+gcs/              C++/Qt 6 desktop app: the workspace (operations, simulator, testing, code, field, design)
+fleet/            your drone models (one TOML per revision) and units (physical aircraft + logbook)
 scenarios/        reproducible TOML test scenarios with pass/fail checks
 docs/             architecture, extension contract, roadmap, ADRs, legacy notes
 tests/            includes test_architecture.py, which fails if a layer imports what it shouldn't

@@ -15,14 +15,19 @@ Read `README.md`, `docs/ARCHITECTURE.md` and `docs/EXTENSION_CONTRACT.md` first.
 - `python tools/sign_release.py keygen|sign|verify`: offline release signing for software updates.
 - `python tools/train_uav_classifier.py`: retrain the small-UAV classifier (writes `extensions/small_uav/model.json`); `--check` evaluates the committed model. Retrain whenever the EO renderer or `track_features` changes.
 
+- `python -m swarmnet.sim scenarios/swarm_winged.toml -v`: the winged swarm (fixed-wing, flying wing, quadplane from `fleet/`); scenario drones take `unit = "TAIL"` or `model = "CODE"`.
+- `python -m swarmnet.design check|list|show|history|unit|analyse [NAME] [--json]`: the fleet registry (`fleet/models/<CODE>/rev-NNN.toml`, `fleet/units/<TAIL>.toml`) and the vortex-lattice + performance report. The app's Design area calls these.
+
 ## Invariants
-- Dependency rule (enforced by `tests/test_architecture.py`): extensions -> contracts only; backbone -> contracts; ground -> backbone + contracts; sim -> ground + backbone + contracts. Never weaken the test to make an import pass.
-- `contracts`, `backbone` and `ground` are standard-library only. The one exception (`cryptography` in `backbone/comms/security.py`, ADR 0004) is listed in `THIRD_PARTY_EXCEPTIONS`; adding another needs the owner's approval and an ADR.
+- Dependency rule (enforced by `tests/test_architecture.py`): extensions -> contracts only; backbone -> contracts; ground -> backbone + contracts; design -> contracts; sim -> ground + backbone + design + contracts. Never weaken the test to make an import pass.
+- `contracts`, `backbone`, `ground` and `design` are standard-library only. The one exception (`cryptography` in `backbone/comms/security.py`, ADR 0004) is listed in `THIRD_PARTY_EXCEPTIONS`; adding another needs the owner's approval and an ADR.
 - Messages on a node's bus can come from other nodes: on-drone consumers check `node_id`. The bridge's accept list keeps drones need-to-know.
 - Fused estimates and the navigation filter report an honest sigma (tested). Swarm checks test "truth within k·σ". Check new swarm behaviour across several seeds, not one.
 - Operator actions go through `GroundStation.command`/`approve`/`reject` (role check + audit). Never add a path that bypasses them.
+- The app's local-model agent acts only through `MainWindow::runCommand` (the terminal's path). Acting commands wait for the operator's y/N unless they turned on auto-approve; declaring a drone lost always asks; the agent may not change its own settings.
 - Any change to `contracts/` bumps `CONTRACT_VERSION` and adds a changelog line in `docs/EXTENSION_CONTRACT.md`.
 - Backbone code reads time only from an injected `Clock`. Sims are deterministic for a given seed.
 - Every new behaviour gets a scenario (`scenarios/*.toml` with `[checks]`) or a unit test. Attack behaviour exists only in simulation.
+- Drone designs are data in `fleet/`, never code. Never edit a model revision that a unit is built to; add the next revision. Aerodynamics changes are checked against the analytic cases in `tests/test_design.py`.
 - Be honest about limits: document blind spots as tests (see `test_slow_drag_below_drift_bound_is_a_known_blind_spot`).
 - Work in phases (`docs/ROADMAP.md`); scaffold one phase at a time.

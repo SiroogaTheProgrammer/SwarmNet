@@ -1,0 +1,134 @@
+# TEMPLATE: a conventional fixed-wing (wing + horizontal tail + fin, tractor motor).
+# Copy this folder, rename it to your own code name, and replace the numbers with your design.
+# Axes: x aft from the nose, y to the right wing, z up. Metres and kilograms.
+
+[model]
+name = "Fixed-wing template"
+codename = "FWX"
+type = "fixed_wing"
+revision = 2
+date = "2026-12-08"
+notes = "Template, second cut: span 1.6 m, 4S battery, forward camera for drone detection."
+autopilot = "undecided"
+parasite_cda_m2 = 0.0080   # fuselage, gear and antennas
+avionics_w = 7.0
+
+[[surface]]
+name = "wing"
+role = "wing"
+x = 0.30
+span = 1.60
+root_chord = 0.24
+tip_chord = 0.16
+dihedral_deg = 3.0
+twist_deg = -2.0
+incidence_deg = 2.0
+airfoil = "clark_y"
+controls = ["aileron"]
+
+[[surface]]
+name = "stab"
+role = "htail"
+x = 0.92
+span = 0.50
+root_chord = 0.14
+tip_chord = 0.10
+incidence_deg = 0.5
+airfoil = "naca0009"
+controls = ["elevator"]
+
+[[surface]]
+name = "fin"
+role = "fin"
+x = 0.90
+span = 0.20
+root_chord = 0.18
+tip_chord = 0.10
+sweep_deg = 25.0
+vertical = true
+mirror = false
+airfoil = "naca0009"
+controls = ["rudder"]
+
+[[mass]]
+name = "wing structure"
+kg = 0.32
+x = 0.37
+[[mass]]
+name = "fuselage and tail"
+kg = 0.30
+x = 0.60
+[[mass]]
+name = "motor"
+kg = 0.12
+x = 0.03
+[[mass]]
+name = "ESC"
+kg = 0.04
+x = 0.10
+[[mass]]
+name = "servos and wiring"
+kg = 0.07
+x = 0.45
+
+[[component]]
+id = "fc"
+name = "flight controller"
+kg = 0.04
+x = 0.30
+provides = ["imu", "baro", "compass"]
+[[component]]
+id = "gnss"
+name = "GNSS receiver"
+kg = 0.03
+x = 0.40
+provides = ["gnss", "compass"]
+[[component]]
+id = "companion"
+name = "companion computer (Pi 5)"
+kg = 0.05
+x = 0.22
+provides = ["compute"]
+[[component]]
+id = "downcam"
+name = "downward camera"
+kg = 0.03
+x = 0.33
+provides = ["camera.down"]
+[[component]]
+id = "mesh"
+name = "mesh radio"
+kg = 0.03
+x = 0.26
+provides = ["radio.mesh"]
+[[component]]
+id = "uwb"
+name = "UWB ranging module"
+kg = 0.01
+x = 0.27
+provides = ["radio.ranging"]
+
+[[component]]
+id = "skycam"
+name = "forward sky camera"
+kg = 0.04
+x = 0.06
+provides = ["camera.eo"]
+
+[propulsion]
+motor = "2814 900 kV"
+prop = "10x6"
+max_power_w = 320
+static_thrust_n = 14
+prop_efficiency = 0.65
+motor_efficiency = 0.84
+
+[battery]
+name = "4S 5000 mAh Li-ion"
+wh = 74.0
+kg = 0.52
+x = 0.40
+usable_fraction = 0.85
+
+[software]
+extensions = ["gnss_observer", "peer_integrity_observer", "small_uav_detector"]

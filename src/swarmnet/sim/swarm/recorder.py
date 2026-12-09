@@ -65,7 +65,9 @@ class Recorder:
                          "start": j.start, "end": None if math.isinf(j.end) else j.end} for j in scn.jammers],
             "spoofers": [{"x": s.position.x, "y": s.position.y, "radius": s.radius_m, "start": s.start,
                           "end": None if math.isinf(s.end) else s.end} for s in scn.spoofers],
-            "drones": [{"id": d.id, "naive": d.naive} for d in scn.drones],
+            "drones": [{"id": d.id, "naive": d.naive, "unit": d.unit,
+                        "airframe": sim.truth[d.id].airframe_kind,  # multirotor | wing | quadplane
+                        "model": sim.result.airframes.get(d.id, "multirotor")} for d in scn.drones],
             "failures": [{"node": f.node, "at": f.at} for f in scn.failures],
             "emitters": [{"x": e.position.x, "y": e.position.y, "model": e.model, "start": e.start}
                          for e in scn.emitters],
@@ -104,6 +106,8 @@ class Recorder:
                 "sec": list(node.tasking.own_sectors()),
                 "prog": round(node.guidance.progress, 2),
                 "mode": node.guidance.mode,
+                "hdg": round(truth.yaw, 2),
+                "air": getattr(truth, "mode", None),  # quadplane: hover | transition | cruise
                 "sx": _r(sp.x), "sy": _r(sp.y),
                 "cn0": _r(sim.sensors[nid].last_cn0),
                 "spoof": _r(sim.sensors[nid].spoof_offset.norm_h()),

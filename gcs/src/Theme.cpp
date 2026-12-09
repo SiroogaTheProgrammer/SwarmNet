@@ -6,6 +6,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QStackedWidget>
 
 namespace theme {
 
@@ -98,6 +99,19 @@ void DotLabel::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
     drawDots(p, QPointF(2, (height() - 7 * pitch_) / 2), text_, pitch_, color_);
+}
+
+void sizeToCurrentPage(QStackedWidget *stack) {
+    if (!stack) return;
+    auto apply = [stack](int current) {
+        for (int i = 0; i < stack->count(); ++i) {
+            const auto p = i == current ? QSizePolicy::Preferred : QSizePolicy::Ignored;  // Ignored: no minimum
+            stack->widget(i)->setSizePolicy(p, p);
+        }
+        stack->updateGeometry();
+    };
+    QObject::connect(stack, &QStackedWidget::currentChanged, stack, apply);
+    apply(stack->currentIndex());
 }
 
 // ---------------------------------------------------------------- cursors

@@ -32,6 +32,8 @@ class CodeEditor : public QWidget {
 public:
     explicit CodeEditor(QWidget *parent = nullptr);
     bool maybeSave();
+    void showFolder(const QString &dir);  // the file tree shows this folder (the code map's sections)
+    void openFile(const QString &path) { open(path); }
 
 signals:
     void restartBackendRequested();

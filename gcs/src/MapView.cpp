@@ -12,6 +12,7 @@
 #include <QVBoxLayout>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTransform>
 #include <QWheelEvent>
 #include <cmath>
 
@@ -53,6 +54,20 @@ QPainterPath domePath(const QPointF &c, double r) {  // friendly air: a dome ope
     p.lineTo(c.x() + r, c.y() + r * 0.45);
     return p;
 }
+QPainterPath planePath(const QPointF &c, double r, double headingRad) {  // a winged drone, nose along its heading
+    QPainterPath p;
+    p.moveTo(r, 0);  // fuselage
+    p.lineTo(-r, 0);
+    p.moveTo(0.15 * r, -1.25 * r);  // wing
+    p.lineTo(-0.15 * r, 0);
+    p.lineTo(0.15 * r, 1.25 * r);
+    p.moveTo(-0.85 * r, -0.5 * r);  // tail
+    p.lineTo(-0.85 * r, 0.5 * r);
+    QTransform t;
+    t.translate(c.x(), c.y());
+    t.rotate(-headingRad * 180.0 / M_PI);  // world heading is counter-clockwise from east; screen y points down
+    return t.map(p);
+}
 QPainterPath diamondPath(const QPointF &c, double r) {  // hostile
     QPainterPath p;
     p.moveTo(c + QPointF(0, -r));
@@ -72,7 +87,7 @@ QPainterPath quatrefoilPath(const QPointF &c, double r) {  // unknown
 }  // namespace
 
 MapView::MapView(QWidget *parent) : QWidget(parent) {
-    setMinimumSize(480, 360);
+    setMinimumSize(320, 240);
     setMouseTracking(true);
     setFocusPolicy(Qt::ClickFocus);
     connect(&sweepTimer_, &QTimer::timeout, this, [this]() {
@@ -96,13 +111,16 @@ void MapView::buildControls() {
         b->setToolTip(tip);
         b->setObjectName(QStringLiteral("mapControl"));
         b->setFocusPolicy(Qt::NoFocus);
-        b->setFixedWidth(84);
+        b->setFixedWidth(64);
         lay->addWidget(b);
         return b;
     };
     connect(add(QStringLiteral("+"), tr("Zoom in (wheel)")), &QToolButton::clicked, this, [this]() { zoomBy(1.4); });
     connect(add(QStringLiteral("−"), tr("Zoom out (wheel)")), &QToolButton::clicked, this, [this]() { zoomBy(1 / 1.4); });
-    connect(add(tr("FIT"), tr("Fit the operating area (double-click)")), &QToolButton::clicked, this, [this]() { fit(); });
+    connect(add(tr("FIT"), tr("Fit the operating area (double-click)")), &QToolButton::clicked, this, [this]() {
+        userView_ = false;
+        fit();
+    });
     rulerBtn_ = add(tr("RULER"), tr("Measure distance and bearing: click a start, click an end (R, Esc clears)"));
     rulerBtn_->setCheckable(true);
     rulerBtn_->setShortcut(QKeySequence(Qt::Key_R));
@@ -159,7 +177,7 @@ void MapView::zoomBy(double factor) {
     const QPointF w = toWorld(at);
     scale_ = std::clamp(scale_ * factor, 0.02, 20.0);
     offset_ = at - QPointF(w.x() * scale_, -w.y() * scale_);
-    fitted_ = true;
+    fitted_ = userView_ = true;
     update();
 }
 
@@ -256,7 +274,7 @@ void MapView::fit() {
 }
 
 void MapView::resizeEvent(QResizeEvent *) {
-    if (!fitted_) fit();
+    if (!fitted_ || !userView_) fit();  // keep the area fitted until the operator pans or zooms
     controls_->move(width() - controls_->width() - 12, 12);
 }
 
@@ -285,7 +303,7 @@ void MapView::paintEvent(QPaintEvent *) {
     if (area.size() != 4) {
         p.setPen(kDim);
         p.setFont(mono(11));
-        p.drawText(rect(), Qt::AlignCenter, tr("NO PICTURE YET\n\nStart a backend from the ≡ menu, then log in."));
+        p.drawText(rect(), Qt::AlignCenter, tr("NO PICTURE YET\n\nStart a scenario in the Simulator area, then log in."));
         return;
     }
     drawImagery(p);
@@ -370,6 +388,9 @@ void MapView::paintEvent(QPaintEvent *) {
     // radio links
     QHash<int, QPointF> where;
     const QJsonArray drones = frame_.value(QStringLiteral("d")).toArray();
+    QHash<int, QString> airframe;  // multirotor | wing | quadplane, from the scenario's static data
+    for (const QJsonValue &v : static_.value(QStringLiteral("drones")).toArray())
+        airframe.insert(v.toObject().value(QStringLiteral("id")).toInt(), v.toObject().value(QStringLiteral("airframe")).toString());
     for (const QJsonValue &dv : drones) where.insert(dv.toObject().value(QStringLiteral("id")).toInt(), dronePos(dv.toObject()));
     if (ground.size() == 2) where.insert(0, QPointF(ground[0].toDouble(), ground[1].toDouble()));
     p.setPen(QPen(alpha(kBone, 40), 1, Qt::DashLine));
@@ -434,9 +455,17 @@ void MapView::paintEvent(QPaintEvent *) {
                 p.drawLine(stem);
             }
         }
-        p.setPen(QPen(edge, 1.8));
-        p.setBrush(alpha(alive ? kBone : kDim, alive ? 45 : 20));
-        p.drawPath(domePath(c, 9));
+        const QString kind = airframe.value(id);
+        const bool onWing = kind == QStringLiteral("wing") || (kind == QStringLiteral("quadplane") && d.value(QStringLiteral("air")).toString() != QStringLiteral("hover"));
+        if (onWing && d.contains(QStringLiteral("hdg"))) {
+            p.setPen(QPen(edge, 2.2, Qt::SolidLine, Qt::RoundCap));
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(planePath(c, 10, d.value(QStringLiteral("hdg")).toDouble()));
+        } else {
+            p.setPen(QPen(edge, 1.8));
+            p.setBrush(alpha(alive ? kBone : kDim, alive ? 45 : 20));
+            p.drawPath(domePath(c, 9));
+        }
         if (!alive) {
             p.setPen(QPen(kHostile, 1.6));
             p.drawLine(c + QPointF(-6, -6), c + QPointF(6, 6));
@@ -590,7 +619,7 @@ void MapView::wheelEvent(QWheelEvent *e) {
     const QPointF w = toWorld(at);
     scale_ = std::clamp(scale_ * std::pow(1.0015, e->angleDelta().y()), 0.02, 20.0);
     offset_ = at - QPointF(w.x() * scale_, -w.y() * scale_);
-    fitted_ = true;
+    fitted_ = userView_ = true;
     update();
 }
 
@@ -632,6 +661,7 @@ void MapView::mouseMoveEvent(QMouseEvent *e) {
         if (d.manhattanLength() > 3) moved_ = true;
         if (moved_) {
             offset_ += d;
+            userView_ = true;
             dragFrom_ = e->position();
         }
     }

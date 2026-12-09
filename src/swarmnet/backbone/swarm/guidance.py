@@ -41,9 +41,15 @@ def _clamp_alt(alt: float | None) -> float | None:
 
 class Guidance:
     def __init__(self, bus: Bus, node_id: int, tasking: Tasking, home: Vec3,
-                 speed: float = 12.0, arrive_m: float = 15.0) -> None:
+                 speed: float = 12.0, arrive_m: float = 15.0, turn_radius: float = 0.0,
+                 can_hover: bool = True) -> None:
         self.bus, self.node_id, self.tasking = bus, node_id, tasking
-        self.home, self.speed, self.arrive_m = home, speed, arrive_m
+        self.home, self.speed = home, speed
+        # A winged aircraft cannot stop: survey waypoints count as reached within a turn, and
+        # hold / go to / return to base become loiter circles it can actually fly.
+        self.turn_radius, self.can_hover = turn_radius, can_hover
+        self.arrive_m = arrive_m if can_hover else max(arrive_m, 1.3 * turn_radius)
+        self.loiter_radius = max(MIN_ORBIT_M, 1.6 * turn_radius)
         self.plan: list[Vec3] = []
         self.index = 0
         self.laps = 0  # completed full passes over all own sectors
@@ -66,7 +72,8 @@ class Guidance:
         self.override = ("rtb",)
 
     def loiter(self, center: Vec3, radius: float, until: float, alt: float | None = None) -> None:
-        self.override = ("loiter", center, max(radius, MIN_ORBIT_M), until, _clamp_alt(alt))
+        floor = MIN_ORBIT_M if self.can_hover else self.loiter_radius
+        self.override = ("loiter", center, max(radius, floor), until, _clamp_alt(alt))
 
     def goto(self, point: Vec3, alt: float | None = None) -> None:
         """Fly to ``point`` (x, y) and hover there until resumed."""
@@ -85,6 +92,18 @@ class Guidance:
 
     def resume(self) -> None:
         self.override = None
+
+    def _circle(self, c: Vec3, r: float, z: float, pos: Vec3) -> Vec3:
+        """A point ahead on a counter-clockwise circle, from wherever the aircraft is: chasing it
+        flies onto the circle and around it (a fixed-wing cannot chase a point that stops)."""
+        theta = math.atan2(pos.y - c.y, pos.x - c.x) + 0.5
+        return Vec3(c.x + r * math.cos(theta), c.y + r * math.sin(theta), z)
+
+    def _station(self, p: Vec3, z: float, pos: Vec3) -> Vec3:
+        """Stay at ``p``: hover over it, or loiter around it if the aircraft cannot hover."""
+        if self.can_hover:
+            return Vec3(p.x, p.y, z)
+        return self._circle(p, self.loiter_radius, z, pos)
 
     @property
     def progress(self) -> float:
@@ -115,18 +134,21 @@ class Guidance:
         if self.override is not None:
             kind = self.override[0]
             if kind == "rtb":
-                self.target = self.home
+                self.target = self._station(self.home, cruise_alt, pose.position)
             elif kind == "goto":
                 p, alt = self.override[1], self.override[2]
-                self.target = Vec3(p.x, p.y, alt if alt is not None else cruise_alt)
+                self.target = self._station(p, alt if alt is not None else cruise_alt, pose.position)
             elif kind == "hold":
                 p = self.override[1]
-                self.target = Vec3(p.x, p.y, p.z if p.z > 5.0 else cruise_alt)
+                self.target = self._station(p, p.z if p.z > 5.0 else cruise_alt, pose.position)
             else:
                 _, c, r, _until, alt = self.override
-                theta = pose.stamp * self.speed / r  # orbit at cruise speed
-                self.target = Vec3(c.x + r * math.cos(theta), c.y + r * math.sin(theta),
-                                   alt if alt is not None else cruise_alt)
+                z = alt if alt is not None else cruise_alt
+                if self.can_hover:
+                    theta = pose.stamp * self.speed / r  # orbit at cruise speed
+                    self.target = Vec3(c.x + r * math.cos(theta), c.y + r * math.sin(theta), z)
+                else:
+                    self.target = self._circle(c, r, z, pose.position)
         elif self.plan:
             if (self.plan[self.index] - pose.position).norm_h() < self.arrive_m:
                 self.index += 1
