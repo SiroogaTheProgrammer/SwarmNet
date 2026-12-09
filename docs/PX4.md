@@ -15,6 +15,25 @@ tools/px4_sitl.sh stop
 
 `python -m swarmnet.sim.px4_run --fake` runs the same code against a built-in PX4 stand-in (`sim/px4_endpoint.py`: same MAVLink, the SwarmNet multirotor model), faster than real time. The test suite uses it.
 
+## With Gazebo: a 3D world and a camera
+
+```bash
+tools/gz_sitl.sh build      # PX4 rebuilt in px4io/px4-dev-simulation-jammy (Gazebo Garden), ~5.6 GB image
+tools/gz_sitl.sh start      # SwarmNet terrain world + downward-camera x500 + PX4 + sensor forwarder
+python -m swarmnet.sim.px4_run --gazebo --listen 127.0.0.1:14540 --duration 170
+tools/gz_sitl.sh stop
+```
+
+- `python -m swarmnet.sim.gz_world` generates the world. The ground is SwarmNet's procedural terrain (fields, woods, a lake) at 1 m per pixel, and `reference.json` is the drone's on-board map of it in another season.
+- `swarmnet_x500_down` is PX4's x500 with a 48×48 downward camera at 2 Hz, plus Gazebo's odometry publisher.
+- `tools/gz_forward.py` runs inside the container and sends camera frames and ground-truth odometry to the host over UDP. The image has no Gazebo Python bindings, so it parses `gz topic -e` text.
+- `sim/gz_link.py` turns those into **independent VIO** (ground truth with a scale error and noise, never touched by GNSS) and into `on_camera` frames with heading, height and the body-fixed camera's tilt offset. **Map-matching and the GNSS integrity monitor run on PX4.**
+
+Two lessons, kept as comments in the helper:
+
+- **`GZ_PARTITION` must be set.** gz-transport derives the partition from the user name, which does not exist for our uid inside the container, and then the processes cannot find each other.
+- **Raw image bytes contain `{` and `}`.** The text parser counts structure only on structural lines.
+
 ## What maps to what
 
 | PX4 (MAVLink) | SwarmNet topic |
@@ -28,7 +47,7 @@ For unattended SITL the runner sets `COM_RCL_EXCEPT=4`, `NAV_DLL_ACT=0`, `NAV_RC
 
 ## Limits
 
-- **SIH, not Gazebo.** PX4's built-in simulator gives real PX4 flight control, estimation and failsafes, but no 3D world or camera. Gazebo (camera imagery for map-matching, obstacles) needs the larger `px4-dev-simulation` image and a GPU-friendly setup. It is the next step.
-- **No independent VIO in SITL.** `sensors/vio` comes from PX4's own estimate, which already fuses GPS. The GNSS integrity monitor cannot be demonstrated on PX4 alone; a vehicle needs a real camera-odometry module on that topic.
+- **SIH mode** (`tools/px4_sitl.sh`) has no world or camera, and `sensors/vio` comes from PX4's own GPS-fused estimate. Use the Gazebo mode for map-matching and integrity.
+- **Gazebo mode:** the "VIO" is Gazebo ground truth plus a noise model, not a visual-odometry algorithm. The terrain is flat with a texture, not real elevation. Rendering is software (headless), so camera rate and resolution are kept small.
 - **One drone per PX4 instance.** A swarm on PX4 means one SITL instance per drone (`-i N`, ports 14540+N), each with its own bridge.
 - No MAVLink message signing: keep the autopilot link on board.

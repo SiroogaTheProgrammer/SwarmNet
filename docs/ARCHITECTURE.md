@@ -130,7 +130,7 @@ Each burst from a drone's SDR (`sensors/iq`) is synchronised on a known preamble
 
 ## PX4 bridge (`backbone/drivers/`)
 
-A standard-library MAVLink v2 codec (checksums tested against frames captured from real PX4) and a bridge that drives PX4 in offboard mode from `nav/setpoint` and turns PX4's IMU, GPS and local position into SwarmNet sensor topics. Verified flying a full survey on PX4 v1.15 SITL in Docker; see [PX4.md](PX4.md).
+A standard-library MAVLink v2 codec (checksums tested against frames captured from real PX4) and a bridge that drives PX4 in offboard mode from `nav/setpoint` and turns PX4's IMU, GPS and local position into SwarmNet sensor topics. Verified flying a full survey on PX4 v1.15 SITL in Docker; see [PX4.md](PX4.md). In **Gazebo** mode (`sim/gz_world.py`, `tools/gz_forward.py`, `sim/gz_link.py`) the drone flies over SwarmNet's terrain with a downward camera. Frames go through the normal map-matcher (with a ground-offset correction for the body-fixed camera's tilt), and Gazebo's ground truth plus a noise model supplies odometry that never sees GNSS.
 
 ## Process isolation (`backbone/platform/sandbox.py`)
 
