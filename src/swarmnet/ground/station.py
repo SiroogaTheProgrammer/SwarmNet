@@ -51,7 +51,9 @@ from .fleet import FleetManager
 GROUND_ID = 0
 GROUND_DOWNLINK = {MISSION: 0.0, COMMANDS: 0.0, UPDATE_OFFER: 0.0, UPDATE_CHUNK: 0.0}
 COMMAND_ROLES = ("operator", "commander")
-COMMANDS_KNOWN = ("rtb", "resume", "investigate", "declare_lost", "update_activate")
+COMMANDS_KNOWN = ("rtb", "resume", "investigate", "goto", "hold", "set_flight", "declare_lost",
+                  "update_activate")
+COMMAND_ARGS = ("alt_m", "speed_mps", "radius_m", "duration_s")  # the parameters an operator may set
 COMMANDER_ONLY = ("update_activate",)
 
 

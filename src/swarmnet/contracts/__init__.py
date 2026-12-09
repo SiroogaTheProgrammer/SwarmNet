@@ -58,7 +58,7 @@ from .topics import (
     Topic,
 )
 
-CONTRACT_VERSION = "0.5"
+CONTRACT_VERSION = "0.6"
 
 __all__ = [
     "ALL_TOPICS", "ASSIGNMENTS", "COMMANDS", "CONTRACT_VERSION", "EXT_ALERTS", "EXT_DETECTIONS", "MISSION",

@@ -72,6 +72,11 @@ def terrain(seed: int = 7) -> list[list[float]]:
 
 def write_png(path: Path, img: list[list[float]]) -> None:
     """8-bit greyscale PNG; PNG row 0 is the *top* (north) edge."""
+    path.write_bytes(png_bytes(img))
+
+
+def png_bytes(img: list[list[float]]) -> bytes:
+    """``img`` (row 0 = south, values 0..1) as an 8-bit greyscale PNG with north at the top."""
     h, w = len(img), len(img[0])
     rows = (bytes(min(255, max(0, int(v * 255 + 0.5))) for v in img[h - 1 - r]) for r in range(h))
     raw = b"".join(b"\0" + row for row in rows)
@@ -82,7 +87,7 @@ def write_png(path: Path, img: list[list[float]]) -> None:
 
     png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
-    path.write_bytes(png)
+    return png
 
 
 TERRAIN_SDF = """<?xml version="1.0"?>
