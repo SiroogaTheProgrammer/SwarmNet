@@ -1,0 +1,39 @@
+# EXAMPLE unit: shows what a physical drone's file and logbook look like. Delete it, or rename
+# it after your first real aircraft (tail number = code name + number).
+
+[unit]
+tail = "FWX-01"
+name = "example airframe"
+model = "FWX"
+revision = 2
+node_id = 11
+status = "example"
+serial = ""
+
+[[log]]
+date = "2026-12-02"
+kind = "built"
+text = "Built to rev 1 (example entry)."
+[[log]]
+date = "2026-12-03"
+kind = "software"
+text = "Flight controller and companion flashed."
+software = "1.0.0"
+[[log]]
+date = "2026-12-04"
+kind = "flight"
+text = "Maiden flight, hand launch, 12 min, trimmed 2 clicks up elevator."
+hours = 0.2
+[[log]]
+date = "2026-12-06"
+kind = "incident"
+text = "Hard landing; nose cracked."
+[[log]]
+date = "2026-12-07"
+kind = "repair"
+text = "Nose rebuilt; upgraded to rev 2 (1.6 m wing, 4S battery, sky camera)."
+[[log]]
+date = "2026-12-08"
+kind = "flight"
+text = "Test flight after repair, 25 min."
+hours = 0.42

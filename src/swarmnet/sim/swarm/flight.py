@@ -70,6 +70,10 @@ class FlightParams:
 class Multirotor:
     """One airframe: truth state, physics and its autopilot."""
 
+    airframe_kind = "multirotor"
+    stall_time = 0.0  # a multirotor cannot stall; winged airframes count it
+    min_margin = math.inf
+
     def __init__(self, node_id: int, start: Vec3, params: FlightParams | None = None,
                  wind: Vec3 | None = None, gust_sigma: float = 0.0, gust_tau: float = 5.0,
                  seed: int = 0) -> None:
@@ -99,6 +103,10 @@ class Multirotor:
 
     def on_setpoint(self, sp: Setpoint) -> None:
         self.setpoint = sp
+
+    def drain(self, dt: float, endurance_s: float) -> float:
+        """Share of the battery used over the last step (the scenario's hover endurance)."""
+        return self.power_ratio * dt / endurance_s
 
     # ------------------------------------------------------------------ autopilot (estimate-driven)
     def _autopilot(self, dt: float, est: Vec3, est_vel: Vec3) -> None:

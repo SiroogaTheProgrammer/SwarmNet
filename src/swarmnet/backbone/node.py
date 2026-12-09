@@ -74,6 +74,8 @@ class DroneConfig:
     software_version: str = "1.0.0"
     release_key: bytes | None = None  # public key that signs software releases (provisioned at manufacture)
     flight_time_s: float = 0.0  # airborne time since the last maintenance (carried over from the logbook)
+    turn_radius_m: float = 0.0  # winged airframes: tightest turn the autopilot flies at cruise speed
+    can_hover: bool = True  # False for fixed-wing: hold, go to and return to base become loiters
 
 
 class DroneNode:
@@ -85,7 +87,8 @@ class DroneNode:
         self.nav = NavigationEstimator(self.bus, clock, cfg.node_id, cfg.nav)
         self.membership = Membership(cfg.node_id, cfg.priority, cfg.member_timeout_s)
         self.tasking = Tasking(self.bus, clock, cfg.node_id, self.membership)
-        self.guidance = Guidance(self.bus, cfg.node_id, self.tasking, cfg.home, cfg.speed)
+        self.guidance = Guidance(self.bus, cfg.node_id, self.tasking, cfg.home, cfg.speed,
+                                 turn_radius=cfg.turn_radius_m, can_hover=cfg.can_hover)
         self.bridge = CommsBridge(self.bus, clock, cfg.node_id, transport, DRONE_UPLINK, DRONE_ACCEPT,
                                   reliable=DRONE_RELIABLE, sink=GROUND_ID)
         self.runtime = ExtensionRuntime(self.bus, clock, cfg.node_id)

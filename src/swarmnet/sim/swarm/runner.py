@@ -39,6 +39,7 @@ from .recorder import Recorder
 from .rf import Emitter, Receiver
 from .scenario import SwarmScenario
 from .terrain import Terrain
+from .winged import AirframeData, FixedWing, Quadplane, airframe_from_model
 from .world import DroneSensors, IntruderTruth, LyingTransport, RadioAttacker, SimRadio
 
 
@@ -70,6 +71,11 @@ class SwarmResult:
     maintenance_due: set[int] = field(default_factory=set)
     declared_lost: set[int] = field(default_factory=set)
     audit: list = field(default_factory=list)
+    airframes: dict[int, str] = field(default_factory=dict)  # node -> "multirotor", "FWX rev 2 (fixed_wing)"
+    stall_s: dict[int, float] = field(default_factory=dict)  # winged node -> seconds with the wing stalled
+    min_margin: dict[int, float] = field(default_factory=dict)  # winged node -> lowest airspeed / stall speed
+    coverage: float = 0.0  # share of the survey area some footprint passed over
+    hold_dev: dict[int, float] = field(default_factory=dict)  # node -> worst distance from its hold point
 
     def guarded_max_error(self) -> float:
         return max((e for n, e in self.max_error.items() if n not in self.naive), default=0.0)
@@ -116,13 +122,25 @@ class SwarmSim:
         flight = FlightParams.from_dict({"max_accel": scn.max_accel, "velocity_tau_s": scn.velocity_tau_s,
                                          "drag_lin": scn.wind_drag, **scn.flight})
         self.sensors: dict[int, DroneSensors] = {}
+        self.result = SwarmResult(scn.name, naive={d.id for d in scn.drones if d.naive})
+        self.result.max_error = {d.id: 0.0 for d in scn.drones}
+        self.airframe_data: dict[int, AirframeData] = {}
+        designs: dict[tuple[str, int], AirframeData] = {}
+        for spec in scn.drones:
+            ad = self._airframe(spec, designs) if (spec.unit or spec.model) else None
+            if ad is not None:
+                self.airframe_data[spec.id] = ad
         for spec in scn.drones:
             start = Vec3(spec.launch.x, spec.launch.y, scn.altitude)
+            ad = self.airframe_data.get(spec.id)
             nav = NavConfig(initial_position=start, integrity=integrity,
                             vio_scale_sigma=integrity.vio_scale_sigma, use_integrity_monitor=not spec.naive,
                             use_map_matching=not spec.naive,
                             use_peer_ranging=scn.peer_ranging and not spec.naive)
-            cfg = DroneConfig(spec.id, home=start, priority=spec.priority, speed=scn.speed_mps, nav=nav,
+            cfg = DroneConfig(spec.id, home=start, priority=spec.priority,
+                              speed=ad.v_cruise if ad else scn.speed_mps, nav=nav,
+                              turn_radius_m=ad.turn_radius if ad else 0.0,
+                              can_hover=ad.can_hover if ad else True,
                               extensions=scn.drone_extensions,
                               reference_map=self.terrain.reference if self.terrain else None,
                               release_key=self.release_key[1] if self.release_key else None,
@@ -133,15 +151,29 @@ class SwarmSim:
                 transport = LyingTransport(transport, liar, self.clock)
             node = DroneNode(cfg, self.clock, transport)
             node.on_software = self._software_hook(node)
-            truth = Multirotor(spec.id, start, flight, scn.wind_mps, scn.gust_sigma, scn.gust_tau_s, scn.seed)
+            env = (scn.wind_mps, scn.gust_sigma, scn.gust_tau_s, scn.seed)
+            if ad is None:
+                truth = Multirotor(spec.id, start, flight, *env)
+                self.result.airframes.setdefault(spec.id, "multirotor")
+            elif ad.can_hover:
+                truth = Quadplane(spec.id, start, ad, *env)
+            else:  # launched beforehand: starts airborne at cruise, facing the area's centre
+                c = (scn.area_min + scn.area_max) * 0.5
+                truth = FixedWing(spec.id, start, ad, *env, heading=math.atan2(c.y - start.y, c.x - start.x))
+            if ad is not None:
+                self.result.airframes[spec.id] = f"{ad.codename} rev {ad.revision} ({ad.type})"
             node.bus.subscribe(NAV_SETPOINT, truth.on_setpoint)
             self.nodes[spec.id], self.truth[spec.id] = node, truth
             self.sensors[spec.id] = DroneSensors(scn, spec.id)
+        # coverage: 25 m cells of the survey area that some drone's footprint passed over
+        self._cell = 25.0
+        self._footprint = scn.lane_spacing_m / 2
+        self._covered: set[tuple[int, int]] = set()
+        self._next_cover = 0.0
+        self._holds: dict[int, tuple[float, Vec3]] = {}  # node -> (time, true position) of an active hold
         self.intruders = [IntruderTruth(i) for i in scn.intruders]
         self.birds = BirdField(scn.seed, scn.bird_rate_per_s, scn.max_birds)
         self.sky = SkyRing(scn.seed) if scn.eo_mode == "frames" else None
-        self.result = SwarmResult(scn.name, naive={d.id for d in scn.drones if d.naive})
-        self.result.max_error = {d.id: 0.0 for d in scn.drones}
         self.attackers = [
             RadioAttacker(a, self.radio, scn.secure_comms, scn.seed + i, scn.sectors(), self.clock,
                           self.transports)
@@ -159,6 +191,59 @@ class SwarmSim:
         g.subscribe(EXT_ALERTS, self.result.alerts.append)
         g.subscribe(NAV_INTEGRITY, self.result.integrity.append)
         g.subscribe(EXT_DETECTIONS, self._on_ground_detection)
+
+    def _airframe(self, spec, designs: dict) -> AirframeData | None:
+        """The airframe of a scenario drone named by fleet unit or model (one design report per revision)."""
+        from pathlib import Path
+
+        from swarmnet.design import Fleet
+        if not hasattr(self, "_fleet"):
+            self._fleet = Fleet.load(Path(self.scn.fleet_dir))
+        fleet = self._fleet
+        code, rev = spec.model, spec.revision
+        if spec.unit:
+            unit = next((u for u in fleet.units if u.tail == spec.unit), None)
+            if unit is None:
+                raise ValueError(f"drone {spec.id}: unit {spec.unit!r} is not in {self.scn.fleet_dir}")
+            if unit.node_id != spec.id:
+                raise ValueError(f"drone {spec.id}: unit {spec.unit} flies as node {unit.node_id}, "
+                                 f"not {spec.id}")
+            code, rev = unit.model, unit.revision
+        if code not in fleet.models:
+            raise ValueError(f"drone {spec.id}: model {code!r} is not in {self.scn.fleet_dir}")
+        model = fleet.revision(code, rev) if rev else fleet.latest(code)
+        if model is None:
+            raise ValueError(f"drone {spec.id}: {code} has no revision {rev}")
+        if model.type == "multirotor":  # flies on the scenario's multirotor model
+            self.result.airframes[spec.id] = f"{model.codename} rev {model.revision} (multirotor)"
+            return None
+        key = (model.codename, model.revision)
+        if key not in designs:
+            designs[key] = airframe_from_model(model)
+        return designs[key]
+
+    def _track_coverage(self, t: float) -> None:
+        if t < self._next_cover:
+            return
+        self._next_cover = t + 1.0
+        lo, hi, cell, r = self.scn.area_min, self.scn.area_max, self._cell, self._footprint
+        for i in self.alive_ids():
+            p = self.truth[i].pos
+            x0, x1 = int((max(lo.x, p.x - r) - lo.x) // cell), int((min(hi.x, p.x + r) - lo.x) // cell)
+            for cx in range(x0, x1 + 1):
+                for cy in range(int((max(lo.y, p.y - r) - lo.y) // cell),
+                                int((min(hi.y, p.y + r) - lo.y) // cell) + 1):
+                    self._covered.add((cx, cy))
+        nx = math.ceil((hi.x - lo.x) / cell)
+        ny = math.ceil((hi.y - lo.y) / cell)
+        self.result.coverage = len({c for c in self._covered if c[0] < nx and c[1] < ny}) / (nx * ny)
+
+    def _track_holds(self, t: float) -> None:
+        for nid, (since, at) in self._holds.items():
+            if t - since < 45.0 or not self.truth[nid].alive:  # settle: fly there / turn onto the loiter
+                continue
+            dev = (self.truth[nid].pos - at).norm_h()
+            self.result.hold_dev[nid] = max(self.result.hold_dev.get(nid, 0.0), dev)
 
     # ------------------------------------------------------------------ scoring hooks
     def _on_ground_detection(self, d: Detection) -> None:
@@ -249,12 +334,15 @@ class SwarmSim:
                     node.bus.publish(SENSOR_EO, c)
             if sens.spoof_offset.norm_h() > 0 and nid not in self.result.naive:
                 self.result.guarded_spoofed.add(nid)
-            node.battery = max(0.0, node.battery - truth.power_ratio * scn.dt / scn.battery_endurance_s)
+            node.battery = max(0.0, node.battery - truth.drain(scn.dt, scn.battery_endurance_s))
             node.tick(t)
             err = (node.nav.pos - truth.pos).norm_h()
             if err > self.result.max_error[nid]:
                 self.result.max_error[nid] = err
 
+        self._track_coverage(t)
+        if self._holds:
+            self._track_holds(t)
         if self.emitters:
             self._radio_emitters(t)
         if scn.peer_ranging and t + 1e-9 >= self._next_ranging:
@@ -378,6 +466,10 @@ class SwarmSim:
         while self._pending_operator and self._pending_operator[0].at <= t:
             o = self._pending_operator.pop(0)
             c = self.ground.command(o.command, o.target, o.position, operator=o.operator, role=o.role)
+            if c and o.target in self.truth:
+                self._holds.pop(o.target, None)  # any new command ends a hold
+                if o.command == "hold":
+                    self._holds[o.target] = (t, self.truth[o.target].pos)
             if self.recorder:
                 self.recorder.event(t, "operator", o.target,
                                     f"{o.operator} ({o.role}): {o.command} D{o.target}"
@@ -424,6 +516,9 @@ class SwarmSim:
                     if k.startswith("rejected_"):
                         r.security_rejected[k[9:]] = r.security_rejected.get(k[9:], 0) + v
         r.tasks, r.audit = list(self.ground.tasks), list(self.ground.audit)
+        for i in self.airframe_data:
+            r.stall_s[i] = self.truth[i].stall_time
+            r.min_margin[i] = self.truth[i].min_margin
         r.declared_lost = set(self.ground.declared_lost)
         r.software = {i: self.nodes[i].update.version for i in self.alive_ids()}
         r.campaigns = list(self.ground.fleet_manager.campaigns)
@@ -586,4 +681,19 @@ def evaluate_swarm(scn: SwarmScenario, r: SwarmResult) -> list[tuple[str, bool, 
         out.append(("maintenance_flagged", r.maintenance_due == want,
                     f"flagged {sorted(r.maintenance_due)}, expected {sorted(want)}"))
     out.append(("extensions_healthy", not r.failed_extensions, "; ".join(r.failed_extensions) or "all ok"))
+    if c.min_coverage is not None:
+        out.append(("min_coverage", r.coverage >= c.min_coverage,
+                    f"{r.coverage:.0%} >= {c.min_coverage:.0%}"))
+    if c.max_stall_s is not None:
+        worst = max(r.stall_s.values(), default=0.0)
+        margins = ", ".join(f"D{n} x{m:.2f}" for n, m in sorted(r.min_margin.items()))
+        out.append(("max_stall_s", worst <= c.max_stall_s,
+                    f"{worst:.1f} s <= {c.max_stall_s} "
+                    f"(lowest airspeed / stall speed: {margins or 'no winged drones'})"))
+    if c.hold_within_m is not None:
+        worst = max(r.hold_dev.values(), default=math.inf)
+        out.append(("hold_within_m", worst <= c.hold_within_m,
+                    ", ".join(f"D{n} {d:.0f} m" for n, d in sorted(r.hold_dev.items()))
+                    + f" <= {c.hold_within_m}"
+                    if r.hold_dev else "no settled hold"))
     return out

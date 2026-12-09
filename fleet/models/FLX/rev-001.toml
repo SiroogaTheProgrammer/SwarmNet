@@ -1,0 +1,110 @@
+# TEMPLATE: a flying wing (swept, washed-out, reflexed airfoil, winglet fins, pusher motor).
+# The datum (x = 0) is the wing apex. Copy, rename to your code name, replace the numbers.
+
+[model]
+name = "Flying-wing template"
+codename = "FLX"
+type = "flying_wing"
+revision = 1
+date = "2026-12-01"
+notes = "Template: 1.4 m swept wing with winglets."
+autopilot = "undecided"
+parasite_cda_m2 = 0.0050
+avionics_w = 7.0
+
+[[surface]]
+name = "wing"
+role = "wing"
+x = 0.0
+span = 1.40
+root_chord = 0.30
+tip_chord = 0.15
+sweep_deg = 25.0
+dihedral_deg = 0.0
+twist_deg = -5.0
+incidence_deg = 1.0
+airfoil = "mh60"
+controls = ["elevon"]
+
+[[surface]]
+name = "winglets"
+role = "fin"
+x = 0.32
+y = 0.70
+span = 0.13
+root_chord = 0.15
+tip_chord = 0.08
+sweep_deg = 30.0
+vertical = true
+mirror = true
+airfoil = "naca0009"
+
+[[mass]]
+name = "wing structure"
+kg = 0.38
+x = 0.19
+[[mass]]
+name = "pusher motor"
+kg = 0.10
+x = 0.32
+[[mass]]
+name = "ESC"
+kg = 0.03
+x = 0.26
+[[mass]]
+name = "servos and wiring"
+kg = 0.05
+x = 0.18
+[[mass]]
+name = "ballast"
+kg = 0.04
+x = 0.10
+
+[[component]]
+id = "fc"
+name = "flight controller"
+kg = 0.04
+x = 0.12
+provides = ["imu", "baro", "compass"]
+[[component]]
+id = "gnss"
+name = "GNSS receiver"
+kg = 0.03
+x = 0.16
+provides = ["gnss", "compass"]
+[[component]]
+id = "companion"
+name = "companion computer (Pi Zero 2)"
+kg = 0.02
+x = 0.10
+provides = ["compute"]
+[[component]]
+id = "downcam"
+name = "downward camera"
+kg = 0.03
+x = 0.08
+provides = ["camera.down"]
+[[component]]
+id = "mesh"
+name = "mesh radio"
+kg = 0.03
+x = 0.14
+provides = ["radio.mesh"]
+
+[propulsion]
+motor = "2212 1400 kV"
+prop = "8x6 pusher"
+max_power_w = 220
+static_thrust_n = 9
+prop_efficiency = 0.62
+motor_efficiency = 0.83
+
+[battery]
+name = "3S 4000 mAh Li-ion"
+wh = 44.4
+kg = 0.32
+x = 0.18
+usable_fraction = 0.85
+
+[software]
+extensions = ["gnss_observer"]

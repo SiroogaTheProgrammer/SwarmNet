@@ -26,6 +26,9 @@ class DroneSpec:
     naive: bool = False  # legacy autopilot: trusts GNSS blindly, no map-matching
     priority: float = 1.0
     flight_time_h: float = 0.0  # airborne hours since its last service (from the logbook)
+    unit: str = ""  # fly this physical aircraft from fleet/units (its model revision decides the airframe)
+    model: str = ""  # or a fleet model by code name (latest revision unless `revision` is set)
+    revision: int = 0
 
 
 @dataclass(frozen=True)
@@ -168,12 +171,16 @@ class SwarmChecks:
     update_halted: str | None = None  # this (broken) version runs nowhere; campaign halted after the canary
     update_rejected: str | None = None  # this (tampered) version was rejected by every drone, never staged
     maintenance_flagged: tuple[int, ...] | None = None  # exactly these drones were flagged for service
+    min_coverage: float | None = None  # share of the survey area every footprint passed over
+    max_stall_s: float | None = None  # total time any winged drone spent with its wing stalled
+    hold_within_m: float | None = None  # after a hold settles, the drone stays this close to the hold point
 
 
 @dataclass(frozen=True)
 class SwarmScenario:
     name: str
     description: str = ""
+    fleet_dir: str = ""  # absolute path of the fleet/ folder (from `fleet = "..."`, default ../fleet)
     seed: int = 1
     dt: float = 0.1
     duration: float = 600.0
@@ -296,6 +303,8 @@ def load_swarm(path: str | Path) -> SwarmScenario:
                                      "config, optional isolated = true")
                 opts = {"isolated": bool(e.get("isolated"))}
                 exts[where].append((e["spec"], dict(e.get("config", {})), opts))
+        elif key == "fleet":
+            kw["fleet_dir"] = str((path.parent / value).resolve())
         elif key == "sector_grid":
             kw[key] = (int(value[0]), int(value[1]))
         elif key in _VEC_KEYS:
@@ -305,6 +314,7 @@ def load_swarm(path: str | Path) -> SwarmScenario:
     kw["drone_extensions"] = tuple(exts["drone"])
     kw["ground_extensions"] = tuple(exts["ground"])
     kw.setdefault("name", path.stem)
+    kw.setdefault("fleet_dir", str((path.parent.parent / "fleet").resolve()))
     allowed = {f.name for f in fields(SwarmScenario)}
     unknown = set(kw) - allowed
     if unknown:

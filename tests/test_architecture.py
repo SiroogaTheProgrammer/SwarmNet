@@ -4,7 +4,10 @@
     backbone             -> contracts, backbone
     extensions.<name>    -> contracts, extensions.<name>   (never another extension)
     ground               -> contracts, backbone, ground     (a mesh node; loads extensions by name)
-    sim                  -> contracts, backbone, ground, sim (extensions load by name at runtime)
+    design               -> contracts, design               (drone models, aerodynamics; reads
+                                                             extension manifests by name)
+    sim                  -> contracts, backbone, ground, design, sim
+                                                            (extensions load by name at runtime)
 """
 
 from __future__ import annotations
@@ -61,8 +64,10 @@ def _allowed(src_layer: str) -> set[str]:
         return {"contracts", src_layer}
     if src_layer == "ground":
         return {"contracts", "backbone", "ground"}
+    if src_layer == "design":
+        return {"contracts", "design"}
     if src_layer == "sim":
-        return {"contracts", "backbone", "ground", "sim"}
+        return {"contracts", "backbone", "ground", "design", "sim"}
     if src_layer == "root":
         return {"root"}
     raise AssertionError(f"unknown layer {src_layer!r}: add it to the dependency rule first")
@@ -91,9 +96,9 @@ THIRD_PARTY_EXCEPTIONS = {
 
 
 def test_core_layers_are_stdlib_only() -> None:
-    """contracts, backbone and ground must run on a bare computer (no pip installs)."""
+    """contracts, backbone, ground and design must run on a bare computer (no pip installs)."""
     bad = []
-    for layer in ("contracts", "backbone", "ground"):
+    for layer in ("contracts", "backbone", "ground", "design"):
         for path in (PKG / layer).rglob("*.py"):
             allowed = THIRD_PARTY_EXCEPTIONS.get(path.relative_to(SRC).as_posix(), set())
             for imp in _imports(path):
@@ -118,3 +123,5 @@ def test_rule_catches_violation(tmp_path: Path) -> None:
     assert "backbone" not in _allowed("extensions.hello")
     assert "extensions.hello" not in _allowed("ground")
     assert "ground" not in _allowed("backbone")
+    assert "design" not in _allowed("backbone")  # drones never load the design tools
+    assert "backbone" not in _allowed("design")

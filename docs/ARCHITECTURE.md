@@ -36,7 +36,8 @@ flowchart TB
 | `backbone` | `contracts`, itself, stdlib | Never imports an extension. |
 | `extensions.<x>` | `contracts`, itself | Never another extension, never backbone internals. |
 | `ground` | `contracts`, `backbone`, itself, stdlib | A mesh node like a drone; loads ground-side extensions by name. |
-| `sim` | `contracts`, `backbone`, `ground` | Loads extensions *by name* through the runtime, just like a real drone. |
+| `design` | `contracts`, itself, stdlib | Drone models and units (`fleet/`), vortex-lattice aerodynamics, performance. Never on a drone. Reads extension manifests by name to match hardware. |
+| `sim` | `contracts`, `backbone`, `ground`, `design` | Loads extensions *by name* through the runtime, just like a real drone. |
 
 `tests/test_architecture.py` enforces this table.
 
@@ -127,6 +128,16 @@ Each burst from a drone's SDR (`sensors/iq`) is synchronised on a known preamble
 - **Releases** are signed with an offline *release* key (`tools/sign_release.py`), never with a swarm key. A captured drone or a compromised ground station cannot push firmware.
 - **Drones** verify the signature and that the version is newer (no rollback) *before* downloading. They reassemble chunks, check the SHA-256 and write the image to the inactive slot. They switch only at home on the ground's command, health-check for 20 s, and roll back on failure. Status is repeated over the lossy mesh.
 - **Ground**: only a commander may start a campaign (audited). One canary goes first, then one drone at a time, so coverage continues. Any rollback halts the campaign. Maintenance: airborne hours since service and battery come from heartbeats; drones due for service are flagged and no longer chosen for tasks.
+
+## Winged airframes (`sim/swarm/winged.py`)
+
+A scenario drone named by a fleet unit (`unit = "FWX-01"`) or model (`model = "FLX"`) flies with its own design's physics. `airframe_from_model` runs the design report once per revision and fits a parabolic drag polar to it. It also takes stall CL_max, thrust (static and from power), electrical power and the usable battery energy.
+
+- **Fixed-wing:** a coordinated point mass. The heading turns at g·tan(bank)/V, and airspeed follows thrust minus drag at the lift the load factor needs. Lift beyond CL_max is a counted stall.
+- **Quadplane:** hovers on the multirotor model. On long legs it transitions, with the lift rotors carrying whatever the wing cannot yet lift, then cruises on the wing. It returns to hover at a setpoint that stops.
+- **Autopilot:** driven by the navigation estimate and an airspeed sensor. It uses pursuit guidance, a speed floor of 1.2 × stall speed at the bank flown, and throttle from drag plus a PI loop.
+- **Onboard guidance:** receives `turn_radius_m` and `can_hover` in `DroneConfig`. If the drone cannot hover, hold, go to and return-to-base become counter-clockwise loiters of 1.6 × the turn radius, and survey waypoints count as reached within 1.3 × that radius.
+- **Scenario checks:** `min_coverage`, `max_stall_s` and `hold_within_m`.
 
 ## PX4 bridge (`backbone/drivers/`)
 

@@ -15,6 +15,37 @@ Each phase ends in a demo you can run, and in scenario checks that keep it from 
 | **P6** | **E1 RF fingerprinting**: IQ-sample classifier and emitter geolocation (TDOA/AoA) | Distinguish N emitters of the same model; locate within tens of metres | 🟡 sim: IQ bursts with hardware impairments; fingerprint (CFO, IQ imbalance, DC) with calibrated noise; open-set registry separates same-model units; RSSI geolocation within tens of metres; receiver oscillator drift under jamming accounted for. Missing: real SDR captures, temperature drift, TDOA/AoA |
 | **P7** | Hardware: 1 → N real drones (companion Pi/Jetson), field tests within legal limits | Real flight with replayable logs | planned: [HARDWARE.md](HARDWARE.md) (bench rig → one drone → mesh → swarm with UWB → payloads; 3D-printed mounts) |
 
+## Workspace and winged-drone track (W1-W6)
+
+The ground-control app becomes the project's workspace. You open it to a home panel with six areas, and the code gains a **design** layer that knows your actual drone models.
+
+**Terms.** A **model** is a drone design, for example *Kestrel*, code name `KST`. Each change to it is a new **revision** (rev 1, rev 2, ...). A **unit** is one physical aircraft built to a model revision. It has a tail number (`KST-01`), the swarm `node_id` it flies as, and a **logbook**.
+
+**Where things live.**
+
+| Folder | What | Runs where |
+|---|---|---|
+| `src/swarmnet/contracts` | the interface between everything | everywhere |
+| `src/swarmnet/backbone` | **onboard core**: navigation, swarm, comms, platform, drivers | on every drone |
+| `src/swarmnet/extensions/<name>` | **extensions**: optional missions. Each declares the hardware it needs (`requires_sensors`) | on drones that carry that hardware |
+| `src/swarmnet/ground` | ground station, auth, viewer | ground |
+| `src/swarmnet/design` | **new**: model and unit registry, aerodynamics (vortex lattice), performance | workstation; the sim reads it |
+| `src/swarmnet/sim` | simulators | workstation |
+| `fleet/models/<CODE>/rev-NNN.toml` | your drone designs: geometry, mass, propulsion, hardware, extensions | data |
+| `fleet/units/<TAIL>.toml` | your physical drones and their logbooks | data |
+| `gcs/` | the desktop app | workstation |
+
+New dependency rule: `design -> contracts` (standard library only), and `sim -> design`. The app never computes aerodynamics itself: it runs `python -m swarmnet.design ... --json`, so there is one implementation.
+
+| Phase | Goal | Exit criteria | Status |
+|---|---|---|---|
+| **W1** | **Workspace**: the app opens to a home panel with six areas: **Operations** (command a running swarm), **Simulator** (pick and run scenarios), **Testing** (pytest, scenario battery, app tests), **Code** (onboard core, extensions, ground, design, sim, apart), **Field** (real drones), **Design** (models, units, aerodynamics). The existing tabs move into those areas. | Every area reachable from home in one click or key (1-6); nothing from the old tabs lost | ✅ home panel, six areas, Ctrl+1-6 / Home; Operations keeps map, software rollout and log; app update under ≡ |
+| **W2** | **Fleet registry**: `fleet/` model revisions and units, validated. Mass and centre of gravity are computed. Hardware components are matched against the extensions each model runs. **Design** area: model list, planform drawing, mass breakdown, hardware and extensions (with missing-hardware warnings), units with their logbook timeline, and design history (revisions and what changed). | `python -m swarmnet.design check` passes on the templates; a model that runs an extension without its sensor is flagged | ✅ `swarmnet.design` (stdlib), `fleet/` with three templates (fixed-wing with two revisions, flying wing, quadplane) and an example unit; Design area: models, units and logbook, design history with per-revision performance |
+| **W3** | **Aerodynamics**: airfoil library (thin-airfoil lift, polar fits, stall); **vortex-lattice** solver for the whole aircraft (wing, tail, fin; sweep, taper, dihedral, twist); lift slope, induced drag, spanwise lift, neutral point, static margin, pitch trim, dihedral effect (Cl_beta) and weathercock stability (Cn_beta); **performance**: stall speed, best-glide and min-power speeds, power-required curve, endurance, range, climb, turn radius; quadplane hover power. **Aero** view in the app with charts. | Validated against analytic cases (elliptic wing, flat-plate slope, Prandtl lifting line within a few %); every template gets a report | ✅ lattice within 2-6 % of Helmbold lift slope, span efficiency 0.98-1.04, neutral point at 0.23-0.25 MAC (tests); first-strip stall with low-Reynolds airfoil fits; Aero view with charts. Limits: linear (no post-stall), no elevator or flap, constant propeller efficiency |
+| **W4** | **Winged flight in the simulator**: a fixed-wing flight model (bank-to-turn, stall, energy from the W3 power curve) and a quadplane (hover, transition, wing-borne cruise); guidance that respects turn radius (hold = loiter circle; survey turns); scenarios with mixed models; units fly in scenarios by tail number | A fixed-wing swarm covers an area, loiters on Hold, never flies below stall in any seed | ✅ `sim/swarm/winged.py`: fixed-wing (coordinated bank-to-turn point mass; drag polar, stall, thrust, power and battery from the fleet design) and quadplane (hover on lift rotors, rotor-assisted transition, wing cruise, back to hover at a stopped setpoint); estimate-driven autopilot (pursuit guidance, stall-margin speed floor, throttle from drag + PI, climb within available power); onboard guidance knows turn radius and whether the aircraft can hover (hold / go to / RTB loiter, survey waypoints reached within a turn); scenarios fly `unit = "FWX-01"` or `model = "FLX"`; `swarm_winged` (3 FWX incl. two revisions, 2 FLX, 1 QPX) passes coverage 92 %, zero stall, hold within 31 m, nav error < 15 m; two more seeds in tests. Limits: no launch or landing, no sideslip or rotational dynamics beyond lags |
+| **W5** | **Timelines, deeper**: logbook entries written by real flights (Field) and by software updates; design history with performance deltas per revision (stall, endurance, static margin); compare two revisions side by side | A unit's history shows its builds, flights and software; a revision change shows its effect on endurance | planned (basic timelines in W2) |
+| **W6** | **Field: real drones**: an autopilot-neutral MAVLink link (connection, heartbeat, telemetry, arming checks from the model's checklist, mode changes, mission upload), ArduPilot SITL for winged and quadplane testing, then a bench drone (HARDWARE.md H0-H1). Recommended autopilot: **ArduPilot (ArduPlane)**, which has the most mature fixed-wing and quadplane support and SITL; PX4 stays supported through the existing bridge. | The Field area flies a simulated ArduPlane through the same commands as Operations, with logs written to the unit's logbook | planned |
+
 ## Open research questions (be honest about these)
 
 - Map-matching over low-texture terrain (forest, water, snow) and across seasons.
@@ -22,6 +53,7 @@ Each phase ends in a demo you can run, and in scenario checks that keep it from 
 - Byzantine-tolerant task allocation under heavy packet loss.
 - Quorum vs availability: with half the fleet lost, nobody may re-assign until an operator declares drones lost. Is there a safe automatic rule?
 - Ghost targets in bearing-only triangulation with several intruders.
+- The GNSS drift test's tail is heavier than its Gaussian model in long runs: a 5σ false spoof alarm appears now and then (once in `swarm_winged`, from an unlucky run of fixes; the same statistic in multirotor runs). Fusing map-matching agreement before declaring a spoof zone, or a sequential test, would cut it; not done yet.
 - Hovering intruders vanish into a background-subtraction detector; how to add a static-object detector without flooding the tracker with clutter.
 - How far a classifier trained on simulated birds transfers to real footage.
 - Jammer localisation with terrain shadowing and unknown receiver baseline C/N0.
