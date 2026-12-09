@@ -1,0 +1,16 @@
+{
+  "public_hex": "0c28bc8f7208c38ed4d23d262ce82c4cca0f5541b1a6c1473c7f66c366a29d53",
+  "binary": "pretend this is swarmnet-gcs 0.2.0",
+  "good": {
+    "version": "0.2.0",
+    "file": "swarmnet-gcs-0.2.0",
+    "sha256": "709f0b9b980cbd591e3296de50b1143ff54127b5c260c7056bb98b5aa52bc92e",
+    "signature": "p4dszaoCufJfF0q/prkRjvx1esMXfUyn3+LdFYmwfpl0knTc0qWsuwB/GVf73K8OwHEJKku8DHHs9gXeFmVlCg=="
+  },
+  "wrong_key": {
+    "version": "0.2.0",
+    "file": "swarmnet-gcs-0.2.0",
+    "sha256": "709f0b9b980cbd591e3296de50b1143ff54127b5c260c7056bb98b5aa52bc92e",
+    "signature": "QRyUoIFNtP6ttlDDigOOOABrRdpwcfY+F6L6AZ2hMV+OS4jOPR7klo84vP23mphMfzZGLNpyO38FZddlgdUjDg=="
+  }
+}

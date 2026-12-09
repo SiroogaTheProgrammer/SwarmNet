@@ -32,3 +32,6 @@ credentials/
 
 # ground-station operator accounts
 *.users.json
+# C++ ground-control app
+gcs/build*/
+gcs/dist/

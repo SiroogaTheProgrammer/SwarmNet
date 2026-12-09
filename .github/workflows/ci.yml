@@ -20,3 +20,14 @@ jobs:
       - run: pytest
       - name: Scenario battery
         run: python -m swarmnet.sim scenarios --compare
+
+  gcs:
+    name: Ground-control app (C++/Qt 6)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq qt6-base-dev qt6-base-dev-tools libgl-dev libssl-dev
+      - run: cmake -S gcs -B gcs/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-Werror
+      - run: cmake --build gcs/build -j"$(nproc)"
+      - run: QT_QPA_PLATFORM=offscreen ctest --test-dir gcs/build --output-on-failure
+      - run: ./gcs/build/swarmnet-gcs --version
