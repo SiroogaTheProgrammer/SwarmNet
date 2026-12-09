@@ -198,7 +198,13 @@ class DroneNode:
             self._updating = True
         elif c.command == "investigate" and c.position is not None:
             radius, duration = c.args.get("radius_m", 300.0), c.args.get("duration_s", 120.0)
-            self.guidance.loiter(c.position, radius, now + duration)
+            self.guidance.loiter(c.position, radius, now + duration, c.args.get("alt_m"))
+        elif c.command == "goto" and c.position is not None:
+            self.guidance.goto(c.position, c.args.get("alt_m"))
+        elif c.command == "hold":
+            self.guidance.hold()
+        elif c.command == "set_flight" and ("speed_mps" in c.args or "alt_m" in c.args):
+            self.guidance.set_flight(c.args.get("speed_mps"), c.args.get("alt_m"))
         else:
             return
         self.executed.append(c)

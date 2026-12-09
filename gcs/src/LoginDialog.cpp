@@ -1,6 +1,7 @@
 #include "LoginDialog.h"
 
 #include "ApiClient.h"
+#include "Theme.h"
 #include "Totp.h"
 
 #include <QComboBox>
@@ -61,13 +62,25 @@ LoginDialog::LoginDialog(ApiClient *api, const QString &demoFile, QWidget *paren
 
     message_ = new QLabel;
     message_->setWordWrap(true);
-    message_->setStyleSheet(QStringLiteral("color: #ff6b6b"));
+    message_->setStyleSheet(QStringLiteral("color: %1;").arg(theme::kHostile.name()));
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Log in"));
     connect(buttons, &QDialogButtonBox::accepted, this, &LoginDialog::submit);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
+    auto *head = new QLabel(tr("Log in to the ground station"));
+    head->setFont(theme::ui(14, 600));
+    auto *sub = new QLabel(tr("Operators and commanders also need the 6-digit code from their authenticator app."));
+    sub->setObjectName(QStringLiteral("dim"));
+    sub->setWordWrap(true);
+    buttons->button(QDialogButtonBox::Ok)->setProperty("kind", "primary");
+    code_->setFont(theme::mono(11));
     auto *lay = new QVBoxLayout(this);
+    lay->setContentsMargins(22, 20, 22, 18);
+    lay->setSpacing(10);
+    lay->addWidget(head);
+    lay->addWidget(sub);
+    lay->addSpacing(6);
     lay->addLayout(form);
     lay->addWidget(message_);
     lay->addWidget(buttons);

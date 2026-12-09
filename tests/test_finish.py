@@ -338,7 +338,76 @@ def test_live_server_requires_login_and_enforces_roles() -> None:
         assert code == 200 and st["frames"] and "meta" in st
         assert call("/api/command", {"command": "rtb", "target": 1}, vw)[0] == 403
         assert call("/api/command", {"command": "rtb", "target": 1}, op)[0] == 200
+        goto = {"command": "goto", "target": 1, "x": 500, "y": 500,
+                "args": {"alt_m": 90, "bogus": 1, "speed_mps": "x"}}
+        assert call("/api/command", goto, op)[0] == 200
+        with live.lock:
+            # unknown and non-numeric args are dropped
+            assert live.sim.ground.commands[-1].args == {"alt_m": 90.0}
+        code, terrain = call("/api/terrain", token=vw)
+        import base64
+        assert code == 200 and base64.b64decode(terrain["png_b64"])[:4] == b"\x89PNG" and terrain["res_m"] > 0
+        assert call("/api/terrain")[0] == 401
         audit = call("/api/state?since=0", token=op)[1]["audit"]
-        assert [(a["operator"], a["allowed"]) for a in audit][-2:] == [("vw", False), ("op", True)]
+        assert [(a["operator"], a["allowed"]) for a in audit][-3:] == [
+            ("vw", False), ("op", True), ("op", True)]
     finally:
         srv.shutdown()
+
+
+# ---------------------------------------------------------------- finer operator control (contract 0.6)
+
+def _guidance():
+    from swarmnet.backbone.swarm.guidance import Guidance
+    from swarmnet.contracts import NAV_SETPOINT
+    bus, clock = Bus(), SimClock()
+    tasking = Tasking(bus, clock, 1, Membership(1, 1.0), settle_s=0.0)
+    g = Guidance(bus, 1, tasking, home=Vec3(0, 0, 0))
+    out = []
+    bus.subscribe(NAV_SETPOINT, out.append)
+
+    def pose(x, y, z, t=1.0):
+        bus.publish(NAV_POSE, PoseEstimate(t, 1, Vec3(x, y, z), Vec3(), Vec3(1, 1, 1),
+                                           IntegrityLevel.NOMINAL, ("vio",)))
+        return out[-1]
+    return g, pose
+
+
+def test_goto_hold_and_set_flight_steer_guidance_and_clamp_limits() -> None:
+    g, pose = _guidance()
+    pose(100, 100, 50)
+    g.goto(Vec3(500, 300, 0), alt=80)
+    sp = pose(100, 100, 50)
+    assert g.mode == "goto" and (sp.position.x, sp.position.y, sp.position.z) == (500, 300, 80)
+    g.hold()
+    sp = pose(120, 90, 60)
+    # hovers where it was when told, not where it drifted to
+    assert g.mode == "hold" and (sp.position.x, sp.position.y, sp.position.z) == (100, 100, 50)
+    g.set_flight(speed=99, alt=5)  # out of limits: clamped, not refused
+    assert (g.speed, g.altitude) == (20.0, 20.0)
+    g.goto(Vec3(0, 0, 0))  # no altitude given: the operator's flight altitude
+    assert pose(0, 0, 20).position.z == 20.0
+    g.loiter(Vec3(0, 0, 0), radius=1, until=1e9)
+    assert g.override[2] == 20.0  # orbit radius has a floor
+    g.resume()
+    assert g.mode == "idle"
+
+
+def test_ground_accepts_new_commands_and_a_drone_flies_goto_then_holds() -> None:
+    from swarmnet.sim.swarm.recorder import Recorder
+    from swarmnet.sim.swarm.runner import SwarmSim
+    scn = dataclasses.replace(load_swarm(CONTESTED), duration=200)
+    sim = SwarmSim(scn, Recorder(scn.record_dt))
+    while sim.clock.now() < 20:
+        sim.step()
+    target = Vec3(1000, 1000, 0)
+    c = sim.ground.command("goto", 2, target, operator="ops", role="operator", args={"alt_m": 70})
+    assert c is not None and c.args == {"alt_m": 70}
+    while sim.clock.now() < 150:
+        sim.step()
+    truth = sim.truth[2].pos
+    assert math.hypot(truth.x - target.x, truth.y - target.y) < 60, truth  # arrived (nav error included)
+    assert abs(truth.z - 70) < 10
+    assert sim.nodes[2].guidance.mode == "goto"
+    assert sim.ground.command("hold", 2, operator="ops", role="operator") is not None
+    assert sim.ground.command("set_flight", 2, operator="ops", role="viewer", args={"speed_mps": 5}) is None

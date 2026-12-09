@@ -31,6 +31,7 @@ public:
     void command(const QString &cmd, int target, const QJsonObject &extra, Reply done);
     void decideTask(int taskId, bool approve, Reply done);
     void pause(bool paused, Reply done);
+    void terrain(Reply done);  // the simulator's overhead terrain image (sim only)
     void pushRelease(const QString &version, const QByteArray &image, const QByteArray &signature, Reply done);
 
 signals:

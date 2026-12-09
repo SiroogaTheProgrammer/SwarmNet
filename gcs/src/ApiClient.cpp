@@ -71,6 +71,8 @@ void ApiClient::decideTask(int taskId, bool approve, Reply done) {
     post(QStringLiteral("api/task"), QJsonObject{{"task_id", taskId}, {"approve", approve}}, done);
 }
 
+void ApiClient::terrain(Reply done) { get(QStringLiteral("api/terrain"), done); }
+
 void ApiClient::pause(bool paused, Reply done) {
     post(QStringLiteral("api/pause"), QJsonObject{{"paused", paused}}, done);
 }

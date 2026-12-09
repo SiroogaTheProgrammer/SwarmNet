@@ -303,11 +303,16 @@ def release_manifest(campaign_id: int, version: str, size: int, sha256: str) -> 
 
 @dataclass(frozen=True, slots=True)
 class Command:
-    """An operator's order, sent from the ground (v0.3).
+    """An operator's order, sent from the ground (v0.3; v0.6 adds goto, hold, set_flight).
 
     Commands: ``declare_lost`` (target is gone for good: shrinks the quorum base),
     ``rtb`` (target returns to base), ``resume`` (target goes back to its tasks),
-    ``investigate`` (target loiters around ``position`` for ``args['duration_s']``).
+    ``investigate`` (target orbits ``position`` at ``args['radius_m']`` for
+    ``args['duration_s']``, optionally at ``args['alt_m']``), ``goto`` (target flies to
+    ``position``, optionally at ``args['alt_m']``, and hovers there until resumed),
+    ``hold`` (target hovers where it is until resumed), ``set_flight`` (target keeps
+    ``args['speed_mps']`` and/or ``args['alt_m']`` from now on). Drones clamp speed to
+    2-20 m/s and altitude to 20-150 m.
     ``target`` 0 means every drone. Drones act only on commands that passed
     authentication on the mesh; the ground checks the operator's role first.
     """

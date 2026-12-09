@@ -20,6 +20,7 @@ import contextlib
 import functools
 import http.server
 import json
+import math
 import os
 import secrets
 import sys
@@ -31,6 +32,7 @@ from typing import Any
 
 from swarmnet.contracts import Vec3
 from swarmnet.ground.auth import Authenticator, totp_uri
+from swarmnet.ground.station import COMMAND_ARGS
 from swarmnet.ground.tls import HardenedHandler, check_bind, server_context
 from swarmnet.ground.viewer.__main__ import STATIC
 
@@ -50,6 +52,7 @@ class LiveRun:
         self.lock = threading.Lock()
         self.paused = False
         self.done = False
+        self._terrain: dict[str, Any] | None = None
         self._thread = threading.Thread(target=self._loop, daemon=True)
 
     def start(self) -> None:
@@ -99,9 +102,24 @@ class LiveRun:
                 out["meta"], out["static"] = self.rec.meta, self.rec.static
             return out
 
-    def command(self, command: str, target: int, position: Vec3 | None, user: str, role: str) -> bool:
+    def terrain(self) -> dict[str, Any]:
+        """The simulator's own overhead terrain (the texture drone cameras match against), as a
+        greyscale PNG with its placement: the map's "sim terrain" imagery layer."""
+        if self._terrain is None:
+            import base64
+
+            from ..gz_world import png_bytes
+            from .terrain import Terrain
+            t = self.sim.terrain or Terrain(self.scn)
+            self._terrain = {"png_b64": base64.b64encode(png_bytes(t.world)).decode(),
+                             "origin": [t.origin.x, t.origin.y], "res_m": t.res,
+                             "cols": t.cols, "rows": t.rows}
+        return self._terrain
+
+    def command(self, command: str, target: int, position: Vec3 | None, user: str, role: str,
+                args: dict[str, float] | None = None) -> bool:
         with self.lock:
-            c = self.sim.ground.command(command, target, position, operator=user, role=role)
+            c = self.sim.ground.command(command, target, position, operator=user, role=role, args=args)
             if c:
                 self.rec.event(self.sim.clock.now(), "operator", target, f"{user}: {command} D{target}",
                                "info")
@@ -217,6 +235,12 @@ class Handler(HardenedHandler):
             st["user"], st["role"] = s.user, s.role
             self._json(200, st)
             return
+        if path == "/api/terrain":
+            if self._session() is None:
+                self._json(401, {"error": "login required"})
+                return
+            self._json(200, self.live.terrain())
+            return
         super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802 - http.server API
@@ -245,7 +269,13 @@ class Handler(HardenedHandler):
             if body.get("x") is not None and body.get("y") is not None:
                 pos = Vec3(float(body["x"]), float(body["y"]), 0.0)
             cmd, target = str(body.get("command", "")), int(body.get("target", 0))
-            ok = self.live.command(cmd, target, pos, s.user, s.role)
+            args = {}
+            raw = body.get("args") if isinstance(body.get("args"), dict) else {}
+            for k in COMMAND_ARGS:  # only known parameters, only finite numbers
+                v = raw.get(k)
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                    args[k] = float(v)
+            ok = self.live.command(cmd, target, pos, s.user, s.role, args)
             self._json(200 if ok else 403, {"ok": ok, "role": s.role})
         elif self.path == "/api/task":
             ok = self.live.decide(int(body.get("task_id", 0)), bool(body.get("approve")), s.user, s.role)
