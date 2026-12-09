@@ -20,6 +20,7 @@ import contextlib
 import functools
 import http.server
 import json
+import os
 import secrets
 import sys
 import threading
@@ -38,13 +39,14 @@ from .runner import SwarmSim
 from .scenario import load_swarm
 
 MAX_BODY = 4096
+MAX_RELEASE_BODY = 16 * 1024 * 1024  # POST /api/update carries a whole software image
 
 
 class LiveRun:
-    def __init__(self, scn, speed: float) -> None:
+    def __init__(self, scn, speed: float, release_public: bytes | None = None) -> None:
         self.scn, self.speed = scn, speed
         self.rec = Recorder(scn.record_dt)
-        self.sim = SwarmSim(scn, self.rec)
+        self.sim = SwarmSim(scn, self.rec, release_public=release_public)
         self.lock = threading.Lock()
         self.paused = False
         self.done = False
@@ -82,6 +84,16 @@ class LiveRun:
                 "audit": [{"t": round(a.t, 1), "operator": a.operator, "role": a.role, "action": a.action,
                            "target": a.target, "allowed": a.allowed, "detail": a.detail}
                           for a in g.audit[-30:]],
+                "campaigns": [{"id": c.campaign_id, "version": c.version, "stage": c.stage,
+                               "detail": c.detail, "operator": c.operator,
+                               "states": {str(n): st.state for n, st in c.states.items()}}
+                              for c in g.fleet_manager.campaigns],
+                "fleet": [{"node": n, "software": e.software, "flight_h": round(e.flight_time_s / 3600, 2),
+                           "battery": round(e.battery, 3),
+                           "stale": round(e.staleness(self.sim.clock.now()), 1),
+                           "maintenance_due": n in g.fleet_manager.maintenance_due,
+                           "battery_low": n in g.fleet_manager.low_battery,
+                           "lost": n in g.declared_lost} for n, e in sorted(g.fleet.items())],
             }
             if since == 0:
                 out["meta"], out["static"] = self.rec.meta, self.rec.static
@@ -94,6 +106,16 @@ class LiveRun:
                 self.rec.event(self.sim.clock.now(), "operator", target, f"{user}: {command} D{target}",
                                "info")
             return c is not None
+
+    def release(self, image: bytes, version: str, signature: bytes, user: str, role: str) -> dict:
+        with self.lock:
+            fm = self.sim.ground.fleet_manager
+            c = fm.start_campaign(image, version, signature, operator=user, role=role)
+            if c is None:
+                return {"ok": False, "error": "only a commander may push software"}
+            self.rec.event(self.sim.clock.now(), "fleet", 0, f"{user}: update campaign #{c.campaign_id} "
+                                                             f"({version}) started", "info")
+            return {"ok": True, "campaign": c.campaign_id, "targets": list(c.targets)}
 
     def decide(self, task_id: int, approve: bool, user: str, role: str) -> bool:
         with self.lock:
@@ -167,7 +189,8 @@ class Handler(HardenedHandler):
 
     def _body(self) -> dict | None:
         n = int(self.headers.get("Content-Length", "0") or 0)
-        if n <= 0 or n > MAX_BODY:
+        limit = MAX_RELEASE_BODY if self.path == "/api/update" else MAX_BODY
+        if n <= 0 or n > limit:
             return None
         try:
             obj = json.loads(self.rfile.read(n))
@@ -227,6 +250,21 @@ class Handler(HardenedHandler):
         elif self.path == "/api/task":
             ok = self.live.decide(int(body.get("task_id", 0)), bool(body.get("approve")), s.user, s.role)
             self._json(200 if ok else 403, {"ok": ok})
+        elif self.path == "/api/update":
+            import base64
+            import binascii
+            try:
+                image = base64.b64decode(str(body.get("image_b64", "")), validate=True)
+                sig = base64.b64decode(str(body.get("signature_b64", "")), validate=True)
+            except (binascii.Error, ValueError):
+                self._json(400, {"error": "image_b64 / signature_b64 must be base64"})
+                return
+            version = str(body.get("version", ""))
+            if not image or not version:
+                self._json(400, {"error": "version and image required"})
+                return
+            out = self.live.release(image, version, sig, s.user, s.role)
+            self._json(200 if out["ok"] else 403, out)
         elif self.path == "/api/pause":
             if s.role == "viewer":
                 self._json(403, {"ok": False})
@@ -252,6 +290,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--self-signed", action="store_true", help="generate a localhost certificate in out/tls/")
     ap.add_argument("--insecure-http", action="store_true", help="allow plain HTTP on a non-loopback address")
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--release-pub", type=Path,
+                    help="release public key (tools/sign_release.py keygen) the drones trust")
+    ap.add_argument("--demo-users-file", type=Path, help="with --demo-users: also write the throw-away "
+                                                         "credentials here (0600), for a GUI to read")
     args = ap.parse_args(argv)
     if args.self_signed:
         args.tls_cert, args.tls_key = make_self_signed(Path("out/tls"))
@@ -264,20 +306,28 @@ def main(argv: list[str] | None = None) -> int:
         auth = Authenticator.from_file(args.users)
     elif args.demo_users:
         auth = Authenticator()
-        for user, role in (("operator", "operator"), ("viewer", "viewer")):
+        demo: dict[str, dict] = {}
+        for user, role in (("commander", "commander"), ("operator", "operator"), ("viewer", "viewer")):
             pw = secrets.token_urlsafe(9)
             auth.add_user(user, pw, role, iterations=100_000)
             line = f"demo account  {user:9s} password: {pw}   ({role})"
+            demo[user] = {"password": pw, "role": role}
             if role in auth.require_2fa:
                 secret = auth.enroll_totp(user)
+                demo[user]["totp"] = secret
                 pad = "\n" + " " * 14
                 line += (f"{pad}authenticator secret: {secret}{pad}{totp_uri(secret, user)}"
                          f"{pad}current code: python -m swarmnet.ground.auth code {secret}")
             print(line, flush=True)
+        if args.demo_users_file:
+            fd = os.open(args.demo_users_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(demo, f)
     else:
         print("give --users FILE or --demo-users", file=sys.stderr)
         return 2
-    live = LiveRun(load_swarm(args.scenario), args.speed)
+    release_public = args.release_pub.read_bytes() if args.release_pub else None
+    live = LiveRun(load_swarm(args.scenario), args.speed, release_public)
     live.start()
     server = http.server.ThreadingHTTPServer((args.host, args.port),
                                              functools.partial(Handler, live=live, auth=auth, tls=tls))

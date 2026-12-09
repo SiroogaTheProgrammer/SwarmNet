@@ -1,0 +1,48 @@
+cmake_minimum_required(VERSION 3.21)
+project(swarmnet_gcs VERSION 0.1.0 LANGUAGES CXX)
+
+# SwarmNet Ground Control: a Qt 6 desktop app that controls the SwarmNet backend.
+#   sudo apt install qt6-base-dev qt6-base-dev-tools libgl-dev libssl-dev
+#   cmake -S gcs -B gcs/build -DCMAKE_BUILD_TYPE=Release && cmake --build gcs/build -j
+#   ./gcs/build/swarmnet-gcs
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+
+find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network Test)
+find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
+
+set(CORE_SOURCES
+    src/ApiClient.cpp src/ApiClient.h
+    src/Totp.cpp src/Totp.h
+    src/UpdateVerifier.cpp src/UpdateVerifier.h
+)
+add_library(gcs_core STATIC ${CORE_SOURCES})
+target_link_libraries(gcs_core PUBLIC Qt6::Core Qt6::Network OpenSSL::Crypto)
+target_include_directories(gcs_core PUBLIC src)
+set(GCS_VERSION "${PROJECT_VERSION}" CACHE STRING "Version compiled into the app (self-update compares it)")
+target_compile_definitions(gcs_core PUBLIC GCS_VERSION="${GCS_VERSION}")
+target_compile_options(gcs_core PRIVATE -Wall -Wextra)
+
+add_executable(swarmnet-gcs
+    src/main.cpp
+    src/MainWindow.cpp src/MainWindow.h
+    src/LoginDialog.cpp src/LoginDialog.h
+    src/MapView.cpp src/MapView.h
+    src/BackendProcess.cpp src/BackendProcess.h
+    src/ReleasePanel.cpp src/ReleasePanel.h
+    src/CodeEditor.cpp src/CodeEditor.h
+    src/SelfUpdatePanel.cpp src/SelfUpdatePanel.h
+    src/Paths.cpp src/Paths.h
+)
+target_link_libraries(swarmnet-gcs PRIVATE gcs_core Qt6::Widgets)
+target_compile_options(swarmnet-gcs PRIVATE -Wall -Wextra)
+
+enable_testing()
+add_executable(gcs_tests tests/test_core.cpp)
+target_link_libraries(gcs_tests PRIVATE gcs_core Qt6::Test)
+target_compile_definitions(gcs_tests PRIVATE GCS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures.json")
+add_test(NAME gcs_tests COMMAND gcs_tests)
+
+install(TARGETS swarmnet-gcs RUNTIME DESTINATION bin)

@@ -79,7 +79,8 @@ class SwarmResult:
 
 
 class SwarmSim:
-    def __init__(self, scn: SwarmScenario, recorder: Recorder | None = None) -> None:
+    def __init__(self, scn: SwarmScenario, recorder: Recorder | None = None,
+                 release_public: bytes | None = None) -> None:
         self.scn = scn
         self.clock = SimClock()
         self.radio = SimRadio(scn.radio, scn.seed)
@@ -105,6 +106,8 @@ class SwarmSim:
         if scn.campaigns:
             from swarmnet.backbone.comms.security import release_keypair
             self.release_key = release_keypair(scn.seed)  # held offline by the project, simulated
+        if release_public is not None:  # a real release key (tools/sign_release.py keygen): drones trust it
+            self.release_key = (None, release_public)
         self.terrain = Terrain(scn) if scn.mapmatch_mode == "image" else None
         # downward camera: one pixel covers one map cell at mission altitude
         self.camera_ifov = (self.terrain.res if self.terrain else 8.0) / scn.altitude

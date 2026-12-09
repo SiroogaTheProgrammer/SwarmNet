@@ -54,6 +54,10 @@ tools/gz_sitl.sh build && tools/gz_sitl.sh start     # PX4 + Gazebo: terrain wor
 python -m swarmnet.sim.px4_run --gazebo --listen 127.0.0.1:14540
 ```
 
+### Desktop app (C++ / Qt 6)
+
+`gcs/` is a native Ubuntu app for the ground station: the live map and fleet, commands and task approvals, signed drone software updates, a built-in code editor (save, test, restart the backend), and signed self-updates. See [gcs/README.md](gcs/README.md).
+
 ### Live mode: command the swarm
 
 ```bash
@@ -90,7 +94,8 @@ src/swarmnet/
   ground/         ground station (fleet, mission intent, picture), fleet maintenance + update campaigns,
                   logins with 2FA, HTTPS helpers, viewer
   sim/            single-drone runner (P0) and swarm/ (flight model, terrain, EO world, radio, threats, recorder)
-tools/            offline tools: classifier training, release signing, PX4 SITL in Docker
+tools/            offline tools: classifier training, release signing and packaging, PX4/Gazebo in Docker
+gcs/              C++/Qt 6 desktop ground-control app
 scenarios/        reproducible TOML test scenarios with pass/fail checks
 docs/             architecture, extension contract, roadmap, ADRs, legacy notes
 tests/            includes test_architecture.py, which fails if a layer imports what it shouldn't
