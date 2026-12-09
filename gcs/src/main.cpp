@@ -5,6 +5,8 @@
 #include "Theme.h"
 
 #include <QApplication>
+#include <QTimer>
+#include <cstdio>
 #include <QCommandLineParser>
 #include <QPalette>
 #include <QStyleFactory>
@@ -50,13 +52,22 @@ int main(int argc, char *argv[]) {
     QCommandLineOption demoOpt(QStringLiteral("demo-login"), QStringLiteral("Log in from a demo-users file"), QStringLiteral("file"));
     QCommandLineOption roleOpt(QStringLiteral("role"), QStringLiteral("Demo role (commander, operator, viewer)"),
                                QStringLiteral("role"), QStringLiteral("commander"));
-    QCommandLineOption tabOpt(QStringLiteral("tab"), QStringLiteral("Open this tab (0-4)"), QStringLiteral("n"), QStringLiteral("0"));
+    QCommandLineOption tabOpt(QStringLiteral("tab"), QStringLiteral("Open this area: 0 home, 1 operations, 2 simulator, 3 testing, 4 code, 5 field, 6 design"), QStringLiteral("n"), QStringLiteral("0"));
     QCommandLineOption shotOpt(QStringLiteral("screenshot"), QStringLiteral("Save a screenshot and quit"), QStringLiteral("png"));
     QCommandLineOption afterOpt(QStringLiteral("after"), QStringLiteral("Seconds before the screenshot"), QStringLiteral("s"), QStringLiteral("6"));
     QCommandLineOption truthOpt(QStringLiteral("truth"), QStringLiteral("Start in the simulation-truth view"));
     QCommandLineOption selectOpt(QStringLiteral("select"), QStringLiteral("Select these drones (comma-separated ids)"), QStringLiteral("ids"));
     QCommandLineOption imageryOpt(QStringLiteral("imagery"), QStringLiteral("Map imagery: none, sim or satellite"), QStringLiteral("layer"));
-    cli.addOptions({connectOpt, demoOpt, roleOpt, tabOpt, shotOpt, afterOpt, truthOpt, selectOpt, imageryOpt});
+    QCommandLineOption analyseOpt(QStringLiteral("analyse"), QStringLiteral("Open Design → Aerodynamics and analyse this model"), QStringLiteral("code"));
+    QCommandLineOption designTabOpt(QStringLiteral("design-tab"), QStringLiteral("Open Design on this tab: 0 models, 1 units, 2 aerodynamics, 3 history"), QStringLiteral("n"));
+    QCommandLineOption sizeOpt(QStringLiteral("size"), QStringLiteral("Window size, e.g. 1280x720 (also prints the minimum size)"), QStringLiteral("WxH"));
+    QCommandLineOption termOpt(QStringLiteral("terminal"), QStringLiteral("Run these terminal commands at start (; separates)"), QStringLiteral("commands"));
+    QCommandLineOption agentUrlOpt(QStringLiteral("agent-url"), QStringLiteral("Local model server (OpenAI-compatible), e.g. http://127.0.0.1:11434"), QStringLiteral("url"));
+    QCommandLineOption agentModelOpt(QStringLiteral("agent-model"), QStringLiteral("Model name on that server"), QStringLiteral("name"));
+    QCommandLineOption askOpt(QStringLiteral("ask"), QStringLiteral("Switch the terminal to agent mode and ask this"), QStringLiteral("text"));
+    QCommandLineOption typeOpt(QStringLiteral("type"), QStringLiteral("Put this in the console's input line (not run)"), QStringLiteral("text"));
+    cli.addOptions({connectOpt, demoOpt, roleOpt, tabOpt, shotOpt, afterOpt, truthOpt, selectOpt, imageryOpt, analyseOpt, designTabOpt, sizeOpt,
+                    termOpt, agentUrlOpt, agentModelOpt, askOpt, typeOpt});
     cli.process(app);
 
     MainWindow w;
@@ -72,6 +83,18 @@ int main(int argc, char *argv[]) {
         w.selectDrones(ids);
     }
     if (cli.isSet(imageryOpt)) w.setImagery(cli.value(imageryOpt));
+    if (cli.isSet(sizeOpt)) {
+        const QStringList wh = cli.value(sizeOpt).split(QLatin1Char('x'));
+        w.resize(wh.value(0).toInt(), wh.value(1).toInt());
+        QTimer::singleShot(2500, &w, [&w]() {
+            const QSize m = w.minimumSizeHint().expandedTo(w.minimumSize());
+            fprintf(stderr, "window %dx%d, minimum %dx%d\n%s\n", w.width(), w.height(), m.width(), m.height(), qPrintable(w.layoutReport()));
+        });
+    }
+    if (cli.isSet(designTabOpt)) w.showDesignTab(cli.value(designTabOpt).toInt());
+    if (cli.isSet(termOpt) || cli.isSet(askOpt) || cli.isSet(agentUrlOpt) || cli.isSet(agentModelOpt) || cli.isSet(typeOpt))
+        w.runStartup(cli.value(termOpt), QUrl(cli.value(agentUrlOpt)), cli.value(agentModelOpt), cli.value(askOpt), cli.value(typeOpt));
+    if (cli.isSet(analyseOpt)) w.analyse(cli.value(analyseOpt));
     if (cli.isSet(shotOpt)) w.screenshotLater(cli.value(shotOpt), int(cli.value(afterOpt).toDouble() * 1000));
     return app.exec();
 }

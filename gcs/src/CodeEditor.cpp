@@ -136,6 +136,7 @@ CodeEditor::CodeEditor(QWidget *parent) : QWidget(parent) {
     tree_->setModel(model_);
     tree_->setRootIndex(model_->index(paths::repoRoot()));
     for (int c = 1; c < 4; ++c) tree_->hideColumn(c);
+    tree_->setMinimumWidth(230);  // beside the code map it must stay readable
     tree_->header()->hide();
     connect(tree_, &QTreeView::activated, this, [this](const QModelIndex &i) {
         if (!model_->isDir(i)) open(model_->filePath(i));
@@ -143,11 +144,15 @@ CodeEditor::CodeEditor(QWidget *parent) : QWidget(parent) {
 
     edit_ = new CodeArea;
     new Highlighter(edit_->document());
-    file_ = new QLabel(tr("Open a file from the tree (double-click)."));
-    saveBtn_ = new QPushButton(tr("Save"));
-    testBtn_ = new QPushButton(tr("Run tests"));
-    scenarioBtn_ = new QPushButton(tr("Run this scenario"));
-    restartBtn_ = new QPushButton(tr("Restart backend with this code"));
+    file_ = new QLabel(tr("Double-click a file in the tree."));
+    file_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);  // a long path never widens the window
+    saveBtn_ = new QPushButton(tr("SAVE"));
+    testBtn_ = new QPushButton(tr("TESTS"));
+    testBtn_->setToolTip(tr("Run the Python tests"));
+    scenarioBtn_ = new QPushButton(tr("SCENARIO"));
+    scenarioBtn_->setToolTip(tr("Run this scenario"));
+    restartBtn_ = new QPushButton(tr("RESTART"));
+    restartBtn_->setToolTip(tr("Restart the backend with this code"));
     scenarioBtn_->setEnabled(false);
     connect(saveBtn_, &QPushButton::clicked, this, &CodeEditor::save);
     connect(testBtn_, &QPushButton::clicked, this, [this]() {
@@ -196,6 +201,11 @@ CodeEditor::CodeEditor(QWidget *parent) : QWidget(parent) {
     split->setStretchFactor(1, 4);
     auto *lay = new QVBoxLayout(this);
     lay->addWidget(split);
+}
+
+void CodeEditor::showFolder(const QString &dir) {
+    tree_->setRootIndex(model_->index(dir));
+    tree_->expandToDepth(0);
 }
 
 void CodeEditor::open(const QString &path) {

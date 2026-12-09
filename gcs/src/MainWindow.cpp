@@ -1,9 +1,15 @@
 #include "MainWindow.h"
 
+#include "Agent.h"
+#include "Figures.h"
 #include "CodeEditor.h"
+#include "Terminal.h"
+#include "DesignArea.h"
+#include "Workspace.h"
 #include "LoginDialog.h"
 #include "MapView.h"
 #include "Paths.h"
+#include "Py.h"
 #include "Imagery.h"
 #include "Plate.h"
 #include "Theme.h"
@@ -19,6 +25,7 @@
 #include <QAction>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
@@ -26,6 +33,11 @@
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QSpinBox>
+#include <QProcess>
+#include <QPointer>
+#include <QRegularExpression>
+#include <QScreen>
+#include <QScrollArea>
 #include <QJsonArray>
 #include <QLabel>
 #include <QListWidget>
@@ -64,14 +76,25 @@ MainWindow::MainWindow() {
     const QString saved = QSettings().value(QStringLiteral("serverUrl")).toString();
     if (!saved.isEmpty()) api_.setBaseUrl(QUrl(saved));
 
+    // the workspace: home, then the six areas, in HomeView::areas() order
     stack_ = new QStackedWidget;
-    stack_->addWidget(buildOperations());
+    home_ = new HomeView;
+    stack_->addWidget(home_);
+    auto *ops = new QTabWidget;
+    ops->addTab(buildOperations(), tr("MAP"));
     releases_ = new ReleasePanel(&api_);
-    stack_->addWidget(releases_);
+    ops->addTab(releases_, tr("SOFTWARE ROLLOUT"));
+    stack_->addWidget(ops);
+    simulator_ = new SimulatorArea;
+    stack_->addWidget(simulator_);
+    stack_->addWidget(new TestingArea);
     code_ = new CodeEditor;
-    stack_->addWidget(code_);
-    selfUpdate_ = new SelfUpdatePanel;
-    stack_->addWidget(selfUpdate_);
+    stack_->addWidget(new CodeMapArea(code_));
+    field_ = new FieldArea;
+    stack_->addWidget(field_);
+    design_ = new DesignArea;
+    stack_->addWidget(design_);
+    selfUpdate_ = new SelfUpdatePanel;  // lives in a dialog: ≡ → App update
     backendLog_ = new QPlainTextEdit;
     backendLog_->setReadOnly(true);
     backendLog_->setMaximumBlockCount(3000);
@@ -83,46 +106,80 @@ MainWindow::MainWindow() {
     logs->addTab(events_, tr("EVENTS"));
     logs->addTab(audit_, tr("AUDIT"));
     logs->addTab(backendLog_, tr("BACKEND"));
-    stack_->addWidget(logs);
-    auto *central = new QWidget;
-    central->setObjectName(QStringLiteral("window"));
-    auto *cl = new QVBoxLayout(central);
-    cl->setContentsMargins(10, 10, 10, 6);
-    cl->addWidget(stack_);
-    setCentralWidget(central);
+    ops->addTab(logs, tr("LOG"));
+    connect(home_, &HomeView::areaChosen, this, [this](int area) { showTab(area + 1); });
+    connect(simulator_, &SimulatorArea::startLive, this, [this](const QString &scenario, double speed) {
+        startBackend(scenario, speed);
+        showTab(1);
+    });
+    connect(simulator_, &SimulatorArea::stopLive, this, [this]() { backend_.stop(); });
+    connect(design_, &DesignArea::editFile, this, [this](const QString &path) {
+        showTab(4);
+        code_->openFile(path);
+    });
+    connect(design_, &DesignArea::fleetChanged, this, [this](int models, int units) {
+        home_->setStatus(5, tr("%n model(s) · ", nullptr, models) + tr("%n unit(s)", nullptr, units));
+        field_->refresh();
+    });
+    home_->setStatus(1, tr("scenarios ready"));
+    home_->setStatus(2, tr("pytest · scenarios · fleet · lint"));
+    home_->setStatus(3, tr("onboard core · extensions · ground · design"));
+    home_->setStatus(4, tr("not built yet · phase W6"));
+    home_->setFooter(tr("SWARMNET GROUND CONTROL %1  ·  %2").arg(QStringLiteral(GCS_VERSION), paths::repoRoot()));
+    // areas above, the terminal below; the window and every tabbed area size from the page shown
+    theme::sizeToCurrentPage(stack_);
+    theme::sizeToCurrentPage(ops->findChild<QStackedWidget *>());
+    theme::sizeToCurrentPage(logs->findChild<QStackedWidget *>());
+    auto *areas = areas_ = new QWidget;
+    areas->setObjectName(QStringLiteral("window"));
+    auto *al = new QVBoxLayout(areas);
+    al->setContentsMargins(10, 10, 10, 6);
+    al->addWidget(stack_);
+    terminal_ = new Terminal;
+    auto *split = new QSplitter(Qt::Vertical);
+    split->setObjectName(QStringLiteral("window"));
+    split->addWidget(areas);
+    split->addWidget(terminal_);
+    split->setStretchFactor(0, 1);
+    split->setCollapsible(0, false);
+    split->setCollapsible(1, false);
+    split->setSizes({700, 200});
+    setCentralWidget(split);
     buildToolbar();
-    statusLabel_ = new QLabel(tr("No backend"));  // the latest event, one line
-    statusBar()->addWidget(statusLabel_, 1);
-    statusBar()->addPermanentWidget(clock_);
-    statusBar()->setSizeGripEnabled(false);
+    statusLabel_ = new QLabel;  // the latest event; shown in the terminal's header
+    setupTerminal();
     connect(&backend_, &BackendProcess::output, backendLog_, &QPlainTextEdit::appendPlainText);
     connect(&backend_, &BackendProcess::ready, this, [this](const QUrl &url) {
         api_.setBaseUrl(url);
-        statusBar()->showMessage(tr("Backend ready on %1").arg(url.toString()), 5000);
+        terminal_->print(tr("backend ready on %1: log in").arg(url.toString()), theme::kDim);
         showLogin();
     });
     connect(&backend_, &BackendProcess::stopped, this, [this](int code) {
         backendLog_->appendPlainText(tr("backend exited (%1)").arg(code));
         updateControls();
     });
-    connect(code_, &CodeEditor::restartBackendRequested, this, &MainWindow::startBackend);
+    connect(code_, &CodeEditor::restartBackendRequested, this, [this]() { startBackend(simulator_->scenario(), simulator_->speed()); });
     connect(releases_, &ReleasePanel::keyCreated, this, [this]() {
         if (backend_.running() && QMessageBox::question(this, tr("Release key"), tr("Restart the backend now so the "
                                                                                   "drones trust the new key?")) == QMessageBox::Yes)
-            startBackend();
+            startBackend(simulator_->scenario(), simulator_->speed());
     });
     connect(selfUpdate_, &SelfUpdatePanel::aboutToRestart, this, [this]() { backend_.stop(); });
     connect(&api_, &ApiClient::sessionExpired, this, [this]() {
-        statusBar()->showMessage(tr("Session expired: log in again"), 8000);
+        terminal_->print(tr("session expired: log in again"), theme::kWarn);
         updateControls();
     });
     connect(&poll_, &QTimer::timeout, this, &MainWindow::poll);
     poll_.start(500);
     setCursor(theme::bigArrow());
     map_->setCursor(theme::mapCrosshair());
-    resize(1500, 900);
+    // open at a size that fits the screen (HiDPI laptops have ~1500x900 logical pixels)
+    const QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1500, 900);
+    resize(std::min(1500, int(avail.width() * 0.92)), std::min(920, int(avail.height() * 0.9)));
     setImagery(QSettings().value(QStringLiteral("imagery"), QStringLiteral("none")).toString());
     updateControls();
+    setUiMode(QSettings().value(QStringLiteral("ui/terminal"), true).toBool());
+    bootConsole();
 }
 
 void MainWindow::buildToolbar() {
@@ -132,29 +189,16 @@ void MainWindow::buildToolbar() {
     auto *lay = new QHBoxLayout(strip);
     lay->setContentsMargins(14, 0, 14, 0);
     lay->setSpacing(6);
-    clock_ = new theme::DotLabel(2.2, theme::kAcid);  // mission time, small, bottom right
-    clock_->setText(QStringLiteral("T+00:00:00"));
-    clock_->setToolTip(tr("Mission time"));
     modes_ = new QTabBar;
     modes_->setObjectName(QStringLiteral("modes"));
     modes_->setDrawBase(false);
     modes_->setExpanding(false);
-    for (const QString &m : {tr("OPERATIONS"), tr("SOFTWARE"), tr("CODE"), tr("UPDATE"), tr("LOG")}) modes_->addTab(m);
-    modes_->setUsesScrollButtons(false);
+    modes_->addTab(QStringLiteral("⌂ HOME"));
+    for (const HomeView::Area &a : HomeView::areas()) modes_->addTab(a.title);
+    modes_->setUsesScrollButtons(true);  // a narrow window scrolls the tabs instead of refusing to shrink
     modes_->setElideMode(Qt::ElideNone);
-    modes_->setMinimumWidth(modes_->sizeHint().width());
     connect(modes_, &QTabBar::currentChanged, stack_, &QStackedWidget::setCurrentIndex);
 
-    scenario_ = new QComboBox;
-    for (const QString &f : QDir(paths::repoRoot() + QStringLiteral("/scenarios")).entryList({QStringLiteral("swarm_*.toml")}))
-        scenario_->addItem(f.mid(6).chopped(5), QStringLiteral("scenarios/") + f);
-    scenario_->setCurrentText(QSettings().value(QStringLiteral("scenario"), QStringLiteral("cyber")).toString());
-    scenario_->setToolTip(tr("Scenario for the backend"));
-    speed_ = new QDoubleSpinBox;
-    speed_->setRange(0.5, 50);
-    speed_->setValue(5);
-    speed_->setSuffix(QStringLiteral("×"));
-    speed_->setToolTip(tr("Simulated seconds per real second"));
     // everything that is not an operation lives in one menu; the strip keeps only what you use
     auto act = [&](const QString &text, auto slot, bool checkable, const QKeySequence &key) {
         auto *a = new QAction(text, this);
@@ -188,27 +232,28 @@ void MainWindow::buildToolbar() {
     menu->addAction(sweepAct_);
     connect(menu->addAction(tr("SATELLITE LOCATION…")), &QAction::triggered, this, &MainWindow::askSatelliteLocation);
     menu->addSeparator();
-    auto *sim = new QWidget;  // simulated backend: scenario, speed, start/stop
-    auto *simL = new QGridLayout(sim);
-    simL->setContentsMargins(12, 6, 12, 6);
-    auto *simTitle = new QLabel(tr("SIM BACKEND"));
-    simTitle->setObjectName(QStringLiteral("dim"));
-    auto *startBtn = new QPushButton(tr("START"));
-    startBtn->setProperty("kind", "command");
-    connect(startBtn, &QPushButton::clicked, this, [this, menu]() {
-        menu->close();
-        startBackend();
+    auto *appUpdate = menu->addAction(tr("APP UPDATE…"));
+    connect(appUpdate, &QAction::triggered, this, [this]() {
+        if (!updateDialog_) {
+            updateDialog_ = new QDialog(this);
+            updateDialog_->setWindowTitle(tr("APP UPDATE"));
+            auto *l = new QVBoxLayout(updateDialog_);
+            l->addWidget(selfUpdate_);
+            updateDialog_->resize(1000, 640);
+        }
+        updateDialog_->show();
+        updateDialog_->raise();
     });
-    auto *stopBtn = new QPushButton(tr("STOP"));
-    connect(stopBtn, &QPushButton::clicked, this, [this]() { backend_.stop(); });
-    simL->addWidget(simTitle, 0, 0, 1, 2);
-    simL->addWidget(scenario_, 1, 0);
-    simL->addWidget(speed_, 1, 1);
-    simL->addWidget(startBtn, 2, 0);
-    simL->addWidget(stopBtn, 2, 1);
-    auto *simAct = new QWidgetAction(this);
-    simAct->setDefaultWidget(sim);
-    menu->addAction(simAct);
+    for (int i = 0; i <= 6; ++i) {  // Ctrl+0 home, Ctrl+1..6 the areas, Home key home
+        auto *go = new QAction(this);
+        go->setShortcut(QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_0 + i)));
+        connect(go, &QAction::triggered, this, [this, i]() { showTab(i); });
+        addAction(go);
+    }
+    auto *home = new QAction(this);
+    home->setShortcut(QKeySequence(Qt::Key_Home));
+    connect(home, &QAction::triggered, this, [this]() { showTab(0); });
+    addAction(home);
 
     lay->addWidget(modes_);
     lay->addStretch(1);
@@ -220,6 +265,11 @@ void MainWindow::buildToolbar() {
     pauseBtn->setDefaultAction(pauseAct_);
     pauseBtn->setToolTip(tr("Pause the mission (Space)"));
     lay->addWidget(pauseBtn);
+    auto *termBtn = new QToolButton;
+    termBtn->setText(tr("▣ CONSOLE"));
+    termBtn->setToolTip(tr("Full-screen console (F2)"));
+    connect(termBtn, &QToolButton::clicked, this, [this]() { setUiMode(true); });
+    lay->addWidget(termBtn);
     auto *menuBtn = new QToolButton;
     menuBtn->setText(QStringLiteral("≡"));
     menuBtn->setObjectName(QStringLiteral("menuButton"));
@@ -387,9 +437,20 @@ QWidget *MainWindow::buildOperations() {
     buttons->addWidget(rtbBtn_, 2, 0);
     buttons->addWidget(resumeBtn_, 2, 1);
     buttons->addWidget(lostBtn_, 3, 0, 1, 2);
-    cmdPlate_->body()->addLayout(cg);
-    cmdPlate_->body()->addSpacing(4);
+    auto *params = new QWidget;
+    params->setLayout(cg);
+    params->setVisible(QSettings().value(QStringLiteral("ops/params"), false).toBool());
+    auto *paramsBtn = new QPushButton(params->isVisible() ? tr("▾ PARAMETERS") : tr("▸ PARAMETERS"));
+    paramsBtn->setObjectName(QStringLiteral("segment"));
+    paramsBtn->setToolTip(tr("Exact point, altitude, speed and orbit. Or type them: goto D11 900 900 alt 80"));
+    connect(paramsBtn, &QPushButton::clicked, this, [params, paramsBtn]() {
+        params->setVisible(!params->isVisible());
+        paramsBtn->setText(params->isVisible() ? tr("▾ PARAMETERS") : tr("▸ PARAMETERS"));
+        QSettings().setValue(QStringLiteral("ops/params"), params->isVisible());
+    });
     cmdPlate_->body()->addLayout(buttons);
+    cmdPlate_->body()->addWidget(paramsBtn, 0, Qt::AlignLeft);
+    cmdPlate_->body()->addWidget(params);
     cmdPlate_->body()->addWidget(cmdMsg_);
     cmdPlate_->hide();  // only while drones are selected
 
@@ -414,7 +475,8 @@ QWidget *MainWindow::buildOperations() {
 
     // one narrow column beside the map: the fleet always, the rest only when it needs you
     auto *right = new QWidget;
-    right->setFixedWidth(430);
+    right->setMinimumWidth(300);
+    right->setMaximumWidth(430);
     auto *rl = new QVBoxLayout(right);
     rl->setContentsMargins(0, 0, 0, 0);
     rl->setSpacing(10);
@@ -426,18 +488,25 @@ QWidget *MainWindow::buildOperations() {
     auto *sl = new QHBoxLayout(split);
     sl->setContentsMargins(0, 0, 0, 0);
     sl->setSpacing(10);
+    auto *rightScroll = new QScrollArea;  // a short window scrolls the column instead of clipping it
+    rightScroll->setWidget(right);
+    rightScroll->setWidgetResizable(true);
+    rightScroll->setFrameShape(QFrame::NoFrame);
+    rightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    rightScroll->setMinimumWidth(310);
+    rightScroll->setMaximumWidth(445);
     sl->addWidget(map_, 1);
-    sl->addWidget(right);
+    sl->addWidget(rightScroll);
     return split;
 }
 
-void MainWindow::startBackend() {
-    QSettings().setValue(QStringLiteral("scenario"), scenario_->currentText());
+void MainWindow::startBackend(const QString &scenario, double speed) {
+    if (scenario.isEmpty()) return;
     api_.logout();
     next_ = 0;
     backendLog_->clear();
-    backend_.start(scenario_->currentData().toString(), 8766, speed_->value());
-    statusBar()->showMessage(tr("Starting backend…"));
+    backend_.start(scenario, 8766, speed);
+    terminal_->print(tr("starting %1 at %2×…").arg(scenario).arg(speed), theme::kDim);
 }
 
 void MainWindow::showLogin() {
@@ -452,7 +521,7 @@ void MainWindow::poll() {
     api_.state(next_, [this](int status, const QJsonObject &st) {
         inFlight_ = false;
         if (status != 200) {
-            statusLabel_->setText(tr("Backend unreachable (%1)").arg(status ? QString::number(status) : st.value(QStringLiteral("error")).toString()));
+            terminal_->setEvent(tr("backend unreachable (%1)").arg(status ? QString::number(status) : st.value(QStringLiteral("error")).toString()), theme::kSignal);
             return;
         }
         applyState(st);
@@ -464,6 +533,16 @@ void MainWindow::applyState(const QJsonObject &st) {
         scenarioName_ = st.value(QStringLiteral("meta")).toObject().value(QStringLiteral("name")).toString();
     if (st.contains(QStringLiteral("meta"))) {
         map_->setStatic(st.value(QStringLiteral("meta")).toObject(), st.value(QStringLiteral("static")).toObject());
+        lastMeta_ = st.value(QStringLiteral("meta")).toObject();
+        lastStatic_ = st.value(QStringLiteral("static")).toObject();
+        if (liveMap_) liveMap_->setStatic(lastMeta_, lastStatic_);
+        droneModel_.clear();
+        for (const QJsonValue &v : st.value(QStringLiteral("static")).toObject().value(QStringLiteral("drones")).toArray()) {
+            const QJsonObject o = v.toObject();
+            const QString unit = o.value(QStringLiteral("unit")).toString(), model = o.value(QStringLiteral("model")).toString();
+            const QString label = !unit.isEmpty() ? unit : model.section(QLatin1Char(' '), 0, 0);
+            if (label != QStringLiteral("multirotor") && !label.isEmpty()) droneModel_.insert(o.value(QStringLiteral("id")).toInt(), label);
+        }
         terrainFetched_ = false;  // a new run may have a new world
         if (map_->imagery() == MapView::Imagery::SimTerrain) fetchTerrain();
     }
@@ -519,7 +598,7 @@ void MainWindow::applyState(const QJsonObject &st) {
     pauseAct_->blockSignals(false);
     const double t = st.value(QStringLiteral("t")).toDouble();
     const int secs = int(t);
-    clock_->setText(QStringLiteral("T+%1:%2:%3").arg(secs / 3600, 2, 10, QLatin1Char('0'))
+    terminal_->setClock(QStringLiteral("T+%1:%2:%3").arg(secs / 3600, 2, 10, QLatin1Char('0'))
                         .arg(secs / 60 % 60, 2, 10, QLatin1Char('0')).arg(secs % 60, 2, 10, QLatin1Char('0')));
     int pending = 0;
     for (const QJsonValue &tv : st.value(QStringLiteral("tasks")).toArray())
@@ -527,12 +606,41 @@ void MainWindow::applyState(const QJsonObject &st) {
     taskPlate_->setStatus(tr("%n waiting", nullptr, pending));
     taskPlate_->setVisible(pending > 0);
     tasks_->setFixedHeight(std::min(pending, 3) * 30 + 6);
-    if (!events.isEmpty()) {  // the latest event, one line at the bottom of the window
+    if (!events.isEmpty()) {  // the latest event in the terminal header; warnings also scroll by in it
         const QJsonObject e = events.last().toObject();
-        statusLabel_->setText(QStringLiteral("%1 s   %2").arg(e.value(QStringLiteral("t")).toDouble(), 0, 'f', 0)
-                                  .arg(e.value(QStringLiteral("text")).toString()));
-        statusLabel_->setStyleSheet(QStringLiteral("color: %1;").arg(e.value(QStringLiteral("sev")).toString() == QStringLiteral("info")
-                                                                          ? theme::kDim.name() : sevColor(e.value(QStringLiteral("sev")).toString()).name()));
+        const QString sev = e.value(QStringLiteral("sev")).toString();
+        terminal_->setEvent(QStringLiteral("%1 s  %2").arg(e.value(QStringLiteral("t")).toDouble(), 0, 'f', 0).arg(e.value(QStringLiteral("text")).toString()),
+                            sev == QStringLiteral("info") ? theme::kDim : sevColor(sev));
+        if (eventsPrinted_ > events.size()) eventsPrinted_ = 0;  // a new run
+        for (qsizetype i = eventsPrinted_; i < events.size(); ++i) {
+            const QJsonObject ev = events[i].toObject();
+            const QString s = ev.value(QStringLiteral("sev")).toString();
+            if (s != QStringLiteral("info") || ev.value(QStringLiteral("type")).toString() == QStringLiteral("operator"))
+                terminal_->print(QStringLiteral("  %1 s  %2").arg(ev.value(QStringLiteral("t")).toDouble(), 6, 'f', 0).arg(ev.value(QStringLiteral("text")).toString()),
+                                 s == QStringLiteral("info") ? theme::kDim : sevColor(s));
+        }
+        eventsPrinted_ = events.size();
+    }
+    if (!frames.isEmpty()) {
+        lastFrame_ = frames.last().toObject();
+        if (liveMap_) liveMap_->setFrame(lastFrame_);
+    }
+    lastTasks_ = st.value(QStringLiteral("tasks")).toArray();
+    lastState_ = st;
+    if (liveTable_) {  // `watch status`
+        QList<FleetTable::Row> rows;
+        static const char *kNav[] = {"NOMINAL", "DEGRADED", "LOST"};
+        for (const QJsonValue &v : lastFrame_.value(QStringLiteral("d")).toArray()) {
+            const QJsonObject d = v.toObject();
+            const int lvl = std::clamp(d.value(QStringLiteral("lvl")).toInt(), 0, 2);
+            const bool up = d.value(QStringLiteral("alive")).toInt();
+            rows.append({d.value(QStringLiteral("id")).toInt(), droneModel_.value(d.value(QStringLiteral("id")).toInt(), QStringLiteral("—")),
+                         up ? QString::fromLatin1(kNav[lvl]) : QStringLiteral("DOWN"), d.value(QStringLiteral("mode")).toString().toUpper(),
+                         d.value(QStringLiteral("air")).toString().toUpper(), d.value(QStringLiteral("bat")).toDouble(),
+                         d.value(QStringLiteral("hops")).isNull() ? -1 : d.value(QStringLiteral("hops")).toInt(),
+                         d.value(QStringLiteral("ex")).toDouble(), d.value(QStringLiteral("ey")).toDouble(), up, up ? lvl : 2});
+        }
+        liveTable_->setRows(rows, tr("WATCH · %1 · T+%2 S · ESC STOPS").arg(scenarioName_.toUpper()).arg(st.value(QStringLiteral("t")).toDouble(), 0, 'f', 0));
     }
     const bool ended = st.value(QStringLiteral("done")).toBool();
     link_->setText(ended ? tr("■ MISSION ENDED") : tr("● LIVE"));
@@ -563,6 +671,7 @@ void MainWindow::updateFleet(const QJsonObject &frame, const QJsonArray &fleet) 
         if (mode == QStringLiteral("investigate")) status << tr("ORBITING");
         if (mode == QStringLiteral("goto")) status << tr("GOING TO POINT");
         if (mode == QStringLiteral("hold")) status << tr("HOLDING");
+        if (d.value(QStringLiteral("air")).toString() == QStringLiteral("transition")) status << tr("TRANSITION");
         QStringList secs;
         for (const QJsonValue &s : d.value(QStringLiteral("gsec")).toArray()) secs << QStringLiteral("S%1").arg(s.toInt());
         const QJsonValue hops = d.value(QStringLiteral("hops"));
@@ -570,7 +679,9 @@ void MainWindow::updateFleet(const QJsonObject &frame, const QJsonArray &fleet) 
         if (hops.isNull() && isAlive) status << tr("NO LINK");
         // one word per drone: its worst problem, or its navigation state when there is none
         const QString state = status.isEmpty() ? QString::fromLatin1(kLevel[lvl]) : status.first();
-        const QStringList cells{QStringLiteral("D%1%2").arg(id).arg(d.value(QStringLiteral("lead")).toInt() && d.value(QStringLiteral("quorum")).toInt() ? QStringLiteral(" ★") : QString()),
+        const QString model = droneModel_.value(id);
+        const QStringList cells{QStringLiteral("D%1%2%3").arg(id).arg(d.value(QStringLiteral("lead")).toInt() && d.value(QStringLiteral("quorum")).toInt() ? QStringLiteral(" ★") : QString(),
+                                                                  model.isEmpty() ? QString() : QStringLiteral("  ") + model),
                                 state, QStringLiteral("%1%").arg(qRound(d.value(QStringLiteral("bat")).toDouble() * 100))};
         const bool bad = status.contains(tr("LOST")) || status.contains(tr("QUARANTINED")) || lvl == 2;
         const QColor stateCol = bad ? theme::kHostile : (!status.isEmpty() || lvl == 1) ? theme::kUnknown : theme::kDim;
@@ -602,14 +713,24 @@ void MainWindow::sendCommand(const QString &cmd, const QJsonObject &args, bool w
     if (sel_.isEmpty() || (withPoint && !havePicked_)) return;
     QList<int> targets(sel_.begin(), sel_.end());
     std::sort(targets.begin(), targets.end());
-    // one audited command per drone; their replies are summed up in one line
+    commandDrones(cmd, targets, withPoint ? &picked_ : nullptr, args, [this](const QString &out) {
+        cmdMsg_->show();
+        cmdMsg_->setText(out);
+        terminal_->print(out, theme::kDim);
+    });
+}
+
+void MainWindow::commandDrones(const QString &cmd, const QList<int> &targets, const QPointF *point, const QJsonObject &args,
+                               std::function<void(QString)> done) {
+    // one audited command per drone (GroundStation.command checks the role); replies summed in one line
     struct Tally { int left = 0, ok = 0; QStringList refused; };
     auto tally = std::make_shared<Tally>();
     tally->left = int(targets.size());
+    const QPointF centre = point ? *point : QPointF();
     for (int i = 0; i < targets.size(); ++i) {
         QJsonObject extra;
-        if (withPoint) {
-            QPointF p = picked_;
+        if (point) {
+            QPointF p = centre;
             if (cmd == QStringLiteral("goto") && targets.size() > 1) {  // spread out: no two drones on one point
                 const double a = 2 * M_PI * i / targets.size();
                 p += QPointF(40 * std::cos(a), 40 * std::sin(a));
@@ -619,13 +740,12 @@ void MainWindow::sendCommand(const QString &cmd, const QJsonObject &args, bool w
         }
         if (!args.isEmpty()) extra.insert(QStringLiteral("args"), args);
         const int target = targets[i];
-        api_.command(cmd, target, extra, [this, cmd, target, tally](int status, const QJsonObject &) {
+        api_.command(cmd, target, extra, [cmd, target, tally, done](int status, const QJsonObject &r) {
             if (status == 200) ++tally->ok;
-            else tally->refused << QStringLiteral("D%1").arg(target);
+            else tally->refused << QStringLiteral("D%1 (%2)").arg(target).arg(r.value(QStringLiteral("error")).toString(QString::number(status)));
             if (--tally->left > 0) return;
-            cmdMsg_->show();
-            cmdMsg_->setText(tally->refused.isEmpty() ? tr("%1 sent to %n drone(s)", nullptr, tally->ok).arg(cmd.toUpper())
-                                                      : tr("%1 refused for %2").arg(cmd.toUpper(), tally->refused.join(QLatin1Char(' '))));
+            done(tally->refused.isEmpty() ? QObject::tr("%1 sent to %n drone(s)", nullptr, tally->ok).arg(cmd.toUpper())
+                                          : QObject::tr("%1 refused for %2").arg(cmd.toUpper(), tally->refused.join(QStringLiteral(", "))));
         });
     }
 }
@@ -720,7 +840,7 @@ void MainWindow::updateControls() {
                             : api_.user() == api_.role() ? api_.user()
                                                          : tr("%1 / %2").arg(api_.user(), api_.role())).toUpper());
     if (!in) {
-        statusLabel_->setText(backend_.running() ? tr("Backend running. Log in from the ≡ menu.") : tr("No backend. Start one from the ≡ menu."));
+        terminal_->setEvent(backend_.running() ? tr("backend running: type login") : tr("no backend: type sim list, then sim start <name>"), theme::kDim);
         link_->setText(QString());
     }
 }
@@ -728,7 +848,7 @@ void MainWindow::updateControls() {
 void MainWindow::autoDemoLogin(const QUrl &server, const QString &demoFile, const QString &role) {
     QFile f(demoFile);
     if (!f.open(QIODevice::ReadOnly)) {
-        statusBar()->showMessage(tr("cannot read %1").arg(demoFile));
+        terminal_->print(tr("cannot read %1").arg(demoFile), theme::kSignal);
         return;
     }
     const QJsonObject acc = QJsonDocument::fromJson(f.readAll()).object().value(role).toObject();
@@ -737,7 +857,7 @@ void MainWindow::autoDemoLogin(const QUrl &server, const QString &demoFile, cons
     api_.login(role, acc.value(QStringLiteral("password")).toString(),
                secret.isEmpty() ? QString() : totp::code(secret, QDateTime::currentSecsSinceEpoch()),
                [this](int status, const QJsonObject &r) {
-                   if (status != 200) statusBar()->showMessage(tr("demo login failed: %1").arg(r.value(QStringLiteral("error")).toString()));
+                   if (status != 200) terminal_->print(tr("demo login failed: %1").arg(r.value(QStringLiteral("error")).toString()), theme::kSignal);
                    next_ = 0;
                    updateControls();
                });
@@ -747,7 +867,29 @@ void MainWindow::setTruthView(bool on) { truthAct_->setChecked(on); }
 
 void MainWindow::selectDrones(const QSet<int> &ids) { setSelection(ids, true); }
 
-void MainWindow::showTab(int index) { modes_->setCurrentIndex(index); }
+void MainWindow::showTab(int index) {
+    modes_->setCurrentIndex(index);
+    if (index == 0) home_->setFocus();
+}
+
+QString MainWindow::layoutReport() const {
+    QStringList out{QStringLiteral("strip %1").arg(menuWidget()->minimumSizeHint().width())};
+    for (int i = 0; i < stack_->count(); ++i) {
+        QWidget *w = stack_->widget(i);
+        out << QStringLiteral("page%1 %2x%3").arg(i).arg(w->minimumSizeHint().width()).arg(w->minimumSizeHint().height());
+    }
+    return out.join(QStringLiteral(", "));
+}
+
+void MainWindow::showDesignTab(int index) {
+    showTab(6);
+    design_->showTab(index);
+}
+
+void MainWindow::analyse(const QString &codename) {
+    showTab(6);
+    design_->analyseModel(codename);
+}
 
 void MainWindow::screenshotLater(const QString &file, int afterMs) {
     QTimer::singleShot(afterMs, this, [this, file]() {
@@ -764,4 +906,918 @@ void MainWindow::closeEvent(QCloseEvent *e) {
     api_.logout();
     backend_.stop();
     e->accept();
+}
+
+// ================================================================ terminal and agent
+namespace {
+const QStringList kAreas = {QStringLiteral("home"), QStringLiteral("ops"), QStringLiteral("sim"), QStringLiteral("test"),
+                            QStringLiteral("code"), QStringLiteral("field"), QStringLiteral("design")};
+// commands that act on the world: from the agent they wait for the operator's y/n
+const QStringList kActing = {QStringLiteral("goto"), QStringLiteral("orbit"), QStringLiteral("hold"), QStringLiteral("rtb"),
+                             QStringLiteral("resume"), QStringLiteral("flight"), QStringLiteral("lost"), QStringLiteral("approve"),
+                             QStringLiteral("reject"), QStringLiteral("pause"), QStringLiteral("unpause"), QStringLiteral("test"),
+                             QStringLiteral("login"), QStringLiteral("logout")};
+const char *kHelp =
+    "AREAS      area home|ops|sim|test|code|field|design            (also: go …)\n"
+    "SWARM      status · tasks · select D11,D12|all|none\n"
+    "           goto  <ids> <east> <north> [alt A]                   fly there and stay (wings loiter)\n"
+    "           orbit <ids> <east> <north> [r R] [for S] [alt A]     circle a point, then resume\n"
+    "           hold <ids> · rtb <ids> · resume <ids> · lost <id>\n"
+    "           flight <ids> [speed V] [alt A]                       cruise speed / altitude from now on\n"
+    "           approve <task> · reject <task> · pause · unpause\n"
+    "           ids: D11,D12 · 11,12 · sel (map selection) · all\n"
+    "SIMULATOR  sim list · sim start <name> [speed X] · sim stop\n"
+    "TESTS      test pytest|scenarios|fleet|lint\n"
+    "DESIGN     models · units · log <TAIL> · history <CODE> · analyse <CODE> [rev N]\n"
+    "VIEW       map [truth] (live, in the console) · watch (live fleet table, Esc stops) · fx on|off\n"
+    "           gui (plain GUI) · console · layer none|sim|satellite · truth on|off · sweep on|off\n"
+    "SESSION    login · logout · clear · help · type / for the command list\n"
+    "AGENT      agent on|off · agent url <http://host:port> · agent model <name> · agent models\n"
+    "           agent start · agent stop (frees memory) · agent status · agent idle <min> · agent server <command>|auto\n"
+    "           agent auto on|off (run acting commands without asking; never for lost) · agent reset\n"
+    "           in agent mode plain text goes to the model; /command runs a command yourself\n"
+    "KEYS       F2 console / GUI · F12 console in the GUI · Ctrl+L focus · PgUp/PgDn scroll · Tab · ↑ history";
+
+QString verbOf(const QString &line) {
+    QString v = line.trimmed().section(QLatin1Char(' '), 0, 0).toLower();
+    return v == QStringLiteral("sim") ? QStringLiteral("sim ") + line.trimmed().section(QLatin1Char(' '), 1, 1).toLower() : v;
+}
+bool acting(const QString &line) {
+    for (const QString &part : line.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+        const QString v = verbOf(part);
+        if (kActing.contains(v) || v == QStringLiteral("sim start") || v == QStringLiteral("sim stop")) return true;
+    }
+    return false;
+}
+}  // namespace
+
+void MainWindow::setupTerminal() {
+    agent_ = new Agent(this);
+    QSettings st;
+    agent_->setEndpoint(QUrl(st.value(QStringLiteral("agent/url"), agent_->endpoint().toString()).toString()));
+    agent_->setModel(st.value(QStringLiteral("agent/model"), agent_->model()).toString());
+    autoApprove_ = st.value(QStringLiteral("agent/auto"), false).toBool();
+    server_ = new ModelServer(this);
+    server_->setEndpoint(agent_->endpoint());
+    server_->setModel(agent_->model());
+    server_->setCommand(st.value(QStringLiteral("agent/server")).toString());
+    server_->setIdleMinutes(st.value(QStringLiteral("agent/idle"), 15).toInt());
+    connect(server_, &ModelServer::stateChanged, this, &MainWindow::refreshAgentLabel);
+    connect(server_, &ModelServer::message, this, [this](const QString &m, bool warn) { terminal_->print(m, warn ? theme::kWarn : theme::kDim); });
+    connect(terminal_, &Terminal::stopModelRequested, server_, &ModelServer::stop);
+    connect(server_, &ModelServer::needsPull, this, [this](const QString &model) {
+        terminal_->askConfirm(tr("%1 is not downloaded. Download it now with Ollama (several GB, once)?").arg(model), [this, model](bool yes) {
+            if (!yes) {
+                terminal_->print(tr("not downloaded. Pick a model you have: agent model <name> (agent models lists them)"), theme::kDim);
+                pendingAsk_.clear();
+                return;
+            }
+            QPointer<RunBlock> block = new RunBlock(tr("ollama pull %1").arg(model));
+            terminal_->addBlock(block);
+            auto conn = std::make_shared<QMetaObject::Connection>();
+            *conn = connect(server_, &ModelServer::pullLine, this, [block](const QString &l) { if (block) block->addLine(l); });
+            server_->pull([this, block, conn](bool ok) {
+                disconnect(*conn);
+                if (block) block->finish(ok, ok ? tr("model ready") : tr("download failed"));
+                if (ok && !pendingAsk_.isEmpty()) askAgent(std::exchange(pendingAsk_, QString()));
+            });
+        }, tr("DOWNLOAD MODEL"));
+    });
+    refreshAgentLabel();
+    terminal_->setCompletions({QStringLiteral("area"), QStringLiteral("status"), QStringLiteral("tasks"), QStringLiteral("select"),
+                               QStringLiteral("goto"), QStringLiteral("orbit"), QStringLiteral("hold"), QStringLiteral("rtb"),
+                               QStringLiteral("resume"), QStringLiteral("lost"), QStringLiteral("flight"), QStringLiteral("approve"),
+                               QStringLiteral("reject"), QStringLiteral("pause"), QStringLiteral("unpause"), QStringLiteral("sim"),
+                               QStringLiteral("list"), QStringLiteral("start"), QStringLiteral("stop"), QStringLiteral("test"),
+                               QStringLiteral("pytest"), QStringLiteral("scenarios"), QStringLiteral("fleet"), QStringLiteral("lint"),
+                               QStringLiteral("models"), QStringLiteral("units"), QStringLiteral("log"), QStringLiteral("analyse"),
+                               QStringLiteral("layer"), QStringLiteral("satellite"), QStringLiteral("truth"), QStringLiteral("sweep"),
+                               QStringLiteral("login"), QStringLiteral("logout"), QStringLiteral("clear"), QStringLiteral("help"),
+                               QStringLiteral("agent"), QStringLiteral("models"), QStringLiteral("auto"), QStringLiteral("swarm_winged"),
+                               QStringLiteral("swarm_contested"), QStringLiteral("home"), QStringLiteral("ops"), QStringLiteral("design"),
+                               QStringLiteral("code"), QStringLiteral("field"), QStringLiteral("map"), QStringLiteral("watch"), QStringLiteral("unwatch"), QStringLiteral("fx"), QStringLiteral("gui"), QStringLiteral("console"), QStringLiteral("history"), QStringLiteral("FWX"), QStringLiteral("FLX"), QStringLiteral("QPX"), QStringLiteral("FWX-01")});
+    using C = Terminal::Command;
+    terminal_->setCommands({
+        C{QStringLiteral("help"), {}, tr("every command, grouped")},
+        C{QStringLiteral("status"), {}, tr("the fleet: state, battery, mode, position, link")},
+        C{QStringLiteral("watch"), {}, tr("the fleet table, live (Esc stops)")},
+        C{QStringLiteral("map"), QStringLiteral("[truth]"), tr("a live map in the console")},
+        C{QStringLiteral("tasks"), {}, tr("task requests waiting for you")},
+        C{QStringLiteral("select"), QStringLiteral("<ids|all|none>"), tr("select drones")},
+        C{QStringLiteral("goto"), QStringLiteral("<ids> <east> <north> [alt A]"), tr("fly there and stay (wings loiter)")},
+        C{QStringLiteral("orbit"), QStringLiteral("<ids> <east> <north> [r R] [for S] [alt A]"), tr("circle a point, then resume")},
+        C{QStringLiteral("hold"), QStringLiteral("<ids>"), tr("stay where it is")},
+        C{QStringLiteral("rtb"), QStringLiteral("<ids>"), tr("return to base")},
+        C{QStringLiteral("resume"), QStringLiteral("<ids>"), tr("back to the survey")},
+        C{QStringLiteral("flight"), QStringLiteral("<ids> [speed V] [alt A]"), tr("cruise speed and altitude from now on")},
+        C{QStringLiteral("lost"), QStringLiteral("<id>"), tr("declare a drone lost (revokes its keys)")},
+        C{QStringLiteral("approve"), QStringLiteral("<task>"), tr("approve a task request")},
+        C{QStringLiteral("reject"), QStringLiteral("<task>"), tr("reject a task request")},
+        C{QStringLiteral("pause"), {}, tr("pause the mission")},
+        C{QStringLiteral("unpause"), {}, tr("carry on")},
+        C{QStringLiteral("sim list"), {}, tr("scenarios you can fly")},
+        C{QStringLiteral("sim start"), QStringLiteral("<name> [speed X]"), tr("fly a scenario live")},
+        C{QStringLiteral("sim stop"), {}, tr("stop the simulator")},
+        C{QStringLiteral("test"), QStringLiteral("pytest|scenarios|fleet|lint"), tr("run a test suite")},
+        C{QStringLiteral("models"), {}, tr("your drone models, drawn")},
+        C{QStringLiteral("units"), {}, tr("your physical drones")},
+        C{QStringLiteral("analyse"), QStringLiteral("<CODE> [rev N]"), tr("vortex lattice, stability, endurance")},
+        C{QStringLiteral("history"), QStringLiteral("<CODE>"), tr("design revisions and what changed")},
+        C{QStringLiteral("log"), QStringLiteral("<TAIL>"), tr("a drone's logbook")},
+        C{QStringLiteral("layer"), QStringLiteral("none|sim|satellite"), tr("map imagery")},
+        C{QStringLiteral("truth"), QStringLiteral("on|off"), tr("simulation truth on the maps")},
+        C{QStringLiteral("sweep"), QStringLiteral("on|off"), tr("radar sweep animation")},
+        C{QStringLiteral("area"), QStringLiteral("home|ops|sim|test|code|field|design"), tr("open a GUI area")},
+        C{QStringLiteral("gui"), {}, tr("the plain GUI (F2)")},
+        C{QStringLiteral("console"), {}, tr("back to the full-screen console")},
+        C{QStringLiteral("fx"), QStringLiteral("on|off"), tr("scanlines, glow, typewriter")},
+        C{QStringLiteral("agent on"), {}, tr("plain text goes to the local model (starts it)")},
+        C{QStringLiteral("agent off"), {}, tr("typed commands only")},
+        C{QStringLiteral("agent start"), {}, tr("start the local model server now")},
+        C{QStringLiteral("agent stop"), {}, tr("shut the model down, free its memory")},
+        C{QStringLiteral("agent status"), {}, tr("model, server, idle stop, auto-approve")},
+        C{QStringLiteral("agent model"), QStringLiteral("<name>"), tr("which model to use")},
+        C{QStringLiteral("agent models"), {}, tr("models the server has")},
+        C{QStringLiteral("agent url"), QStringLiteral("<http://host:port>"), tr("where the model server listens")},
+        C{QStringLiteral("agent server"), QStringLiteral("<command>|auto"), tr("how to start the server (default: ollama serve)")},
+        C{QStringLiteral("agent idle"), QStringLiteral("<minutes>"), tr("stop the server after this long unused (0: never)")},
+        C{QStringLiteral("agent auto"), QStringLiteral("on|off"), tr("act without asking (never for lost)")},
+        C{QStringLiteral("agent reset"), {}, tr("forget the conversation")},
+        C{QStringLiteral("login"), {}, tr("log in to the live ground station")},
+        C{QStringLiteral("logout"), {}, tr("log out")},
+        C{QStringLiteral("clear"), {}, tr("clear the console")},
+    });
+    connect(terminal_, &Terminal::submitted, this, &MainWindow::onTerminalLine);
+    connect(terminal_, &Terminal::agentModeChanged, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("agent/on"), on);
+        if (on) {
+            terminal_->print(tr("agent mode: plain text goes to %1 at %2; /command runs a command yourself").arg(agent_->model(), agent_->endpoint().toString()), theme::kDim);
+            startModel(false);  // warm it up now: the first answer comes sooner
+        }
+    });
+    connect(agent_, &Agent::busyChanged, this, [this](bool b) { terminal_->setBusy(b ? tr("thinking") : QString()); });
+    // while an action waits for the operator, say so instead of "thinking"
+    connect(agent_, &Agent::replied, this, [this](const QString &text) {
+        if (!text.trimmed().isEmpty()) terminal_->print(QStringLiteral("agent › ") + text.trimmed(), theme::kAcid);
+    });
+    connect(agent_, &Agent::failed, this, [this](const QString &err) {
+        terminal_->print(tr("agent: %1").arg(err), theme::kSignal);
+        if (err.contains(QStringLiteral("no model")))
+            terminal_->print(tr("  start a local model server, e.g. Ollama:  curl -fsSL https://ollama.com/install.sh | sh  then  ollama pull qwen2.5:7b-instruct\n"
+                                "  or point the agent elsewhere:  agent url http://127.0.0.1:1234  ·  agent model <name>"), theme::kDim);
+    });
+    connect(agent_, &Agent::toolRequested, this, [this](const Agent::ToolCall &c) {
+        server_->touch();
+        onToolCall(c.id, c.name, c.args);
+    });
+    auto *fold = new QAction(this);  // GUI mode: drop the console in along the bottom, or take it away
+    fold->setShortcut(QKeySequence(Qt::Key_F12));
+    connect(fold, &QAction::triggered, this, [this]() {
+        if (uiTerminal_) return;
+        terminal_->setVisible(!terminal_->isVisible());
+        if (terminal_->isVisible()) terminal_->focusInput();
+    });
+    addAction(fold);
+    auto *mode = new QAction(this);
+    mode->setShortcut(QKeySequence(Qt::Key_F2));
+    connect(mode, &QAction::triggered, this, [this]() { setUiMode(!uiTerminal_); });
+    addAction(mode);
+    connect(terminal_, &Terminal::guiRequested, this, [this]() { setUiMode(false); });
+    connect(terminal_, &Terminal::escapePressed, this, [this]() {
+        if (liveTable_) terminal_->print(tr("watch stopped"), theme::kDim);
+        liveTable_ = nullptr;
+    });
+    auto *focus = new QAction(this);
+    focus->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_L));
+    connect(focus, &QAction::triggered, this, [this]() {
+        terminal_->setVisible(true);
+        terminal_->setCollapsed(false);
+        terminal_->focusInput();
+    });
+    addAction(focus);
+    terminal_->setAgentMode(st.value(QStringLiteral("agent/on"), false).toBool());
+}
+
+void MainWindow::setUiMode(bool terminal) {
+    uiTerminal_ = terminal;
+    QSettings().setValue(QStringLiteral("ui/terminal"), terminal);
+    areas_->setVisible(!terminal);
+    menuWidget()->setVisible(!terminal);
+    terminal_->setFullScreen(terminal);
+    terminal_->setVisible(terminal);  // GUI mode: F12 drops the console in
+    if (terminal) terminal_->focusInput();
+}
+
+void MainWindow::bootConsole() {
+    QList<QPair<QString, QColor>> lines;
+    const QString py = paths::python();
+    lines.append({tr("repository   %1").arg(paths::repoRoot()), theme::kDim});
+    lines.append({tr("python       %1").arg(py), theme::kDim});
+    lines.append({tr("agent        %1 @ %2 · server: %3 · starts when needed (agent on)")
+                       .arg(agent_->model(), agent_->endpoint().toString(), server_->resolvedCommand().isEmpty() ? tr("none installed") : server_->resolvedCommand()), theme::kDim});
+    lines.append({tr("ready. type / for every command · map · status · sim start winged · analyse FWX · F2 plain GUI"), theme::kAcid});
+    terminal_->boot(lines);
+    py::json(this, QStringLiteral("swarmnet.design"), {QStringLiteral("list")}, [this](const QJsonDocument &doc, const QString &) {
+        if (doc.isNull()) return;
+        const QJsonObject o = doc.object();
+        QTimer::singleShot(terminal_->effects() ? 700 : 0, this, [this, o]() {
+            terminal_->print(tr("fleet        %1 models · %2 units · %3 errors · %4 warnings")
+                                 .arg(o.value(QStringLiteral("models")).toArray().size()).arg(o.value(QStringLiteral("units")).toArray().size())
+                                 .arg(o.value(QStringLiteral("errors")).toInt()).arg(o.value(QStringLiteral("warnings")).toInt()),
+                             o.value(QStringLiteral("errors")).toInt() ? theme::kSignal : theme::kDim);
+        });
+    });
+}
+
+void MainWindow::refreshAgentLabel() {
+    terminal_->setAgentLabel(QStringLiteral("%1 @ %2%3").arg(agent_->model(), agent_->endpoint().authority(), autoApprove_ ? tr(" · AUTO") : QString()));
+    if (!server_) return;
+    const auto st = server_->state();
+    const QColor c = st == ModelServer::State::Up || st == ModelServer::State::External ? theme::kAcid
+                   : st == ModelServer::State::Failed ? theme::kSignal : st == ModelServer::State::Off ? theme::kDim : theme::kWarn;
+    terminal_->setModelState(server_->stateText(), c, server_->ours() || st == ModelServer::State::External);
+}
+
+void MainWindow::startModel(bool quiet) {
+    server_->ensure([this, quiet](bool ok, const QString &msg) {
+        if (!msg.isEmpty() && (!quiet || !ok)) terminal_->print(msg, ok ? theme::kDim : theme::kWarn);
+        if (ok && !pendingAsk_.isEmpty()) askAgent(std::exchange(pendingAsk_, QString()));
+    });
+}
+
+void MainWindow::askAgent(const QString &text) {
+    if (server_->state() != ModelServer::State::Up && server_->state() != ModelServer::State::External) {
+        pendingAsk_ = text;  // asked before the model is up: start it, then ask
+        terminal_->setBusy(tr("starting the model"));
+        startModel(false);
+        return;
+    }
+    server_->touch();
+    agent_->ask(text);
+}
+
+void MainWindow::onTerminalLine(const QString &line) {
+    if (terminal_->agentMode() && !line.startsWith(QLatin1Char('/'))) {
+        terminal_->echo(line, true);
+        if (agent_->busy()) {
+            terminal_->print(tr("the agent is still working; wait, or type /agent reset"), theme::kWarn);
+            return;
+        }
+        askAgent(line);
+        return;
+    }
+    const QString cmd = line.startsWith(QLatin1Char('/')) ? line.mid(1) : line;
+    terminal_->echo(cmd, false);
+    blockShown_ = false;
+    runCommand(cmd, false, [this](const QString &out) {
+        if (out.isEmpty() || (blockShown_ && !out.startsWith(QStringLiteral("error")))) return;
+        terminal_->print(out, out.startsWith(QStringLiteral("error")) ? theme::kSignal : theme::kBone);
+    });
+}
+
+void MainWindow::onToolCall(const QString &id, const QString &name, const QJsonObject &args) {
+    const QString cmd = Agent::toCommand(name, args);
+    if (cmd.isEmpty()) {
+        agent_->toolResult(id, QStringLiteral("error: malformed call to %1").arg(name));
+        return;
+    }
+    if (verbOf(cmd) == QStringLiteral("agent")) {  // the model may not reconfigure itself
+        agent_->toolResult(id, QStringLiteral("error: agent settings are for the operator only"));
+        return;
+    }
+    terminal_->print(QStringLiteral("  ▸ %1").arg(cmd), theme::kDim);
+    auto run = [this, id, cmd]() {
+        blockShown_ = false;
+        runCommand(cmd, true, [this, id](const QString &out) {
+            if (!out.isEmpty() && !blockShown_) terminal_->print(out, out.startsWith(QStringLiteral("error")) ? theme::kSignal : theme::kDim);
+            agent_->toolResult(id, out);
+        });
+    };
+    bool lost = false;  // declaring a drone lost always asks, even with auto-approve
+    for (const QString &part : cmd.split(QLatin1Char(';'), Qt::SkipEmptyParts)) lost = lost || verbOf(part) == QStringLiteral("lost");
+    if (!acting(cmd) || (autoApprove_ && !lost)) {
+        run();
+        return;
+    }
+    confirms_.append({cmd, [this, id, run](bool yes) {
+                          if (yes) run();
+                          else agent_->toolResult(id, QStringLiteral("the operator declined this command"));
+                      }});
+    if (confirms_.size() == 1) nextConfirm();
+}
+
+void MainWindow::nextConfirm() {
+    if (confirms_.isEmpty()) return;
+    const Confirm c = confirms_.first();
+    terminal_->setBusy(tr("waiting for your y/N"));
+    terminal_->askConfirm(c.command, [this, c](bool yes) {
+        confirms_.removeFirst();
+        terminal_->setBusy(agent_->busy() ? tr("thinking") : QString());
+        c.answer(yes);
+        nextConfirm();
+    });
+}
+
+void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<void(QString)> done) {
+    // several commands: run one after the other, outputs joined
+    const QStringList parts = line.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+    if (parts.size() > 1) {
+        auto outs = std::make_shared<QStringList>();
+        auto step = std::make_shared<std::function<void(int)>>();
+        *step = [this, parts, fromAgent, done, outs, step](int i) {
+            if (i >= parts.size()) {
+                done(outs->join(QLatin1Char('\n')));
+                return;
+            }
+            runCommand(parts[i], fromAgent, [outs, step, i](const QString &o) {
+                if (!o.isEmpty()) *outs << o;
+                (*step)(i + 1);
+            });
+        };
+        (*step)(0);
+        return;
+    }
+    const QStringList t = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (t.isEmpty()) return done(QString());
+    const QString verb = t[0].toLower();
+    auto arg = [&](int i) { return t.value(i); };
+    auto kw = [&](const QString &key, double fallback) {  // "alt 80", "speed 12", "r 200", "for 60"
+        for (int i = 1; i + 1 < t.size(); ++i)
+            if (t[i].compare(key, Qt::CaseInsensitive) == 0) return t[i + 1].toDouble();
+        return fallback;
+    };
+    auto hasKw = [&](const QString &key) {
+        for (int i = 1; i + 1 < t.size(); ++i)
+            if (t[i].compare(key, Qt::CaseInsensitive) == 0) return true;
+        return false;
+    };
+    auto alive = [this]() {
+        QList<int> ids;
+        for (const QJsonValue &v : lastFrame_.value(QStringLiteral("d")).toArray())
+            if (v.toObject().value(QStringLiteral("alive")).toInt()) ids << v.toObject().value(QStringLiteral("id")).toInt();
+        return ids;
+    };
+    auto parseIds = [&](const QString &s, QString *err) {
+        QList<int> ids;
+        if (s.compare(QStringLiteral("all"), Qt::CaseInsensitive) == 0) return alive();
+        if (s.compare(QStringLiteral("sel"), Qt::CaseInsensitive) == 0) {
+            ids = QList<int>(sel_.begin(), sel_.end());
+            std::sort(ids.begin(), ids.end());
+            if (ids.isEmpty()) *err = QStringLiteral("error: nothing selected");
+            return ids;
+        }
+        const QList<int> known = alive();
+        for (QString p : s.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            if (p.startsWith(QLatin1Char('D'), Qt::CaseInsensitive)) p = p.mid(1);
+            bool ok = false;
+            const int id = p.toInt(&ok);
+            if (!ok) {
+                *err = QStringLiteral("error: %1 is not a drone id").arg(p);
+                return QList<int>();
+            }
+            if (!known.isEmpty() && !known.contains(id)) {
+                *err = QStringLiteral("error: no live drone D%1").arg(id);
+                return QList<int>();
+            }
+            ids << id;
+        }
+        if (ids.isEmpty()) *err = QStringLiteral("error: which drones? e.g. D11,D12 or sel or all");
+        return ids;
+    };
+    auto needLogin = [this, &done]() {
+        if (api_.loggedIn()) return false;
+        done(QStringLiteral("error: no live session: start one with sim start <name>, or login"));
+        return true;
+    };
+
+    if (verb == QStringLiteral("help") || verb == QStringLiteral("?")) {
+        QString html = QStringLiteral("<table cellspacing='0' cellpadding='1'>");
+        for (const QString &l : QString::fromUtf8(kHelp).split(QLatin1Char('\n'))) {
+            const QString sec = l.left(11).trimmed(), rest = l.mid(11);
+            html += QStringLiteral("<tr><td style='color:%1;padding-right:14px'>%2</td><td style='color:%3;white-space:pre'>%4</td></tr>")
+                        .arg(theme::kAcid.name(), sec, theme::kBone.name(), rest.toHtmlEscaped());
+        }
+        terminal_->printHtml(html + QStringLiteral("</table>"));
+        blockShown_ = true;
+        return done(QString::fromUtf8(kHelp));
+    }
+    if (verb == QStringLiteral("gui")) {
+        setUiMode(false);
+        return done(QStringLiteral("plain GUI (F2 or ▣ CONSOLE returns)"));
+    }
+    if (verb == QStringLiteral("console") || verb == QStringLiteral("terminal")) {
+        setUiMode(true);
+        return done(QStringLiteral("console"));
+    }
+    if (verb == QStringLiteral("fx")) {
+        terminal_->setEffects(arg(1).toLower() != QStringLiteral("off"));
+        return done(terminal_->effects() ? QStringLiteral("effects on: scanlines, glow, typewriter") : QStringLiteral("effects off"));
+    }
+    if (verb == QStringLiteral("map")) {
+        if (lastMeta_.isEmpty()) return done(QStringLiteral("error: no live picture yet: sim start <name>, then log in"));
+        if (liveMap_) liveMap_->setSweep(false);  // the previous map block freezes where it is
+        auto *m = new MapView;
+        m->setMinimumHeight(uiTerminal_ ? 420 : 260);
+        m->setCursor(theme::mapCrosshair());
+        m->setStatic(lastMeta_, lastStatic_);
+        m->setFrame(lastFrame_);
+        m->setSelection(sel_);
+        m->setImagery(map_->imagery());
+        if (arg(1).toLower() == QStringLiteral("truth")) m->setTruth(true);
+        connect(m, &MapView::selectionChanged, this, [this](const QSet<int> &ids) { setSelection(ids, true); });
+        connect(m, &MapView::pointPicked, this, [this](QPointF w) {
+            picked_ = w;
+            havePicked_ = true;
+            terminal_->print(tr("point E %1 N %2   (goto sel %1 %2 · orbit sel %1 %2)").arg(qRound(w.x())).arg(qRound(w.y())), theme::kDim);
+        });
+        liveMap_ = m;
+        terminal_->addBlock(m, tr("live map · %1 · click selects · right-click picks a point · wheel zooms").arg(scenarioName_));
+        blockShown_ = true;
+        return done(QStringLiteral("live map shown"));
+    }
+    if (verb == QStringLiteral("watch")) {
+        if (!api_.loggedIn()) return done(QStringLiteral("error: no live session"));
+        auto *t = new FleetTable;
+        liveTable_ = t;
+        terminal_->addBlock(t);
+        blockShown_ = true;
+        return done(QStringLiteral("watching the fleet (Esc or unwatch stops)"));
+    }
+    if (verb == QStringLiteral("unwatch")) {
+        liveTable_ = nullptr;
+        return done(QStringLiteral("watch stopped"));
+    }
+    if (verb == QStringLiteral("clear")) {
+        terminal_->clear();
+        return done(QString());
+    }
+    if (verb == QStringLiteral("area") || verb == QStringLiteral("go")) {
+        QString a = arg(1).toLower();
+        if (a == QStringLiteral("operations")) a = QStringLiteral("ops");
+        if (a == QStringLiteral("simulator")) a = QStringLiteral("sim");
+        if (a == QStringLiteral("testing")) a = QStringLiteral("test");
+        const int i = int(kAreas.indexOf(a));
+        if (i < 0) return done(QStringLiteral("error: areas are %1").arg(kAreas.join(QStringLiteral(", "))));
+        if (uiTerminal_ && !fromAgent) setUiMode(false);  // the areas live in the GUI
+        showTab(i);
+        return done(QStringLiteral("area %1").arg(a));
+    }
+    if (verb == QStringLiteral("status")) {
+        if (!api_.loggedIn()) return done(backend_.running() ? QStringLiteral("backend running, not logged in: login") : QStringLiteral("no live session: sim list, then sim start <name>"));
+        QStringList out;
+        int waiting = 0;
+        for (const QJsonValue &tv : lastTasks_) waiting += tv.toObject().value(QStringLiteral("status")).toString() == QStringLiteral("pending");
+        out << QStringLiteral("%1  %2  t=%3 s  %4%5").arg(lastState_.value(QStringLiteral("done")).toBool() ? QStringLiteral("ENDED") : QStringLiteral("LIVE"),
+                                                          scenarioName_, QString::number(lastState_.value(QStringLiteral("t")).toDouble(), 'f', 0),
+                                                          lastState_.value(QStringLiteral("paused")).toBool() ? QStringLiteral("PAUSED  ") : QString(),
+                                                          waiting ? tr("%n task(s) waiting", nullptr, waiting) : tr("no tasks waiting"));
+        static const char *kNav[] = {"NOMINAL", "DEGRADED", "LOST"};
+        for (const QJsonValue &v : lastFrame_.value(QStringLiteral("d")).toArray()) {
+            const QJsonObject d = v.toObject();
+            const int id = d.value(QStringLiteral("id")).toInt();
+            const bool up = d.value(QStringLiteral("alive")).toInt();
+            const QJsonValue hops = d.value(QStringLiteral("hops"));
+            out << QStringLiteral("D%1  %2 %3 %4 %5  E %6 N %7  %8%9")
+                       .arg(id, -3).arg(droneModel_.value(id, QStringLiteral("—")), -7)
+                       .arg(up ? QString::fromLatin1(kNav[std::clamp(d.value(QStringLiteral("lvl")).toInt(), 0, 2)]) : QStringLiteral("DOWN"), -8)
+                       .arg(QStringLiteral("%1%").arg(qRound(d.value(QStringLiteral("bat")).toDouble() * 100)), 4)
+                       .arg(d.value(QStringLiteral("mode")).toString().toUpper(), -11)
+                       .arg(qRound(d.value(QStringLiteral("ex")).toDouble()), 5).arg(qRound(d.value(QStringLiteral("ey")).toDouble()), 5)
+                       .arg(hops.isNull() ? QStringLiteral("no link") : QStringLiteral("%1 hop").arg(hops.toInt()))
+                       .arg(d.value(QStringLiteral("air")).toString().isEmpty() ? QString() : QStringLiteral("  ") + d.value(QStringLiteral("air")).toString());
+        }
+        if (!fromAgent || terminal_->fullScreen()) {
+            auto *t = new FleetTable;
+            QList<FleetTable::Row> rows;
+            for (const QJsonValue &v : lastFrame_.value(QStringLiteral("d")).toArray()) {
+                const QJsonObject d = v.toObject();
+                const int lvl = std::clamp(d.value(QStringLiteral("lvl")).toInt(), 0, 2);
+                const bool up = d.value(QStringLiteral("alive")).toInt();
+                rows.append({d.value(QStringLiteral("id")).toInt(), droneModel_.value(d.value(QStringLiteral("id")).toInt(), QStringLiteral("—")),
+                             up ? QString::fromLatin1(kNav[lvl]) : QStringLiteral("DOWN"), d.value(QStringLiteral("mode")).toString().toUpper(),
+                             d.value(QStringLiteral("air")).toString().toUpper(), d.value(QStringLiteral("bat")).toDouble(),
+                             d.value(QStringLiteral("hops")).isNull() ? -1 : d.value(QStringLiteral("hops")).toInt(),
+                             d.value(QStringLiteral("ex")).toDouble(), d.value(QStringLiteral("ey")).toDouble(), up, up ? lvl : 2});
+            }
+            t->setRows(rows, out.first());
+            terminal_->addBlock(t);
+            blockShown_ = true;
+        }
+        return done(out.join(QLatin1Char('\n')));
+    }
+    if (verb == QStringLiteral("tasks")) {
+        QStringList out;
+        for (const QJsonValue &tv : lastTasks_) {
+            const QJsonObject tk = tv.toObject();
+            if (tk.value(QStringLiteral("status")).toString() == QStringLiteral("pending"))
+                out << QStringLiteral("#%1  %2  %3").arg(tk.value(QStringLiteral("id")).toInt()).arg(tk.value(QStringLiteral("capability")).toString(), tk.value(QStringLiteral("reason")).toString());
+        }
+        return done(out.isEmpty() ? QStringLiteral("no tasks waiting") : out.join(QLatin1Char('\n')));
+    }
+    if (verb == QStringLiteral("select")) {
+        QString err;
+        if (arg(1).compare(QStringLiteral("none"), Qt::CaseInsensitive) == 0) {
+            setSelection({}, true);
+            return done(QStringLiteral("selection cleared"));
+        }
+        const QList<int> ids = parseIds(arg(1), &err);
+        if (!err.isEmpty()) return done(err);
+        setSelection(QSet<int>(ids.begin(), ids.end()), true);
+        showTab(1);
+        return done(QStringLiteral("selected %1").arg(arg(1)));
+    }
+    if (QStringList{QStringLiteral("goto"), QStringLiteral("orbit"), QStringLiteral("hold"), QStringLiteral("rtb"), QStringLiteral("resume"),
+                    QStringLiteral("flight"), QStringLiteral("lost")}.contains(verb)) {
+        if (needLogin()) return;
+        QString err;
+        const QList<int> ids = parseIds(arg(1), &err);
+        if (!err.isEmpty()) return done(err);
+        QJsonObject a;
+        if (hasKw(QStringLiteral("alt"))) a.insert(QStringLiteral("alt_m"), kw(QStringLiteral("alt"), 0));
+        if (verb == QStringLiteral("goto") || verb == QStringLiteral("orbit")) {
+            bool okx = false, oky = false;
+            const QPointF p(arg(2).toDouble(&okx), arg(3).toDouble(&oky));
+            if (!okx || !oky) return done(QStringLiteral("error: %1 <ids> <east> <north>").arg(verb));
+            if (verb == QStringLiteral("orbit")) {
+                a.insert(QStringLiteral("radius_m"), kw(QStringLiteral("r"), 150));
+                a.insert(QStringLiteral("duration_s"), kw(QStringLiteral("for"), 120));
+            }
+            map_->setPicked(p);
+            return commandDrones(verb == QStringLiteral("orbit") ? QStringLiteral("investigate") : QStringLiteral("goto"), ids, &p, a, done);
+        }
+        if (verb == QStringLiteral("flight")) {
+            if (hasKw(QStringLiteral("speed"))) a.insert(QStringLiteral("speed_mps"), kw(QStringLiteral("speed"), 0));
+            if (a.isEmpty()) return done(QStringLiteral("error: flight <ids> speed V and/or alt A"));
+            return commandDrones(QStringLiteral("set_flight"), ids, nullptr, a, done);
+        }
+        if (verb == QStringLiteral("lost")) {
+            if (ids.size() != 1) return done(QStringLiteral("error: declare one drone lost at a time"));
+            return commandDrones(QStringLiteral("declare_lost"), ids, nullptr, {}, done);
+        }
+        return commandDrones(verb, ids, nullptr, {}, done);
+    }
+    if (verb == QStringLiteral("approve") || verb == QStringLiteral("reject")) {
+        if (needLogin()) return;
+        bool ok = false;
+        const int id = arg(1).remove(QLatin1Char('#')).toInt(&ok);
+        if (!ok) return done(QStringLiteral("error: %1 <task number> (see tasks)").arg(verb));
+        const bool yes = verb == QStringLiteral("approve");
+        api_.decideTask(id, yes, [id, yes, done](int status, const QJsonObject &) {
+            done(status == 200 ? QStringLiteral("task #%1 %2").arg(id).arg(yes ? QStringLiteral("approved") : QStringLiteral("rejected"))
+                               : QStringLiteral("error: task #%1 refused (%2)").arg(id).arg(status));
+        });
+        return;
+    }
+    if (verb == QStringLiteral("pause") || verb == QStringLiteral("unpause")) {
+        if (needLogin()) return;
+        const bool on = verb == QStringLiteral("pause");
+        api_.pause(on, [on, done](int status, const QJsonObject &) {
+            done(status == 200 ? (on ? QStringLiteral("paused") : QStringLiteral("running")) : QStringLiteral("error: refused (%1)").arg(status));
+        });
+        return;
+    }
+    if (verb == QStringLiteral("sim")) {
+        const QString sub = arg(1).toLower();
+        const QDir dir(paths::repoRoot() + QStringLiteral("/scenarios"));
+        if (sub == QStringLiteral("list") || sub.isEmpty()) {
+            QStringList out;
+            QString html = QStringLiteral("<table cellspacing='0' cellpadding='3'>");
+            static const QRegularExpression descRe(QStringLiteral("^description\\s*=\\s*\"(.*)\"\\s*$"), QRegularExpression::MultilineOption);
+            for (const QString &f : dir.entryList({QStringLiteral("swarm_*.toml")}, QDir::Files, QDir::Name)) {
+                QFile file(dir.filePath(f));
+                QString desc;
+                if (file.open(QIODevice::ReadOnly)) desc = descRe.match(QString::fromUtf8(file.readAll())).captured(1);
+                out << f.chopped(5);
+                html += QStringLiteral("<tr><td style='color:%1;padding-right:16px;white-space:nowrap'>%2</td><td style='color:%3'>%4</td></tr>")
+                            .arg(theme::kAcid.name(), f.chopped(5).mid(6), theme::kDim.name(), desc.left(170).toHtmlEscaped() + (desc.size() > 170 ? QStringLiteral("…") : QString()));
+            }
+            terminal_->printHtml(html + QStringLiteral("</table>"));
+            blockShown_ = true;
+            return done(out.join(QStringLiteral("   ")) + QStringLiteral("\nsim start <name> [speed X]"));
+        }
+        if (sub == QStringLiteral("stop")) {
+            backend_.stop();
+            return done(QStringLiteral("backend stopped"));
+        }
+        if (sub == QStringLiteral("start")) {
+            const QString want = arg(2).toLower();
+            QString file;
+            for (const QString &f : dir.entryList({QStringLiteral("*.toml")}, QDir::Files, QDir::Name))
+                if (!want.isEmpty() && (f.chopped(5) == want || f.chopped(5) == QStringLiteral("swarm_") + want)) file = f;
+            if (file.isEmpty()) return done(QStringLiteral("error: no scenario %1 (sim list)").arg(want));
+            startBackend(QStringLiteral("scenarios/") + file, kw(QStringLiteral("speed"), 5));
+            showTab(1);
+            return done(QStringLiteral("starting %1: log in when the dialog opens").arg(file.chopped(5)));
+        }
+        return done(QStringLiteral("error: sim list | start <name> [speed X] | stop"));
+    }
+    if (verb == QStringLiteral("test")) {
+        static const QHash<QString, QStringList> suites = {
+            {QStringLiteral("pytest"), {QStringLiteral("-m"), QStringLiteral("pytest"), QStringLiteral("-q")}},
+            {QStringLiteral("scenarios"), {QStringLiteral("-m"), QStringLiteral("swarmnet.sim"), QStringLiteral("scenarios"), QStringLiteral("--compare")}},
+            {QStringLiteral("fleet"), {QStringLiteral("-m"), QStringLiteral("swarmnet.design"), QStringLiteral("check")}},
+            {QStringLiteral("lint"), {QStringLiteral("-m"), QStringLiteral("ruff"), QStringLiteral("check"), QStringLiteral(".")}}};
+        const QString which = arg(1).toLower();
+        if (!suites.contains(which)) return done(QStringLiteral("error: test pytest|scenarios|fleet|lint"));
+        if (termProc_) return done(QStringLiteral("error: a test is already running"));
+        termProc_ = new QProcess(this);
+        termProc_->setWorkingDirectory(paths::repoRoot());
+        termProc_->setProcessChannelMode(QProcess::MergedChannels);
+        auto tail = std::make_shared<QStringList>();
+        QPointer<RunBlock> block = new RunBlock(tr("test %1").arg(which));
+        terminal_->addBlock(block);
+        blockShown_ = true;
+        connect(termProc_, &QProcess::readyRead, this, [this, tail, block]() {
+            for (const QString &l : QString::fromUtf8(termProc_->readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+                if (block) block->addLine(l);
+                *tail << l;
+                if (tail->size() > 25) tail->removeFirst();
+            }
+        });
+        connect(termProc_, &QProcess::finished, this, [this, which, tail, done, block](int code, QProcess::ExitStatus) {
+            termProc_->deleteLater();
+            termProc_ = nullptr;
+            terminal_->setBusy(QString());
+            if (block) block->finish(code == 0, tail->isEmpty() ? QString() : tail->last());
+            done(QStringLiteral("%1 %2 (exit %3)\n").arg(which.toUpper(), code == 0 ? QStringLiteral("PASSED") : QStringLiteral("FAILED")).arg(code)
+                 + tail->mid(std::max<qsizetype>(0, tail->size() - 8)).join(QLatin1Char('\n')));
+        });
+        terminal_->setBusy(tr("running %1").arg(which));
+        termProc_->start(paths::python(), suites.value(which));
+        return;
+    }
+    if (verb == QStringLiteral("models") || verb == QStringLiteral("units")) {
+        const bool models = verb == QStringLiteral("models");
+        QPointer<QWidget> slot = terminal_->reserve();
+        py::json(this, QStringLiteral("swarmnet.design"), {QStringLiteral("list")}, [this, models, done, slot](const QJsonDocument &doc, const QString &err) {
+            if (doc.isNull()) return done(QStringLiteral("error: ") + err);
+            const QJsonObject o = doc.object();
+            QStringList text;
+            if (models) {
+                auto *row = new QWidget;
+                auto *rl = new QHBoxLayout(row);
+                rl->setContentsMargins(8, 8, 8, 8);
+                rl->setSpacing(10);
+                for (const QJsonValue &v : o.value(QStringLiteral("models")).toArray()) {
+                    const QJsonObject m = v.toObject();
+                    const QString code = m.value(QStringLiteral("codename")).toString();
+                    text << QStringLiteral("%1  %2  %3  rev %4  %5 kg").arg(code, m.value(QStringLiteral("name")).toString(), m.value(QStringLiteral("type")).toString())
+                                .arg(m.value(QStringLiteral("latest")).toInt()).arg(m.value(QStringLiteral("mass_kg")).toDouble(), 0, 'f', 2);
+                    auto *card = new QWidget;
+                    auto *cl = new QVBoxLayout(card);
+                    cl->setContentsMargins(0, 0, 0, 0);
+                    auto *plan = new PlanformView;
+                    plan->setFixedSize(220, 150);
+                    auto *lab = new QLabel(QStringLiteral("<span style='color:%1'>%2</span>  <span style='color:%3'>%4</span><br><span style='color:%5'>%6 · REV %7 · %8 KG</span>")
+                                               .arg(theme::kAcid.name(), code, theme::kBone.name(), m.value(QStringLiteral("name")).toString().toUpper(), theme::kDim.name(),
+                                                    m.value(QStringLiteral("type")).toString().toUpper().replace(QLatin1Char('_'), QLatin1Char('-')))
+                                               .arg(m.value(QStringLiteral("latest")).toInt()).arg(m.value(QStringLiteral("mass_kg")).toDouble(), 0, 'f', 2));
+                    lab->setFont(theme::mono(9.5));
+                    cl->addWidget(plan);
+                    cl->addWidget(lab);
+                    rl->addWidget(card);
+                    QPointer<PlanformView> pp = plan;
+                    py::json(this, QStringLiteral("swarmnet.design"), {QStringLiteral("show"), code}, [pp](const QJsonDocument &d, const QString &) {
+                        if (pp && !d.isNull()) pp->setModel(d.object().value(QStringLiteral("surfaces")).toArray(), d.object().value(QStringLiteral("cg_x")).toDouble());
+                    });
+                }
+                rl->addStretch(1);
+                terminal_->addBlock(row, tr("models · analyse <CODE> · history <CODE>"), slot);
+            } else {
+                QString html = QStringLiteral("<table cellspacing='0' cellpadding='3'>");
+                for (const QJsonValue &v : o.value(QStringLiteral("units")).toArray()) {
+                    const QJsonObject u = v.toObject();
+                    text << QStringLiteral("%1  %2 rev %3  node %4  %5  %6 h").arg(u.value(QStringLiteral("tail")).toString(), u.value(QStringLiteral("model")).toString())
+                                .arg(u.value(QStringLiteral("revision")).toInt()).arg(u.value(QStringLiteral("node_id")).toInt())
+                                .arg(u.value(QStringLiteral("status")).toString()).arg(u.value(QStringLiteral("flight_hours")).toDouble(), 0, 'f', 1);
+                    html += QStringLiteral("<tr><td style='color:%1;padding-right:16px'>%2</td><td style='color:%3;padding-right:16px'>%4 REV %5</td><td style='color:%6'>NODE %7 · %8 · %9 H</td></tr>")
+                                .arg(theme::kAcid.name(), u.value(QStringLiteral("tail")).toString(), theme::kBone.name(), u.value(QStringLiteral("model")).toString())
+                                .arg(u.value(QStringLiteral("revision")).toInt()).arg(theme::kDim.name()).arg(u.value(QStringLiteral("node_id")).toInt())
+                                .arg(u.value(QStringLiteral("status")).toString().toUpper()).arg(u.value(QStringLiteral("flight_hours")).toDouble(), 0, 'f', 1);
+                }
+                auto *lab = new QLabel(html + QStringLiteral("</table>"));
+                lab->setFont(theme::mono(10.5));
+                terminal_->addBlock(lab, tr("units · log <TAIL>"), slot);
+            }
+            blockShown_ = true;
+            done(text.join(QLatin1Char('\n')));
+        });
+        return;
+    }
+    if (verb == QStringLiteral("log") || verb == QStringLiteral("history")) {
+        const bool log = verb == QStringLiteral("log");
+        if (arg(1).isEmpty()) return done(log ? QStringLiteral("error: log <TAIL>, e.g. log FWX-01") : QStringLiteral("error: history <CODE>, e.g. history FWX"));
+        const QString key = log ? arg(1) : arg(1).toUpper();
+        QPointer<QWidget> slot = terminal_->reserve();
+        py::json(this, QStringLiteral("swarmnet.design"), {log ? QStringLiteral("unit") : QStringLiteral("history"), key}, [this, log, key, done, slot](const QJsonDocument &doc, const QString &err) {
+            if (doc.isNull()) return done(QStringLiteral("error: ") + err.section(QLatin1Char('\n'), -1));
+            QList<TimelineView::Entry> entries;
+            QStringList text;
+            if (log) {
+                const QJsonArray l = doc.object().value(QStringLiteral("log")).toArray();
+                for (qsizetype i = l.size() - 1; i >= 0; --i) {
+                    const QJsonObject e = l[i].toObject();
+                    const QString kind = e.value(QStringLiteral("kind")).toString();
+                    const QColor c = kind == QStringLiteral("flight") ? theme::kAcid : kind == QStringLiteral("incident") ? theme::kSignal
+                                   : (kind == QStringLiteral("repair") || kind == QStringLiteral("parts")) ? theme::kWarn : theme::kBone;
+                    entries.append({e.value(QStringLiteral("date")).toString(), kind, e.value(QStringLiteral("hours")).toDouble() > 0 ? QStringLiteral("%1 H").arg(e.value(QStringLiteral("hours")).toDouble()) : QString(),
+                                    {e.value(QStringLiteral("text")).toString()}, c});
+                    text << QStringLiteral("%1 %2 %3").arg(e.value(QStringLiteral("date")).toString(), kind, e.value(QStringLiteral("text")).toString());
+                }
+            } else {
+                const QJsonArray revs = doc.array();
+                for (qsizetype i = revs.size() - 1; i >= 0; --i) {
+                    const QJsonObject r = revs[i].toObject();
+                    QStringList lines{r.value(QStringLiteral("notes")).toString()};
+                    for (const QJsonValue &c : r.value(QStringLiteral("changes")).toArray()) lines << QStringLiteral("· ") + c.toString();
+                    entries.append({r.value(QStringLiteral("date")).toString(), QStringLiteral("revision"), QStringLiteral("REV %1").arg(r.value(QStringLiteral("revision")).toInt()), lines,
+                                    i == revs.size() - 1 ? theme::kAcid : theme::kBone});
+                    text << QStringLiteral("rev %1: %2").arg(r.value(QStringLiteral("revision")).toInt()).arg(lines.join(QStringLiteral("; ")));
+                }
+            }
+            auto *tl = new TimelineView;
+            tl->setEntries(entries, tr("NOTHING YET"));
+            tl->setMinimumHeight(std::min(460, tl->sizeHint().height()));
+            terminal_->addBlock(tl, log ? tr("logbook · %1").arg(key) : tr("design history · %1").arg(key), slot);
+            blockShown_ = true;
+            done(text.join(QLatin1Char('\n')));
+        });
+        return;
+    }
+    if (verb == QStringLiteral("analyse") || verb == QStringLiteral("analyze")) {
+        const QString code = arg(1).toUpper();
+        if (code.isEmpty()) return done(QStringLiteral("error: analyse <CODE> [rev N]"));
+        const int rev = int(kw(QStringLiteral("rev"), 0));
+        QStringList showArgs{QStringLiteral("show"), code}, args{QStringLiteral("analyse"), code};
+        if (rev > 0) showArgs << QStringLiteral("--rev") << QString::number(rev), args << QStringLiteral("--rev") << QString::number(rev);
+        if (!uiTerminal_) {
+            showTab(6);
+            design_->analyseModel(code, rev);  // the GUI's charts too
+        }
+        terminal_->setBusy(tr("solving the vortex lattice"));
+        QPointer<QWidget> slot = terminal_->reserve();
+        py::json(this, QStringLiteral("swarmnet.design"), showArgs, [this, args, code, done, slot](const QJsonDocument &shown, const QString &err) {
+            if (shown.isNull()) {
+                terminal_->setBusy(QString());
+                return done(QStringLiteral("error: ") + err.section(QLatin1Char('\n'), -1));
+            }
+            py::json(this, QStringLiteral("swarmnet.design"), args, [this, shown, code, done, slot](const QJsonDocument &doc, const QString &err2) {
+                terminal_->setBusy(QString());
+                if (doc.isNull()) return done(QStringLiteral("error: ") + err2.section(QLatin1Char('\n'), -1));
+                const QJsonObject r = doc.object();
+                const QJsonObject g = r.value(QStringLiteral("geometry")).toObject(), st = r.value(QStringLiteral("stability")).toObject();
+                const QJsonObject trim = r.value(QStringLiteral("trim")).toObject(), p = r.value(QStringLiteral("performance")).toObject();
+                QStringList text{QStringLiteral("%1 rev %2: %3 kg, span %4 m, AR %5").arg(code).arg(r.value(QStringLiteral("model")).toObject().value(QStringLiteral("revision")).toInt())
+                                     .arg(g.value(QStringLiteral("mass_kg")).toDouble(), 0, 'f', 2).arg(g.value(QStringLiteral("b_ref")).toDouble(), 0, 'f', 2).arg(g.value(QStringLiteral("aspect_ratio")).toDouble(), 0, 'f', 1),
+                                 QStringLiteral("stall %1 m/s · trim %2 · best glide L/D %3 at %4 m/s").arg(p.value(QStringLiteral("v_stall")).toDouble(), 0, 'f', 1)
+                                     .arg(trim.value(QStringLiteral("v")).isNull() ? QStringLiteral("none") : QStringLiteral("%1 m/s").arg(trim.value(QStringLiteral("v")).toDouble(), 0, 'f', 1))
+                                     .arg(p.value(QStringLiteral("ld_max")).toDouble(), 0, 'f', 1).arg(p.value(QStringLiteral("v_best_glide")).toDouble(), 0, 'f', 1),
+                                 QStringLiteral("endurance %1 min · range %2 km · loiter %3 W · static margin %4%").arg(p.value(QStringLiteral("endurance_min")).toDouble(), 0, 'f', 0)
+                                     .arg(p.value(QStringLiteral("range_km")).toDouble(), 0, 'f', 1).arg(p.value(QStringLiteral("p_cruise_w")).toDouble(), 0, 'f', 0)
+                                     .arg(st.value(QStringLiteral("static_margin")).toDouble() * 100, 0, 'f', 1)};
+                for (const QJsonValue &w : r.value(QStringLiteral("warnings")).toArray()) text << QStringLiteral("! ") + w.toString();
+                auto *box = new QWidget;
+                auto *bl = new QHBoxLayout(box);
+                bl->setContentsMargins(6, 6, 6, 6);
+                bl->setSpacing(8);
+                auto *plan = new PlanformView;
+                plan->setModel(shown.object().value(QStringLiteral("surfaces")).toArray(), g.value(QStringLiteral("cg_x")).toDouble());
+                plan->setReport(r);
+                plan->setMinimumSize(260, 230);
+                auto *power = new ChartView, *ld = new ChartView;
+                power->setLabels(tr("Power needed"), tr("airspeed m/s"), tr("W"));
+                ld->setLabels(tr("Lift / drag"), tr("airspeed m/s"), tr("L/D"));
+                fillAeroCharts(r, power, ld, nullptr, nullptr);
+                auto *nums = new QLabel;
+                nums->setFont(theme::mono(10));
+                nums->setTextFormat(Qt::RichText);
+                nums->setWordWrap(true);
+                QString h;
+                for (int i = 0; i < text.size(); ++i)
+                    h += QStringLiteral("<div style='color:%1;margin-bottom:6px'>%2</div>").arg((i == 0 ? theme::kBone : text[i].startsWith(QLatin1Char('!')) ? theme::kWarn : theme::kAcid).name(), text[i].toHtmlEscaped());
+                if (r.value(QStringLiteral("warnings")).toArray().isEmpty()) h += QStringLiteral("<div style='color:%1'>■ stable, trims, no warnings</div>").arg(theme::kAcid.name());
+                nums->setText(h);
+                nums->setMinimumWidth(220);
+                bl->addWidget(plan, 3);
+                bl->addWidget(power, 3);
+                bl->addWidget(ld, 3);
+                bl->addWidget(nums, 2);
+                box->setMinimumHeight(250);
+                terminal_->addBlock(box, tr("vortex lattice · %1 · %2 panels").arg(code).arg(g.value(QStringLiteral("panels")).toInt()), slot);
+                blockShown_ = true;
+                done(text.join(QLatin1Char('\n')));
+            });
+        });
+        return;
+    }
+    if (verb == QStringLiteral("layer")) {
+        const QString l = arg(1).toLower();
+        if (!QStringList{QStringLiteral("none"), QStringLiteral("sim"), QStringLiteral("satellite")}.contains(l)) return done(QStringLiteral("error: layer none|sim|satellite"));
+        setImagery(l);
+        return done(QStringLiteral("map imagery: %1").arg(l));
+    }
+    if (verb == QStringLiteral("truth") || verb == QStringLiteral("sweep")) {
+        const bool on = arg(1).toLower() != QStringLiteral("off");
+        (verb == QStringLiteral("truth") ? truthAct_ : sweepAct_)->setChecked(on);
+        return done(QStringLiteral("%1 %2").arg(verb, on ? QStringLiteral("on") : QStringLiteral("off")));
+    }
+    if (verb == QStringLiteral("login")) {
+        showLogin();
+        return done(api_.loggedIn() ? QStringLiteral("logged in as %1 (%2)").arg(api_.user(), api_.role()) : QStringLiteral("not logged in"));
+    }
+    if (verb == QStringLiteral("logout")) {
+        api_.logout();
+        updateControls();
+        return done(QStringLiteral("logged out"));
+    }
+    if (verb == QStringLiteral("agent")) {
+        if (fromAgent) return done(QStringLiteral("error: agent settings are for the operator only"));
+        const QString sub = arg(1).toLower();
+        QSettings st;
+        if (sub == QStringLiteral("start")) {
+            server_->ensure([done](bool ok, const QString &msg) { done(ok ? (msg.isEmpty() ? QStringLiteral("model server already up") : msg) : QStringLiteral("error: ") + msg); });
+            return;
+        }
+        if (sub == QStringLiteral("stop")) {
+            server_->stop();
+            return done(QString());
+        }
+        if (sub == QStringLiteral("server")) {
+            const QString cmd = t.mid(2).join(QLatin1Char(' '));
+            server_->setCommand(cmd == QStringLiteral("auto") ? QString() : cmd);
+            st.setValue(QStringLiteral("agent/server"), server_->command());
+            const QString r = server_->resolvedCommand();
+            return done(cmd.isEmpty() ? tr("model server command: %1").arg(r.isEmpty() ? tr("none found (install Ollama, or agent server <command>)") : r)
+                                      : tr("model server command: %1").arg(r.isEmpty() ? tr("auto (none found)") : r));
+        }
+        if (sub == QStringLiteral("idle")) {
+            server_->setIdleMinutes(arg(2).toInt());
+            st.setValue(QStringLiteral("agent/idle"), server_->idleMinutes());
+            return done(server_->idleMinutes() ? tr("a model server the app started stops after %1 min without use").arg(server_->idleMinutes())
+                                               : tr("idle stop off: the model server runs until agent stop or the app closes"));
+        }
+        if (sub == QStringLiteral("status")) {
+            const QString r = server_->resolvedCommand();
+            return done(tr("%1 · %2 @ %3 · server command: %4 · idle stop: %5 · auto-approve %6")
+                            .arg(server_->stateText(), agent_->model(), agent_->endpoint().toString(), r.isEmpty() ? tr("none found") : r,
+                                 server_->idleMinutes() ? tr("%1 min").arg(server_->idleMinutes()) : tr("off"), autoApprove_ ? tr("on") : tr("off")));
+        }
+        if (sub == QStringLiteral("on") || sub == QStringLiteral("off")) {
+            terminal_->setAgentMode(sub == QStringLiteral("on"));
+            st.setValue(QStringLiteral("agent/on"), sub == QStringLiteral("on"));
+            if (sub == QStringLiteral("on")) startModel(false);
+            return done(sub == QStringLiteral("on") ? QStringLiteral("agent mode: plain text goes to the model (/command runs a command)") : QStringLiteral("manual mode"));
+        }
+        if (sub == QStringLiteral("url") && !arg(2).isEmpty()) {
+            agent_->setEndpoint(QUrl(arg(2)));
+            server_->setEndpoint(QUrl(arg(2)));
+            st.setValue(QStringLiteral("agent/url"), arg(2));
+            refreshAgentLabel();
+            return done(QStringLiteral("agent endpoint %1").arg(arg(2)));
+        }
+        if (sub == QStringLiteral("model") && !arg(2).isEmpty()) {
+            agent_->setModel(arg(2));
+            server_->setModel(arg(2));
+            st.setValue(QStringLiteral("agent/model"), arg(2));
+            refreshAgentLabel();
+            return done(QStringLiteral("agent model %1").arg(arg(2)));
+        }
+        if (sub == QStringLiteral("auto")) {
+            autoApprove_ = arg(2).toLower() == QStringLiteral("on");
+            st.setValue(QStringLiteral("agent/auto"), autoApprove_);
+            refreshAgentLabel();
+            return done(autoApprove_ ? QStringLiteral("auto-approve ON: the agent acts without asking (declaring a drone lost still asks)")
+                                     : QStringLiteral("auto-approve off: acting commands wait for your y/n"));
+        }
+        if (sub == QStringLiteral("reset")) {
+            agent_->reset();
+            confirms_.clear();
+            return done(QStringLiteral("agent conversation cleared"));
+        }
+        if (sub == QStringLiteral("models")) {
+            agent_->listModels([done, this](const QStringList &names, const QString &err) {
+                done(err.isEmpty() ? QStringLiteral("models at %1: %2").arg(agent_->endpoint().toString(), names.join(QStringLiteral(", ")))
+                                   : QStringLiteral("error: %1 (%2)").arg(agent_->endpoint().toString(), err));
+            });
+            return;
+        }
+        return done(QStringLiteral("agent: %1 at %2, auto-approve %3 · agent on|off|url|model|models|auto|reset")
+                        .arg(agent_->model(), agent_->endpoint().toString(), autoApprove_ ? QStringLiteral("on") : QStringLiteral("off")));
+    }
+    done(QStringLiteral("error: unknown command %1 (help lists them)").arg(verb));
+}
+
+void MainWindow::runStartup(const QString &commands, const QUrl &agentUrl, const QString &agentModel, const QString &ask,
+                            const QString &type) {
+    if (agentUrl.isValid() && !agentUrl.isEmpty()) agent_->setEndpoint(agentUrl), server_->setEndpoint(agentUrl);
+    if (!agentModel.isEmpty()) agent_->setModel(agentModel), server_->setModel(agentModel);
+    refreshAgentLabel();
+    if (!type.isEmpty()) QTimer::singleShot(2500, this, [this, type]() { terminal_->setInput(type); });
+    QTimer::singleShot(1500, this, [this, commands, ask]() {
+        for (const QString &c : commands.split(QLatin1Char(';'), Qt::SkipEmptyParts)) onTerminalLine(c.trimmed());
+        if (!ask.isEmpty()) {
+            terminal_->setAgentMode(true);
+            onTerminalLine(ask);
+        }
+    });
 }

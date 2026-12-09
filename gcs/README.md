@@ -1,13 +1,45 @@
 # SwarmNet Ground Control (C++ / Qt 6)
 
-A desktop app for Ubuntu that runs and commands SwarmNet: the live operational picture, operator commands, task approvals, signed drone software updates, a built-in code editor, and signed self-updates.
+A desktop app for Ubuntu and the project's workspace. It opens on a home panel with six areas:
 
-![Operations tab](docs/operations.png)
+| Area | What it is for |
+|---|---|
+| **Operations** | Command a running swarm: the map, fleet, commands with exact parameters, task requests, signed software rollout, and the log |
+| **Simulator** | Pick a scenario, fly it live (then command it in Operations), run its checks headless, or record a replay |
+| **Testing** | Python tests, the scenario battery, the fleet check, lint, and the app's own tests, with pass/fail per job |
+| **Code** | A code map that keeps the **onboard core** (backbone), each **extension** (with the hardware it needs), contracts, ground, design, simulator, fleet data and the app apart, plus the editor |
+| **Field** | Real drones. Today it has a preflight checklist per unit, generated from its model's hardware and extensions, and a test of the PX4 bridge against its stand-in. The MAVLink link comes in roadmap phase W6 |
+| **Design** | Your drone **models** (one file per revision), **units** (physical aircraft with a logbook), **aerodynamics** (vortex lattice and performance) and **design history** |
+
+The app opens as a **full-screen console**, which is the main way to work it. `F2` (or **▤ GUI** / **▣ CONSOLE**) switches to the plain GUI and back, and the app remembers your choice.
+
+The app draws the console itself, not a system terminal, so commands answer with visual blocks in the scrollback:
+- **`map`:** a live, clickable map (click to select drones, right-click to pick a point).
+- **`status` and `watch`:** a fleet table with battery bars and link pips; `watch` keeps it live until `Esc`.
+- **`analyse`:** the vortex lattice over the planform, plus power and L/D charts.
+- **`log` and `history`:** timelines.
+- **`models`:** planform thumbnails.
+- **`test`:** a live progress block that ends in a dot-matrix **PASSED** / **FAILED**.
+
+Effects are CRT scanlines and a vignette, a phosphor glow on new output, typewriter text and a boot sequence; `fx off` turns them off.
+
+In **agent** mode a local language model works the app through the same commands, and anything that acts waits for your `y` (or a click on **[Y] RUN**). In the GUI, `F12` drops the console in along the bottom.
+
+Keys:
+- **Console:** `F2` switches console and GUI, `Ctrl+L` focuses the input, `PgUp` / `PgDn` scroll, and `Esc` stops a `watch`.
+- **GUI:** `1`-`6` on the home panel, `Ctrl+1`-`Ctrl+6` anywhere, and `Home` (or `Ctrl+0`) to return.
+
+![Console](docs/console.png)
+![Typing / lists every command](docs/palette.png)
+![Console: models, vortex lattice, test run](docs/console-design.png)
+![Home (GUI)](docs/home.png)
+![Design: aerodynamics](docs/aero.png)
+![Operations: the agent holds a flying wing](docs/operations.png)
 
 **Look:** cyber-brutalist, closer to a game HUD than to office software.
-- **Palette:** a black void with bone-white type. Hacker green (`#00FF41`) marks what is live and every control that sends a command. Orange-red marks threats and danger, and amber marks uncertain estimates. There is no blue anywhere.
+- **Palette:** a black void with bone-white type. Deep terminal green (`#009933`) marks what is live and every control that sends a command. Orange-red marks threats and danger, and amber marks uncertain estimates. There is no blue anywhere.
 - **Minimal by default:** the map takes the screen. Beside it sits the fleet, one line per drone: its worst problem, or its navigation state when it has none. The command panel appears only while drones are selected, and the request panel only while a request is waiting. Everything that scrolls (events, audit, backend output) is on the **Log** tab; the latest event is one line at the bottom of the window.
-- **Map:** sparse dots, scanlines, the radio range as a dotted ring, and bone domes for your own drones, over optional imagery. No axis labels or range rings. A single selected drone gets a two-line callout. The truth view is flagged with hazard stripes.
+- **Map:** sparse dots, scanlines, the radio range as a dotted ring, and your own drones over optional imagery: domes for multirotors and hovering quadplanes, aircraft outlines pointing along the heading for drones flying on a wing. The fleet list names each drone's model (or unit tail number). No axis labels or range rings. A single selected drone gets a two-line callout. The truth view is flagged with hazard stripes.
 - **Frames and type:** square "plates" with `+` ticks at the corners, The mission clock, bottom right, is a hand-drawn 5×7 dot-matrix display. Everything else is set in IBM Plex Mono, bundled under the SIL Open Font License.
 - **Cursors:** a large arrow everywhere, and a 56 px green crosshair over the map.
 - **Motion:** one slow radar sweep, which **≡ → Radar sweep** (or `S`) turns off.
@@ -32,14 +64,78 @@ swarmnet-gcs (C++/Qt)  --HTTP(S) + session token-->  python -m swarmnet.sim.swar
 
 The app is a client of the ground station's API, the same one the browser viewer uses. The server enforces roles, two-factor login and the audit log, so the app cannot bypass them; it only shows the buttons a role may use.
 
-## Tabs
+## Terminal
+
+```
+› sim start winged speed 5        # fly the winged swarm live (log in when asked)
+› status                          # every drone: model, navigation, battery, mode, position, link
+› goto D11,D12 900 900 alt 80     # several drones, exact point and altitude (wings loiter there)
+› orbit D31 1200 600 r 200 for 90
+› hold D21 · rtb all · resume sel · flight D13 speed 14
+› tasks · approve 1
+› analyse FLX rev 1               # vortex lattice: numbers here, charts in Design
+› test pytest · test scenarios    # output streams into the terminal
+› layer satellite · truth on · area design
+› map · watch · models · history FWX · log FWX-01 · fx off · gui
+```
+
+Type **`/`** to see every command with a one-line description. The list filters as you type (`/ag` shows only the agent commands) and disappears when the `/` is deleted. `↑`/`↓` pick an entry, `Tab`, `Enter` or a click fills it in, and while you type a command's arguments the list shows what they should be.
+
+Drone ids are written `D11,D12`, `11,12`, `sel` (the map selection) or `all`. Several commands can go on one line, separated by `;`. `↑` brings back earlier commands (kept between sessions), and `Tab` completes a word. Warnings and operator actions from the live run scroll by in the terminal, and the header shows the latest event and the mission clock.
+
+### Local language model (agent mode)
+
+Click **AGENT** in the terminal header, or type `agent on`. Plain text then goes to a local model, and `/command` still runs a command yourself.
+
+**Server:** the app talks to any OpenAI-compatible server on your machine: Ollama (default `http://127.0.0.1:11434`), llama.cpp's `llama-server`, LM Studio (`:1234`) or vLLM. Nothing leaves the machine unless you point it elsewhere. For example, with Ollama:
+
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+```
+
+```bash
+ollama pull qwen2.5:7b-instruct
+```
+
+**Settings:** `agent url http://127.0.0.1:1234` and `agent model <name>` change the server and model, and `agent models` lists what the server offers. Each setting is remembered.
+
+**The model runs only while it is needed:**
+- **Starting:** switching to agent mode, or asking something while no server answers, starts the server. The app runs `ollama serve` if Ollama is installed, or your own command (`agent server llama-server -m ~/models/qwen.gguf --port 8080`, together with `agent url http://127.0.0.1:8080`). A question asked meanwhile waits and is sent once the server is up.
+- **Downloading:** with Ollama, a model that isn't downloaded yet triggers a question first: **DOWNLOAD MODEL [Y/N]** (several GB, once). The download runs as a progress block.
+- **Stopping:** `agent stop` or **■ STOP MODEL** in the header shuts the server down and frees its memory. For a server SwarmNet did not start (an Ollama system service, say), it only unloads the model and leaves the server running.
+- **Idle:** a server SwarmNet started also stops after 15 minutes unused (`agent idle <minutes>`, `0` turns this off), and always when the app closes.
+- **Status:** the header shows the state (○ OFF · ◌ STARTING · ● UP), and `agent status` shows the details.
+
+**Tools:** the model gets ten tools:
+- get the status, command drones, approve or reject a task;
+- list scenarios and start one;
+- list models, analyse a model;
+- run tests, switch view;
+- run a terminal command.
+
+Each tool call is turned into a terminal command and shown as `▸ hold D21`. It then runs through the same code path as a typed command, so the server's role checks and audit log apply.
+
+**Safety:** commands that act wait for your `y/N`. These are drone commands, task decisions, pause, starting or stopping a simulation, tests, and log in or out. `agent auto on` lets the agent act without asking, except **declaring a drone lost**, which always asks. The model cannot change the agent's own settings.
+
+## Design area
+
+Everything here is computed by `python -m swarmnet.design` (the same code the tests use), from the files in `fleet/`:
+
+- **Models.** Each model has a top-view drawing with the centre of gravity, plus its surfaces, mass breakdown, hardware, and extensions (with any missing hardware flagged), and the findings of the fleet check. **New model** copies a template or one of your models. **New revision** copies the latest revision to the next number. Both open the file in Code.
+- **Units · logbook.** Each physical aircraft has a timeline: built, flights (with hours), software, repairs, incidents, parts. **New unit** picks the tail number and swarm node id; **Add log entry** appends to the unit's file.
+- **Aerodynamics.** The report shows:
+  - the vortex lattice drawn over the planform, each panel coloured by how close its strip is to stalling, with the neutral point;
+  - power needed and L/D against speed, lift and pitching moment against angle of attack, and spanwise loading against the stall limit;
+  - stall, hands-off trim, best glide, loiter power, endurance, range, top speed, climb and turn radius;
+  - static margin, Cn_β and Cl_β, and hover power for a quadplane.
+- **Design history.** Every revision with what changed and its effect on endurance, stall speed, static margin and L/D.
+
+## Operations tabs
 
 | Tab | What it does |
 |---|---|
-| **Operations** | Map (ground picture, or simulation truth) over satellite imagery or the simulator's terrain: drones, radio links, fused estimates. Fleet list (state and battery). Commands for the selected drones, with exact parameters. Waiting mission requests to approve or reject. |
-| **Drone software** | Generate the release key (once). Package the current code (`tools/build_release.py`, reproducible tar.gz), sign it (`tools/sign_release.py`) and push it as a canary-first campaign (commander only). Watch each drone download, stage, switch at home, health-check and roll back. |
-| **Code** | Edit SwarmNet's files (Python, TOML scenarios, docs) with line numbers and highlighting; save (atomic); run the tests or a scenario; restart the backend so the running simulation uses the new code. |
-| **App update** | Check a folder or an `https://` URL for `manifest.json`. Install only a build that is signed by the release key, matches its SHA-256 and is newer; swap the binary atomically (the previous build is kept as `swarmnet-gcs.previous`) and restart. |
+| **Map** | Map (ground picture, or simulation truth) over satellite imagery or the simulator's terrain: drones, radio links, fused estimates. Fleet list (state and battery). Commands for the selected drones, with exact parameters. Waiting mission requests to approve or reject. |
+| **Software rollout** | Generate the release key (once). Package the current code (`tools/build_release.py`, reproducible tar.gz), sign it (`tools/sign_release.py`) and push it as a canary-first campaign (commander only). Watch each drone download, stage, switch at home, health-check and roll back. |
 | **Log** | Events, the audit log, and the output of the backend the app started. Demo passwords and authenticator secrets are filtered out. |
 
 ## Commanding drones
@@ -68,11 +164,15 @@ There are two kinds of imagery:
 - **Satellite** shows Esri World Imagery tiles, fetched on demand and cached on disk (300 MB at most). The simulated world is in local metres, so **Layers → Satellite location…** pins the centre of the operating area to a latitude and longitude. The default is PX4's SITL home in Zurich. Over real hardware the photo shows the real place. In the simulator it is only a backdrop: its lake and woods do not line up with the simulated ones.
 - **Sim terrain** shows the simulator's own overhead terrain, the same texture the drones' cameras match against (`GET /api/terrain`).
 
+## Window size
+
+Each area, and each tabbed page inside it, takes its minimum size from the page shown, not the largest page. The window therefore shrinks to roughly 860 × 450, and it opens sized to the screen (at most 1500 × 920), which suits HiDPI laptops. The Operations side column scrolls when the window is short, and the area tabs scroll when it is narrow. `--size WxH` opens at a given size and prints the minimum.
+
 ## The ≡ menu and shortcuts
 
-The strip at the top keeps only the tabs, the link state, **Pause** (`Space`) and the **≡** menu. The menu holds log in and log out, **Truth view** (`T`), **Radar sweep** (`S`), the satellite location and the simulated backend.
+The strip at the top holds the area tabs, the link state, **Pause** (`Space`) and the **≡** menu. The menu holds log in and log out, **Truth view** (`T`), **Radar sweep** (`S`), the satellite location and **App update**. App update checks a folder or an `https://` URL for `manifest.json` and installs only a build that is signed by the release key, matches its SHA-256 and is newer. It swaps the binary atomically, keeping the previous build as `swarmnet-gcs.previous`, and restarts.
 
-Pick a scenario and speed, then **Start**. The app starts `swarmnet.sim.swarm.live` with throw-away demo accounts (commander, operator, viewer) and, if you have generated one, your release public key, so the drones trust your releases. **Log in…** has a *Use demo account* button. It fills the password and computes the current 2FA code from the demo secret. For real accounts, type the code from your authenticator app.
+In **Simulator**, pick a scenario and speed, then **Fly live**. The app starts `swarmnet.sim.swarm.live` with throw-away demo accounts (commander, operator, viewer) and, if you have generated one, your release public key, so the drones trust your releases. **Log in…** has a *Use demo account* button. It fills the password and computes the current 2FA code from the demo secret. For real accounts, type the code from your authenticator app.
 
 ## Publishing an app update
 
@@ -85,7 +185,7 @@ Or use **App update → Publish a new build**. Point running apps at `gcs/dist` 
 
 ## Scripting
 
-`--connect URL --demo-login FILE --role commander --tab N --truth --select 2,4 --imagery satellite --screenshot out.png --after 6` logs in, opens a tab, saves a screenshot and quits. CI and the docs screenshots use these options. `--version` prints the compiled-in version (the self-updater relies on it).
+`--connect URL --demo-login FILE --role commander --tab N --truth --select 2,4 --imagery satellite --design-tab N --analyse CODE --size WxH --terminal "cmd; cmd" --agent-url URL --agent-model NAME --ask "text" --screenshot out.png --after 6` logs in, opens an area (`--tab`: 0 home, 1 operations, 2 simulator, 3 testing, 4 code, 5 field, 6 design), saves a screenshot and quits. `SWARMNET_TERMINAL_ECHO=1` copies the terminal to stderr. CI and the docs screenshots use these options. `--version` prints the compiled-in version (the self-updater relies on it).
 
 ## Security notes
 

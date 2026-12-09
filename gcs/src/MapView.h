@@ -54,7 +54,10 @@ protected:
     void mousePressEvent(QMouseEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
     void mouseReleaseEvent(QMouseEvent *e) override;
-    void mouseDoubleClickEvent(QMouseEvent *) override { fit(); }
+    void mouseDoubleClickEvent(QMouseEvent *) override {
+        userView_ = false;
+        fit();
+    }
     void keyPressEvent(QKeyEvent *e) override;
     void leaveEvent(QEvent *) override { hasCursor_ = false; update(); }
     void resizeEvent(QResizeEvent *) override;
@@ -85,6 +88,7 @@ private:
     QPointF offset_;      // screen position of world (0, 0)
     QPointF dragFrom_, boxFrom_;
     bool dragging_ = false, moved_ = false, fitted_ = false, boxing_ = false;
+    bool userView_ = false;  // the operator panned or zoomed: stop refitting on resize
     double sweepAngle_ = 0.0;
     QTimer sweepTimer_;
 

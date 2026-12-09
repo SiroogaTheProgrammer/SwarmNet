@@ -18,6 +18,7 @@ set(CORE_SOURCES
     src/ApiClient.cpp src/ApiClient.h
     src/Totp.cpp src/Totp.h
     src/UpdateVerifier.cpp src/UpdateVerifier.h
+    src/Agent.cpp src/Agent.h
 )
 add_library(gcs_core STATIC ${CORE_SOURCES})
 target_link_libraries(gcs_core PUBLIC Qt6::Core Qt6::Network OpenSSL::Crypto)
@@ -39,6 +40,11 @@ add_executable(swarmnet-gcs
     src/Theme.cpp src/Theme.h
     src/Plate.cpp src/Plate.h
     src/Imagery.cpp src/Imagery.h
+    src/Py.cpp src/Py.h
+    src/Figures.cpp src/Figures.h
+    src/Workspace.cpp src/Workspace.h
+    src/DesignArea.cpp src/DesignArea.h
+    src/Terminal.cpp src/Terminal.h
     resources/resources.qrc
 )
 target_link_libraries(swarmnet-gcs PRIVATE gcs_core Qt6::Widgets)

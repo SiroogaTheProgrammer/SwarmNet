@@ -1,12 +1,15 @@
-// Unit tests for the app's security-relevant core: TOTP codes and the self-update verifier.
+// Unit tests for the app's security-relevant core: TOTP codes, the self-update verifier, and how
+// the local-model agent's tool calls turn into terminal commands.
 // Signed fixtures come from gcs/tests/fixtures.json (written and kept in sync by tests/test_gcs.py
 // with the same signing code the release tools use), so C++ and Python check each other.
 
+#include "Agent.h"
 #include "Totp.h"
 #include "UpdateVerifier.h"
 
 #include <QFile>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QtTest>
 
@@ -50,6 +53,37 @@ private slots:
         QJsonObject escape = good;
         escape.insert(QStringLiteral("file"), QStringLiteral("../evil"));
         QVERIFY(!update::checkManifest(escape, pub, QStringLiteral("0.1.0")).ok);
+    }
+
+    void agentParsesToolCallsFromAnyServer() {
+        // OpenAI style: arguments as a JSON string; some local servers send an object instead
+        const QJsonObject call1{{"id", "a"}, {"type", "function"},
+                                {"function", QJsonObject{{"name", "command_drones"}, {"arguments", "{\"action\":\"hold\",\"drones\":[21]}"}}}};
+        const QJsonObject call2{{"id", "b"}, {"type", "function"}, {"function", QJsonObject{{"name", "get_status"}, {"arguments", QJsonObject{}}}}};
+        const QJsonObject msg{{"role", "assistant"}, {"content", ""}, {"tool_calls", QJsonArray{call1, call2}}};
+        const QJsonObject resp{{"choices", QJsonArray{QJsonObject{{"message", msg}}}}};
+        QString text, err;
+        QList<Agent::ToolCall> calls;
+        QVERIFY(Agent::parseResponse(resp, &text, &calls, &err));
+        QCOMPARE(calls.size(), 2);
+        QCOMPARE(Agent::toCommand(calls[0].name, calls[0].args), QStringLiteral("hold D21"));
+        QCOMPARE(Agent::toCommand(calls[1].name, calls[1].args), QStringLiteral("status"));
+        QJsonObject e{{"error", QJsonObject{{"message", "model not found"}}}};
+        QVERIFY(!Agent::parseResponse(e, &text, &calls, &err));
+        QCOMPARE(err, QStringLiteral("model not found"));
+    }
+
+    void agentToolsBecomeExactCommands() {
+        const QJsonObject go{{"action", "goto"}, {"drones", QJsonArray{11, 12}}, {"east", 900}, {"north", 850.5}, {"altitude", 80}};
+        QCOMPARE(Agent::toCommand(QStringLiteral("command_drones"), go), QStringLiteral("goto D11,D12 900 850.5 alt 80"));
+        const QJsonObject orbit{{"action", "orbit"}, {"drones", QJsonArray{31}}, {"east", 1}, {"north", 2}, {"radius", 200}, {"duration", 60}};
+        QCOMPARE(Agent::toCommand(QStringLiteral("command_drones"), orbit), QStringLiteral("orbit D31 1 2 r 200 for 60"));
+        QVERIFY(Agent::toCommand(QStringLiteral("command_drones"), QJsonObject{{"action", "goto"}, {"drones", QJsonArray{1}}}).isEmpty());  // no point
+        QCOMPARE(Agent::toCommand(QStringLiteral("decide_task"), QJsonObject{{"task", 3}, {"approve", false}}), QStringLiteral("reject 3"));
+        QCOMPARE(Agent::toCommand(QStringLiteral("show"), QJsonObject{{"area", "ops"}, {"layer", "satellite"}}), QStringLiteral("area ops; layer satellite"));
+        QCOMPARE(Agent::toCommand(QStringLiteral("analyse_model"), QJsonObject{{"codename", "FWX"}, {"revision", 1}}), QStringLiteral("analyse FWX rev 1"));
+        QVERIFY(Agent::toCommand(QStringLiteral("format_disk"), {}).isEmpty());  // unknown tools do nothing
+        QCOMPARE(Agent::tools().size(), 10);
     }
 };
 
