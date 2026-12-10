@@ -10,6 +10,9 @@
 #include <QMouseEvent>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QHash>
+#include <QFrame>
 #include <QPainter>
 #include <QPainterPath>
 #include <QTransform>
@@ -21,10 +24,6 @@ using namespace theme;
 namespace {
 QRectF box(const QJsonArray &b) {
     return QRectF(QPointF(b[0].toDouble(), b[1].toDouble()), QPointF(b[2].toDouble(), b[3].toDouble()));
-}
-QColor alpha(QColor c, int a) {
-    c.setAlpha(a);
-    return c;
 }
 double niceStep(double metres) {  // 1, 2, 5 x 10^n
     const double p = std::pow(10.0, std::floor(std::log10(metres)));
@@ -43,6 +42,23 @@ void dottedCircle(QPainter &p, const QPointF &c, double r, const QColor &col, do
         const double a = 2 * M_PI * i / n;
         p.drawEllipse(QPointF(c.x() + r * std::cos(a), c.y() + r * std::sin(a)), dot, dot);
     }
+    p.restore();
+}
+
+// A small caption tag above a symbol, as on the reference maps: filled for own units, outlined
+// in the symbol's colour for estimates.
+void drawTag(QPainter &p, const QPointF &bottomCentre, const QString &text, const QColor &fill, const QColor &ink,
+             const QColor &border = QColor()) {
+    p.save();
+    p.setFont(ui(8, 600));
+    const QFontMetricsF fm(p.font());
+    const QSizeF sz(std::round(fm.horizontalAdvance(text) + 10), std::round(fm.capHeight() + 8));
+    const QRectF r(std::round(bottomCentre.x() - sz.width() / 2) + 0.5, std::round(bottomCentre.y() - sz.height()) + 0.5, sz.width(), sz.height());
+    p.setPen(border.isValid() ? QPen(border, 1) : Qt::NoPen);
+    p.setBrush(fill);
+    p.drawRect(r);
+    p.setPen(ink);
+    p.drawText(r, Qt::AlignCenter, text);
     p.restore();
 }
 
@@ -86,6 +102,92 @@ QPainterPath quatrefoilPath(const QPointF &c, double r) {  // unknown
 }
 }  // namespace
 
+
+// ---------------------------------------------------------------- the bottom toolbar
+// The mission timeline: elapsed time, a ruler of minutes, a tick for every notable event and the
+// mission's position as a mint playhead.
+class MapScrubber : public QWidget {
+public:
+    using QWidget::QWidget;
+    void set(double t, double duration, const QList<QPair<double, QColor>> &ticks) {
+        t_ = t;
+        duration_ = duration;
+        ticks_ = ticks;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const int n = int(t_);
+        const QString now = QStringLiteral("T+%1:%2").arg(n / 60, 2, 10, QLatin1Char('0')).arg(n % 60, 2, 10, QLatin1Char('0'));
+        p.setFont(ui(10, 600));
+        const double lw = QFontMetricsF(p.font()).horizontalAdvance(QStringLiteral("T+000:00")) + 8;
+        p.setPen(kBone);
+        p.drawText(QRectF(0, 0, lw, height()), Qt::AlignLeft | Qt::AlignVCenter, now);
+        const double len = duration_ > 0 ? duration_ : std::max(60.0, t_ * 1.2);
+        const int m = int(len);
+        const QString end = QStringLiteral("%1:%2").arg(m / 60, 2, 10, QLatin1Char('0')).arg(m % 60, 2, 10, QLatin1Char('0'));
+        p.setFont(ui(9, 500));
+        const double ew = QFontMetricsF(p.font()).horizontalAdvance(end) + 6;
+        p.setPen(kDim);
+        p.drawText(QRectF(width() - ew, 0, ew, height()), Qt::AlignRight | Qt::AlignVCenter, end);
+        const double x0 = lw + 6, x1 = width() - ew - 10, base = height() / 2.0 + 5;
+        if (x1 - x0 < 40) return;
+        auto xAt = [&](double s) { return x0 + (x1 - x0) * std::clamp(s / len, 0.0, 1.0); };
+        // the ruler: a tick every step, taller every fifth
+        double step = 10;
+        for (double s : {10.0, 30.0, 60.0, 120.0, 300.0, 600.0})
+            if ((x1 - x0) / (len / s) >= 7) { step = s; break; } else step = s;
+        p.setPen(QPen(QColor(255, 255, 255, 46), 1));
+        p.drawLine(QPointF(x0, base + 0.5), QPointF(x1, base + 0.5));
+        int k = 0;
+        for (double s = 0; s <= len + 1e-6; s += step, ++k) {
+            const double x = std::round(xAt(s)) + 0.5, h = k % 5 == 0 ? 7 : 3.5;
+            p.drawLine(QPointF(x, base), QPointF(x, base - h));
+        }
+        // played: a mint line along the base
+        p.setPen(QPen(kAcid, 2, Qt::SolidLine, Qt::FlatCap));
+        p.drawLine(QPointF(x0, base + 0.5), QPointF(xAt(t_), base + 0.5));
+        // events
+        for (const auto &[s, c] : ticks_) {
+            const double x = std::round(xAt(s)) + 0.5;
+            p.setPen(QPen(c, 1.4));
+            p.drawLine(QPointF(x, base - 12), QPointF(x, base - 6));
+        }
+        // the playhead
+        const double hx = std::round(xAt(t_)) + 0.5;
+        p.setPen(QPen(kAcid, 1.2));
+        p.drawLine(QPointF(hx, 6), QPointF(hx, base + 5));
+        QPolygonF head;
+        head << QPointF(hx - 4, 4) << QPointF(hx + 4, 4) << QPointF(hx, 9);
+        p.setPen(Qt::NoPen);
+        p.setBrush(kAcid);
+        p.drawPolygon(head);
+    }
+
+private:
+    double t_ = 0, duration_ = 0;
+    QList<QPair<double, QColor>> ticks_;
+};
+
+namespace {
+class MapToolbar : public QWidget {
+public:
+    using QWidget::QWidget;
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        paintGlass(p, this, panelPath(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5));
+        p.setPen(QPen(QColor(255, 255, 255, 26), 1));  // separators either side of the timeline
+        for (QWidget *w : findChildren<QWidget *>(Qt::FindDirectChildrenOnly))
+            if (w->property("sep").toBool()) p.drawLine(QPointF(w->x() + 0.5, 10), QPointF(w->x() + 0.5, height() - 10));
+    }
+};
+}  // namespace
+
 MapView::MapView(QWidget *parent) : QWidget(parent) {
     setMinimumSize(320, 240);
     setMouseTracking(true);
@@ -101,27 +203,30 @@ MapView::MapView(QWidget *parent) : QWidget(parent) {
 }
 
 void MapView::buildControls() {
-    controls_ = new QWidget(this);
-    auto *lay = new QVBoxLayout(controls_);
-    lay->setContentsMargins(0, 0, 0, 0);
+    controls_ = new MapToolbar(this);
+    auto *lay = new QHBoxLayout(controls_);
+    lay->setContentsMargins(8, 6, 8, 6);
     lay->setSpacing(4);
-    auto add = [&](const QString &text, const QString &tip) {
+    auto add = [&](Icon icon, const QString &tip) {
         auto *b = new QToolButton;
-        b->setText(text);
+        b->setIcon(theme::icon(icon, 18));
+        b->setIconSize(QSize(18, 18));
         b->setToolTip(tip);
         b->setObjectName(QStringLiteral("mapControl"));
         b->setFocusPolicy(Qt::NoFocus);
-        b->setFixedWidth(64);
+        b->setFixedSize(34, 34);
         lay->addWidget(b);
         return b;
     };
-    connect(add(QStringLiteral("+"), tr("Zoom in (wheel)")), &QToolButton::clicked, this, [this]() { zoomBy(1.4); });
-    connect(add(QStringLiteral("−"), tr("Zoom out (wheel)")), &QToolButton::clicked, this, [this]() { zoomBy(1 / 1.4); });
-    connect(add(tr("FIT"), tr("Fit the operating area (double-click)")), &QToolButton::clicked, this, [this]() {
-        userView_ = false;
-        fit();
-    });
-    rulerBtn_ = add(tr("RULER"), tr("Measure distance and bearing: click a start, click an end (R, Esc clears)"));
+    auto sep = [&]() {
+        auto *s = new QWidget;
+        s->setFixedWidth(9);
+        s->setProperty("sep", true);
+        s->setAttribute(Qt::WA_TransparentForMouseEvents);
+        lay->addWidget(s);
+    };
+    auto *layers = add(Icon::Layers, tr("Imagery and overlays"));
+    rulerBtn_ = add(Icon::Ruler, tr("Measure distance and bearing: click a start, click an end (R, Esc clears)"));
     rulerBtn_->setCheckable(true);
     rulerBtn_->setShortcut(QKeySequence(Qt::Key_R));
     connect(rulerBtn_, &QToolButton::toggled, this, [this](bool on) {
@@ -129,7 +234,18 @@ void MapView::buildControls() {
         rulerPoints_ = 0;
         update();
     });
-    auto *layers = add(tr("LAYERS"), tr("Imagery and overlays"));
+    connect(add(Icon::Fit, tr("Fit the operating area (double-click)")), &QToolButton::clicked, this, [this]() {
+        userView_ = false;
+        fit();
+    });
+    sep();
+    scrubber_ = new MapScrubber;
+    scrubber_->setMinimumWidth(120);
+    scrubber_->setToolTip(tr("Mission time; a tick for every warning"));
+    lay->addWidget(scrubber_, 1);
+    sep();
+    connect(add(Icon::Minus, tr("Zoom out (wheel)")), &QToolButton::clicked, this, [this]() { zoomBy(1 / 1.4); });
+    connect(add(Icon::Plus, tr("Zoom in (wheel)")), &QToolButton::clicked, this, [this]() { zoomBy(1.4); });
     auto *menu = new QMenu(layers);
     auto *group = new QActionGroup(menu);
     const QString names[3] = {tr("NO IMAGERY"), tr("SIM TERRAIN"), tr("SATELLITE")};
@@ -148,15 +264,34 @@ void MapView::buildControls() {
         a->setChecked(*flag);
         connect(a, &QAction::toggled, this, [this, flag](bool on) {
             *flag = on;
+            contourKey_.clear();
             update();
         });
     };
     toggle(tr("RADIO LINKS"), &showLinks_);
     toggle(tr("THREATS AND TRACKS"), &showEstimates_);
-    toggle(tr("GRID"), &showGrid_);
+    toggle(tr("CONTOURS AND GRID"), &showGrid_);
     layers->setMenu(menu);
     layers->setPopupMode(QToolButton::InstantPopup);
-    controls_->adjustSize();
+    controls_->setFixedHeight(46);
+}
+
+void MapView::setTimeline(double t, double duration, const QList<QPair<double, QColor>> &ticks) {
+    if (scrubber_) scrubber_->set(t, duration, ticks);
+}
+
+QRectF MapView::freeRect() const {
+    QMargins m = insets_;
+    if (width() - m.left() - m.right() < 360) m.setLeft(std::max(0, width() - m.right() - 360));
+    return QRectF(rect()).adjusted(m.left(), m.top(), -m.right(), -m.bottom());
+}
+
+void MapView::placeToolbar() {
+    if (!controls_) return;
+    if (!userView_) fit();
+    const QRectF f = freeRect();
+    const double w = std::max(300.0, f.width() - 28);
+    controls_->setGeometry(int(f.left() + (f.width() - w) / 2), height() - controls_->height() - 14, int(w), controls_->height());
 }
 
 void MapView::setImagery(Imagery mode) {
@@ -169,6 +304,45 @@ void MapView::setImagery(Imagery mode) {
 void MapView::setSimTerrain(const QImage &img, QPointF origin, double resM) {
     simTerrain_ = img;
     simTerrainWorld_ = QRectF(origin, QSizeF(img.width() * resM, img.height() * resM));
+    // the contour field: the terrain, smoothed to its broad shapes
+    const int f = 3;
+    QImage g = img.convertToFormat(QImage::Format_Grayscale8)
+                   .scaled(std::max(2, img.width() / f), std::max(2, img.height() / f), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    fieldW_ = g.width();
+    fieldH_ = g.height();
+    field_.resize(fieldW_ * fieldH_);
+    for (int y = 0; y < fieldH_; ++y)
+        for (int x = 0; x < fieldW_; ++x) field_[y * fieldW_ + x] = g.constScanLine(y)[x] / 255.0f;
+    QVector<float> tmp(field_.size());
+    const int r = 3;
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int y = 0; y < fieldH_; ++y)
+            for (int x = 0; x < fieldW_; ++x) {
+                float s = 0;
+                for (int k = -r; k <= r; ++k) s += field_[y * fieldW_ + std::clamp(x + k, 0, fieldW_ - 1)];
+                tmp[y * fieldW_ + x] = s / (2 * r + 1);
+            }
+        for (int y = 0; y < fieldH_; ++y)
+            for (int x = 0; x < fieldW_; ++x) {
+                float s = 0;
+                for (int k = -r; k <= r; ++k) s += tmp[std::clamp(y + k, 0, fieldH_ - 1) * fieldW_ + x];
+                field_[y * fieldW_ + x] = s / (2 * r + 1);
+            }
+    }
+    fieldWorld_ = simTerrainWorld_;
+    buildContours();
+    update();
+}
+
+void MapView::shareTerrain(const MapView &o) {
+    if (o.simTerrain_.isNull()) return;
+    simTerrain_ = o.simTerrain_;
+    simTerrainWorld_ = o.simTerrainWorld_;
+    field_ = o.field_;
+    fieldW_ = o.fieldW_;
+    fieldH_ = o.fieldH_;
+    fieldWorld_ = o.fieldWorld_;
+    buildContours();
     update();
 }
 
@@ -237,6 +411,202 @@ void MapView::drawSatellite(QPainter &p) {
         }
 }
 
+// ---------------------------------------------------------------- contours
+void MapView::buildContours() {
+    contours_.clear();
+    coast_ = QPainterPath();
+    water_ = QImage();
+    contourKey_.clear();
+    if (field_.isEmpty() || fieldW_ < 3 || fieldH_ < 3) return;
+    const int W = fieldW_, H = fieldH_;
+    auto at = [&](int x, int y) { return field_[y * W + x]; };
+    auto world = [&](double fx, double fy) {  // field sample coordinates -> world metres
+        return QPointF(fieldWorld_.left() + (fx + 0.5) / W * fieldWorld_.width(),
+                       fieldWorld_.bottom() - (fy + 0.5) / H * fieldWorld_.height());
+    };
+    // water: the featureless zones (flat on purpose) where the smoothed terrain is low
+    QList<QRectF> lakes;
+    for (const QJsonValue &z : static_.value(QStringLiteral("terrain")).toArray())
+        if (z.toObject().value(QStringLiteral("kind")).toString() == QStringLiteral("featureless"))
+            lakes << box(z.toObject().value(QStringLiteral("box")).toArray()).normalized();
+    float lo = 1, hi = 0;
+    for (float v : field_) lo = std::min(lo, v), hi = std::max(hi, v);
+    if (hi - lo < 1e-4f) return;
+    // the sea level sits just above the lakes' own value; land is everything else
+    double sea = -1;
+    if (!lakes.isEmpty()) {
+        double sum = 0;
+        int n = 0;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                for (const QRectF &l : lakes)
+                    if (l.adjusted(l.width() * 0.3, l.height() * 0.3, -l.width() * 0.3, -l.height() * 0.3).contains(world(x, y))) sum += at(x, y), ++n;
+        if (n) sea = sum / n + 0.025;
+    }
+    auto wet = [&](int x, int y) {
+        if (sea < 0 || at(x, y) > sea) return false;
+        const QPointF w = world(x, y);
+        for (const QRectF &l : lakes)
+            if (l.adjusted(-l.width() * 0.3, -l.height() * 0.3, l.width() * 0.3, l.height() * 0.3).contains(w)) return true;
+        return false;
+    };
+    if (sea > 0) {
+        water_ = QImage(W, H, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < H; ++y) {
+            QRgb *row = reinterpret_cast<QRgb *>(water_.scanLine(H - 1 - y));  // stored south-up, as world y runs
+            for (int x = 0; x < W; ++x) row[x] = wet(x, y) ? qRgba(5, 7, 8, 255) : qRgba(0, 0, 0, 0);
+        }
+    }
+    // marching squares, with the segments joined into polylines and drawn as smooth curves
+    auto trace = [&](double level, auto inside) {
+        struct Seg { QPointF a, b; qint64 ea, eb; };
+        QVector<Seg> segs;
+        QHash<qint64, QVector<int>> byEdge;
+        auto lerp = [&](int x0, int y0, int x1, int y1) {
+            const double v0 = at(x0, y0), v1 = at(x1, y1);
+            const double t = std::abs(v1 - v0) < 1e-9 ? 0.5 : std::clamp((level - v0) / (v1 - v0), 0.0, 1.0);
+            return world(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+        };
+        for (int y = 0; y + 1 < H; ++y)
+            for (int x = 0; x + 1 < W; ++x) {
+                if (!inside(x, y)) continue;
+                const double v[4] = {at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1)};
+                const int code = (v[0] > level) | (v[1] > level) << 1 | (v[2] > level) << 2 | (v[3] > level) << 3;
+                if (code == 0 || code == 15) continue;
+                const qint64 eid[4] = {qint64(y * W + x) * 2, qint64(y * W + x + 1) * 2 + 1, qint64((y + 1) * W + x) * 2, qint64(y * W + x) * 2 + 1};
+                auto pt = [&](int e) {
+                    switch (e) {
+                    case 0: return lerp(x, y, x + 1, y);
+                    case 1: return lerp(x + 1, y, x + 1, y + 1);
+                    case 2: return lerp(x, y + 1, x + 1, y + 1);
+                    default: return lerp(x, y, x, y + 1);
+                    }
+                };
+                auto add = [&](int e0, int e1) {
+                    byEdge[eid[e0]].append(int(segs.size()));
+                    byEdge[eid[e1]].append(int(segs.size()));
+                    segs.append({pt(e0), pt(e1), eid[e0], eid[e1]});
+                };
+                const bool centreHigh = (v[0] + v[1] + v[2] + v[3]) / 4 > level;
+                switch (code) {
+                case 1: case 14: add(3, 0); break;
+                case 2: case 13: add(0, 1); break;
+                case 3: case 12: add(3, 1); break;
+                case 4: case 11: add(1, 2); break;
+                case 6: case 9: add(0, 2); break;
+                case 7: case 8: add(3, 2); break;
+                case 5:
+                    if (centreHigh) add(3, 2), add(0, 1);
+                    else add(3, 0), add(1, 2);
+                    break;
+                case 10:
+                    if (centreHigh) add(3, 0), add(1, 2);
+                    else add(0, 1), add(3, 2);
+                    break;
+                }
+            }
+        QPainterPath path;
+        QVector<bool> used(segs.size(), false);
+        for (int s = 0; s < segs.size(); ++s) {
+            if (used[s]) continue;
+            used[s] = true;
+            QList<QPointF> line{segs[s].a, segs[s].b};
+            auto grow = [&](qint64 edge, bool front) {
+                for (;;) {
+                    int next = -1;
+                    for (int c : byEdge.value(edge))
+                        if (!used[c]) { next = c; break; }
+                    if (next < 0) return;
+                    used[next] = true;
+                    const Seg &g = segs[next];
+                    const bool fromA = g.ea == edge;
+                    const QPointF p2 = fromA ? g.b : g.a;
+                    if (front) line.prepend(p2);
+                    else line.append(p2);
+                    edge = fromA ? g.eb : g.ea;
+                }
+            };
+            grow(segs[s].eb, false);
+            grow(segs[s].ea, true);
+            if (line.size() < 4) continue;  // specks
+            path.moveTo(line[0]);
+            for (int i = 1; i + 1 < line.size(); ++i) path.quadTo(line[i], (line[i] + line[i + 1]) / 2);
+            path.lineTo(line.last());
+        }
+        return path;
+    };
+    const int levels = 18;
+    for (int i = 1; i < levels; ++i) {
+        const double level = lo + (hi - lo) * i / levels;
+        if (sea > 0 && level <= sea) continue;
+        contours_.append({trace(level, [&](int x, int y) {
+                              return !(wet(x, y) && wet(x + 1, y) && wet(x, y + 1) && wet(x + 1, y + 1));
+                          }),
+                          i % 4 == 0});
+    }
+    if (sea > 0)
+        coast_ = trace(sea, [&](int x, int y) {
+            const QPointF w = world(x + 0.5, y + 0.5);
+            for (const QRectF &l : lakes)
+                if (l.adjusted(-l.width() * 0.3, -l.height() * 0.3, l.width() * 0.3, l.height() * 0.3).contains(w)) return true;
+            return false;
+        });
+}
+
+void MapView::drawContours(QPainter &p) {
+    const qreal dpr = frameImg_.isNull() ? devicePixelRatioF() : frameImg_.devicePixelRatio();
+    const QString key = QStringLiteral("%1 %2 %3 %4x%5 %6").arg(scale_, 0, 'g', 10).arg(offset_.x(), 0, 'f', 2).arg(offset_.y(), 0, 'f', 2)
+                            .arg(width()).arg(height()).arg(dpr);
+    if (key != contourKey_) {  // re-rendered only when the view moves
+        contourKey_ = key;
+        contourImg_ = QImage(size() * dpr, QImage::Format_ARGB32_Premultiplied);
+        contourImg_.setDevicePixelRatio(dpr);
+        contourImg_.fill(Qt::transparent);
+        QPainter c(&contourImg_);
+        c.setRenderHint(QPainter::Antialiasing);
+        c.setRenderHint(QPainter::SmoothPixmapTransform);
+        QTransform t;
+        t.translate(offset_.x(), offset_.y());
+        t.scale(scale_, -scale_);
+        c.setTransform(t);
+        if (!water_.isNull())  // water: darker than the land, with a soft edge
+            c.drawImage(QRectF(fieldWorld_.left(), fieldWorld_.top(), fieldWorld_.width(), fieldWorld_.height()), water_);
+        auto stroke = [&](const QPainterPath &path, const QColor &col, double w) {
+            QPen pen(col, w);
+            pen.setCosmetic(true);
+            pen.setCapStyle(Qt::RoundCap);
+            pen.setJoinStyle(Qt::RoundJoin);
+            c.setPen(pen);
+            c.setBrush(Qt::NoBrush);
+            c.drawPath(path);
+        };
+        for (const Contour &k : contours_) stroke(k.path, QColor(255, 255, 255, k.major ? 62 : 26), k.major ? 1.0 : 0.8);
+        if (!coast_.isEmpty()) {  // the coastline glows
+            stroke(coast_, QColor(255, 255, 255, 12), 9);
+            stroke(coast_, QColor(255, 255, 255, 26), 5);
+            stroke(coast_, QColor(255, 255, 255, 60), 2.6);
+            stroke(coast_, QColor(255, 255, 255, 235), 1.1);
+        }
+        // fade out toward the edge of the terrain instead of stopping at a hard line
+        c.resetTransform();
+        const QRectF R = QRectF(toScreen(fieldWorld_.left(), fieldWorld_.bottom()), toScreen(fieldWorld_.right(), fieldWorld_.top())).normalized();
+        c.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        const double fx = std::min(R.width() * 0.12, 140.0), fy = std::min(R.height() * 0.12, 140.0);
+        QLinearGradient h(R.left(), 0, R.right(), 0), v(0, R.top(), 0, R.bottom());
+        h.setColorAt(0, Qt::transparent);
+        h.setColorAt(fx / R.width(), Qt::black);
+        h.setColorAt(1 - fx / R.width(), Qt::black);
+        h.setColorAt(1, Qt::transparent);
+        v.setColorAt(0, Qt::transparent);
+        v.setColorAt(fy / R.height(), Qt::black);
+        v.setColorAt(1 - fy / R.height(), Qt::black);
+        v.setColorAt(1, Qt::transparent);
+        c.fillRect(QRectF(0, 0, width(), height()), h);
+        c.fillRect(QRectF(0, 0, width(), height()), v);
+    }
+    p.drawImage(QPointF(0, 0), contourImg_);
+}
+
 void MapView::setSweep(bool on) {
     sweepOn_ = on;
     if (on) sweepTimer_.start(33);
@@ -248,6 +618,7 @@ void MapView::setStatic(const QJsonObject &meta, const QJsonObject &stat) {
     meta_ = meta;
     static_ = stat;
     fitted_ = false;
+    buildContours();
     fit();
 }
 
@@ -266,16 +637,17 @@ void MapView::fit() {
     const QJsonArray a = meta_.value(QStringLiteral("area")).toArray();
     if (a.size() != 4 || width() < 10) return;
     const double w = a[2].toDouble() - a[0].toDouble(), h = a[3].toDouble() - a[1].toDouble();
-    scale_ = 0.88 * std::min(width() / w, height() / h);
-    offset_ = QPointF((width() - w * scale_) / 2 - a[0].toDouble() * scale_,
-                      (height() + h * scale_) / 2 + a[1].toDouble() * scale_);
+    const QRectF f = freeRect();
+    scale_ = 0.9 * std::min(f.width() / w, f.height() / h);
+    offset_ = QPointF(f.left() + (f.width() - w * scale_) / 2 - a[0].toDouble() * scale_,
+                      f.top() + (f.height() + h * scale_) / 2 + a[1].toDouble() * scale_);
     fitted_ = true;
     update();
 }
 
 void MapView::resizeEvent(QResizeEvent *) {
     if (!fitted_ || !userView_) fit();  // keep the area fitted until the operator pans or zooms
-    controls_->move(width() - controls_->width() - 12, 12);
+    placeToolbar();
 }
 
 QPointF MapView::dronePos(const QJsonObject &d) const {
@@ -296,34 +668,82 @@ void MapView::drawGraticule(QPainter &p) {
 }
 
 void MapView::paintEvent(QPaintEvent *) {
-    QPainter p(this);
+    // the scene is drawn into an image first, so the glass panels can show a blurred copy of it
+    const qreal dpr = devicePixelRatioF();
+    const QSize px = size() * dpr;
+    if (frameImg_.size() != px) {
+        frameImg_ = QImage(px, QImage::Format_ARGB32_Premultiplied);
+        frameImg_.setDevicePixelRatio(dpr);
+    }
+    {
+        QPainter p(&frameImg_);
+        paintScene(p);
+    }
+    QPainter(this).drawImage(QPointF(0, 0), frameImg_);
+}
+
+void MapView::glassRect(QPainter &p, const QRectF &r, double cut) {
+    const QPainterPath shape = panelPath(r, 4, cut);
+    p.save();
+    if (!glass_.isNull()) {
+        p.setClipPath(shape);
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.drawImage(QRectF(0, 0, width(), height()), glass_);
+        p.setClipping(false);
+    }
+    QLinearGradient g(r.topLeft(), r.bottomLeft());
+    g.setColorAt(0, QColor(0x2A, 0x2F, 0x33, glass_.isNull() ? 235 : 120));
+    g.setColorAt(1, QColor(0x15, 0x18, 0x1A, glass_.isNull() ? 240 : 160));
+    p.fillPath(shape, g);
+    p.setPen(QPen(QColor(255, 255, 255, 34), 1));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(shape);
+    p.restore();
+}
+
+void MapView::paintScene(QPainter &p) {
     p.setRenderHint(QPainter::Antialiasing);
     p.fillRect(rect(), kDeep);
     const QJsonArray area = meta_.value(QStringLiteral("area")).toArray();
     if (area.size() != 4) {
         p.setPen(kDim);
-        p.setFont(mono(11));
+        p.setFont(ui(11));
         p.drawText(rect(), Qt::AlignCenter, tr("NO PICTURE YET\n\nStart a scenario in the Simulator area, then log in."));
         return;
     }
     drawImagery(p);
-    if (showGrid_) drawGraticule(p);
+    if (showGrid_) {
+        if (!contours_.isEmpty() && imagery_ != Imagery::Satellite) drawContours(p);
+        else drawGraticule(p);
+    }
     auto rectOf = [this](const QRectF &w) {
         return QRectF(toScreen(w.left(), w.bottom()), toScreen(w.right(), w.top())).normalized();
     };
     // operating area
-    p.setPen(QPen(alpha(kBone, 60), 1, Qt::DashLine));
-    p.setBrush(Qt::NoBrush);
-    p.drawRect(rectOf(QRectF(QPointF(area[0].toDouble(), area[1].toDouble()), QPointF(area[2].toDouble(), area[3].toDouble()))));
+    {
+        const QRectF ar = rectOf(QRectF(QPointF(area[0].toDouble(), area[1].toDouble()), QPointF(area[2].toDouble(), area[3].toDouble())));
+        p.setPen(QPen(alpha(kBone, 30), 1, Qt::DashLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(ar.adjusted(0.5, 0.5, -0.5, -0.5));
+        drawBrackets(p, ar.adjusted(0.5, 0.5, -0.5, -0.5), alpha(kBone, 200), 16, 1);
+    }
 
-    // terrain where map-matching cannot help: hatched
+    // terrain where map-matching cannot help: amber, dot-filled, with a card (drawn last)
+    QList<QPair<QRectF, QString>> zoneCards;
     for (const QJsonValue &z : static_.value(QStringLiteral("terrain")).toArray()) {
         const QJsonObject o = z.toObject();
         const QRectF r = rectOf(box(o.value(QStringLiteral("box")).toArray()));
-        QBrush hatch(alpha(kBone, 34), o.value(QStringLiteral("kind")).toString() == QStringLiteral("featureless")
-                                           ? Qt::BDiagPattern : Qt::Dense7Pattern);
-        p.fillRect(r, alpha(kPanel, 200));
-        p.fillRect(r, hatch);
+        // map-matching blind: an amber sector with a dot fill, as caution zones are drawn
+        p.fillRect(r, alpha(kWarn, 22));
+        p.setPen(Qt::NoPen);
+        p.setBrush(alpha(kWarn, 150));
+        const double step = 7;
+        for (double x = r.left() + step / 2; x < r.right(); x += step)
+            for (double y = r.top() + step / 2; y < r.bottom(); y += step) p.drawRect(QRectF(x - 0.6, y - 0.6, 1.2, 1.2));
+        p.setPen(QPen(alpha(kWarn, 230), 1));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5));
+        zoneCards.append({r, o.value(QStringLiteral("kind")).toString()});
     }
     // ground station: range rings, radio range, sweep, installation symbol
     const QJsonArray ground = meta_.value(QStringLiteral("ground")).toArray();
@@ -342,13 +762,23 @@ void MapView::paintEvent(QPaintEvent *) {
             p.setBrush(g);
             p.drawEllipse(gs, radio * scale_, radio * scale_);
         }
-        // friendly installation: a solid lime block
+        // the ground station: a mint target, rings and ticks
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(alpha(kAcid, 60), 1));
+        p.drawEllipse(gs, 30, 30);
+        p.setPen(QPen(kAcid, 1.4));
+        p.drawEllipse(gs, 17, 17);
+        for (int i = 0; i < 4; ++i) {
+            const double a = M_PI / 2 * i;
+            const QPointF u(std::cos(a), std::sin(a));
+            p.drawLine(gs + u * 21, gs + u * 27);
+        }
         p.setPen(Qt::NoPen);
+        p.setBrush(alpha(kAcid, 50));
+        p.drawEllipse(gs, 10, 10);
         p.setBrush(kAcid);
-        p.drawRect(QRectF(gs - QPointF(9, 9), QSizeF(18, 18)));
-        p.setFont(mono(9.5, 500));
-        p.setPen(kVoid);
-        p.drawText(QRectF(gs - QPointF(9, 9), QSizeF(18, 18)), Qt::AlignCenter, QStringLiteral("GS"));
+        p.drawEllipse(gs, 4, 4);
+        drawTag(p, gs + QPointF(0, 50), tr("GROUND STATION"), kAcid, kVoid);
     }
 
     // simulation truth: threats and intruders
@@ -364,8 +794,7 @@ void MapView::paintEvent(QPaintEvent *) {
             p.setPen(QPen(kHostile, 1.6));
             p.setBrush(alpha(kHostile, 60));
             p.drawPath(diamondPath(c, 8));
-            p.setFont(mono(9.5, 500));
-            p.drawText(c + QPointF(11, -6), name);
+            drawTag(p, c + QPointF(0, -12), name, alpha(kVoid, 220), kHostile, alpha(kHostile, 180));
         };
         for (const QJsonValue &j : static_.value(QStringLiteral("jammers")).toArray()) threat(j, tr("JAMMER"));
         for (const QJsonValue &s : static_.value(QStringLiteral("spoofers")).toArray()) threat(s, tr("SPOOFER"));
@@ -393,7 +822,7 @@ void MapView::paintEvent(QPaintEvent *) {
         airframe.insert(v.toObject().value(QStringLiteral("id")).toInt(), v.toObject().value(QStringLiteral("airframe")).toString());
     for (const QJsonValue &dv : drones) where.insert(dv.toObject().value(QStringLiteral("id")).toInt(), dronePos(dv.toObject()));
     if (ground.size() == 2) where.insert(0, QPointF(ground[0].toDouble(), ground[1].toDouble()));
-    p.setPen(QPen(alpha(kBone, 40), 1, Qt::DashLine));
+    p.setPen(QPen(alpha(kCyan, 55), 1, Qt::DashLine));
     for (const QJsonValue &ev : showLinks_ ? frame_.value(QStringLiteral("e")).toArray() : QJsonArray()) {
         const QJsonArray e = ev.toArray();
         const QPointF a = where.value(e[0].toInt(), {qQNaN(), qQNaN()}), b = where.value(e[1].toInt(), {qQNaN(), qQNaN()});
@@ -423,8 +852,7 @@ void MapView::paintEvent(QPaintEvent *) {
                             : kind == QStringLiteral("gnss.spoof_zone") ? tr("SPOOF ZONE")
                             : kind == QStringLiteral("uav.track")       ? tr("TRK T%1").arg(e.value(QStringLiteral("id")).toInt())
                                                                         : tr("EMIT E%1").arg(e.value(QStringLiteral("id")).toInt());
-        p.setFont(mono(9.5, 500));
-        p.drawText(c + QPointF(10, -4), tag);
+        drawTag(p, c + QPointF(0, -11), tag, alpha(kVoid, 220), col, alpha(col, 170));
     }
 
     // drones
@@ -457,41 +885,75 @@ void MapView::paintEvent(QPaintEvent *) {
         }
         const QString kind = airframe.value(id);
         const bool onWing = kind == QStringLiteral("wing") || (kind == QStringLiteral("quadplane") && d.value(QStringLiteral("air")).toString() != QStringLiteral("hover"));
+        // a framed tile holding the airframe symbol
+        const QRectF tile(c - QPointF(13.5, 13.5), QSizeF(27, 27));
+        p.setPen(QPen(QColor(255, 255, 255, alive ? 40 : 22), 1));
+        p.setBrush(QColor(0x0B, 0x0D, 0x0E, 235));
+        p.drawRect(tile);
+        drawBrackets(p, tile, alpha(edge, alive ? 255 : 110), 5, 1.2);
         if (onWing && d.contains(QStringLiteral("hdg"))) {
-            p.setPen(QPen(edge, 2.2, Qt::SolidLine, Qt::RoundCap));
+            p.setPen(QPen(edge, 1.8, Qt::SolidLine, Qt::RoundCap));
             p.setBrush(Qt::NoBrush);
-            p.drawPath(planePath(c, 10, d.value(QStringLiteral("hdg")).toDouble()));
+            p.drawPath(planePath(c, 8, d.value(QStringLiteral("hdg")).toDouble()));
         } else {
-            p.setPen(QPen(edge, 1.8));
-            p.setBrush(alpha(alive ? kBone : kDim, alive ? 45 : 20));
-            p.drawPath(domePath(c, 9));
+            p.setPen(QPen(edge, 1.6));
+            p.setBrush(alpha(alive ? edge : kDim, alive ? 60 : 20));
+            p.drawPath(domePath(c + QPointF(0, 2), 7));
         }
         if (!alive) {
             p.setPen(QPen(kHostile, 1.6));
             p.drawLine(c + QPointF(-6, -6), c + QPointF(6, 6));
             p.drawLine(c + QPointF(-6, 6), c + QPointF(6, -6));
         }
-        p.setFont(mono(9.5, 500));
-        p.setPen(alive ? kBone : kDim);
         QString label = QStringLiteral("D%1").arg(id);
-        if (d.value(QStringLiteral("lead")).toInt() && d.value(QStringLiteral("quorum")).toInt()) label += QStringLiteral(" ★");
-        p.drawText(c + QPointF(-12, 22), label);
-        if (d.value(QStringLiteral("liar")).toBool()) {
-            p.setPen(kHostile);
-            p.setFont(mono(9.5, 500));
-            p.drawText(c + QPointF(14, -6), tr("QUARANTINED"));
-        }
+        if (d.value(QStringLiteral("lead")).toInt() && d.value(QStringLiteral("quorum")).toInt()) label += QStringLiteral(" LEAD");
+        const bool picked = selected_.contains(id);
+        drawTag(p, c + QPointF(0, -19), label, picked ? kAcid : alive ? kBone : kPanelRaised, alive || picked ? kVoid : kDim);
+        if (d.value(QStringLiteral("liar")).toBool())
+            drawTag(p, c + QPointF(0, 32), tr("QUARANTINED"), kSignal, kVoid);
         if (selected_.contains(id)) chosen.append({c, d});
     }
+    // the scene so far is what the glass shows; cards drawn after this frost over it
+    if (glass_.isNull() || !glassClock_.isValid() || glassClock_.elapsed() > 90) {
+        glass_ = blurred(frameImg_, int(std::lround(5 * frameImg_.devicePixelRatio())), 2);
+        if (glassSource_) theme::setGlassSource(this, glass_);
+        glassClock_.restart();
+    }
+    for (const auto &[r, kind] : zoneCards) {  // caution zones: a leader line to a small card
+        p.setFont(ui(9));
+        const double cardW = std::max(150.0, QFontMetricsF(p.font()).horizontalAdvance(tr("Map-matching blind · 00.00 km²")) + 24);
+        const bool flip = r.right() + 40 + cardW > freeRect().right() - 8;  // keep clear of the right panels
+        const QPointF from = flip ? r.topLeft() + QPointF(1, 1) : r.topRight() + QPointF(-1, 1);
+        const QPointF knee = from + QPointF(flip ? -22 : 22, -22);
+        const QPointF to = knee + QPointF(flip ? -18 : 18, 0);
+        p.setPen(QPen(alpha(kWarn, 220), 1));
+        p.drawLine(from, knee);
+        p.drawLine(knee, to);
+        p.setPen(Qt::NoPen);
+        p.setBrush(kWarn);
+        p.drawEllipse(from, 2.2, 2.2);
+        const double km2 = r.width() * r.height() / (scale_ * scale_) / 1e6;
+        const QString title = kind == QStringLiteral("featureless") ? tr("FEATURELESS") : tr("REPETITIVE");
+        const QString line = tr("Map-matching blind · %1 km²").arg(km2, 0, 'f', km2 < 10 ? 2 : 1);
+        p.setFont(ui(9));
+        const double w = std::max(cardW, QFontMetricsF(p.font()).horizontalAdvance(line) + 24);
+        const QRectF card(flip ? to.x() - w : to.x(), to.y() - 21, w, 44);
+        glassRect(p, card);
+        p.setPen(Qt::NoPen);
+        p.setBrush(kWarn);
+        p.drawRect(QRectF(card.left(), card.top() + 8, 2, card.height() - 16));
+        p.setFont(ui(9, 600));
+        p.setPen(kWarn);
+        p.drawText(QPointF(card.left() + 12, card.top() + 18), title);
+        p.setFont(ui(9));
+        p.setPen(kBone);
+        p.drawText(QPointF(card.left() + 12, card.top() + 34), line);
+    }
     for (const auto &[at, d] : chosen) {  // targeting brackets on every selected drone
-        const double r = 17;
-        p.setPen(QPen(kAcid, 2));
-        for (int sx : {-1, 1})
-            for (int sy : {-1, 1}) {
-                const QPointF k = at + QPointF(sx * r, sy * r);
-                p.drawLine(k, k - QPointF(sx * 6, 0));
-                p.drawLine(k, k - QPointF(0, sy * 6));
-            }
+        p.setPen(QPen(alpha(kAcid, 90), 1));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(at, 26, 26);
+        drawBrackets(p, QRectF(at - QPointF(19.5, 19.5), QSizeF(39, 39)), kAcid, 7, 1.4);
     }
     if (chosen.size() == 1) drawCallout(p, chosen.first().first, chosen.first().second);
     if (boxing_) {
@@ -508,7 +970,7 @@ void MapView::paintEvent(QPaintEvent *) {
         p.drawLine(c + QPointF(5, 0), c + QPointF(14, 0));
         p.drawLine(c - QPointF(0, 14), c - QPointF(0, 5));
         p.drawLine(c + QPointF(0, 5), c + QPointF(0, 14));
-        p.setFont(mono(9));
+        p.setFont(ui(9));
         p.drawText(c + QPointF(12, 18), QStringLiteral("%1 E  %2 N").arg(qRound(picked_.x())).arg(qRound(picked_.y())));
     }
     drawRuler(p);
@@ -516,28 +978,44 @@ void MapView::paintEvent(QPaintEvent *) {
 }
 
 void MapView::drawCallout(QPainter &p, const QPointF &at, const QJsonObject &d) {
-    static const char *kNav[] = {"NOMINAL", "DEGRADED", "LOST"};
-    const QStringList lines{
-        QStringLiteral("D%1  %2").arg(d.value(QStringLiteral("id")).toInt()).arg(QString::fromLatin1(kNav[std::clamp(d.value(QStringLiteral("lvl")).toInt(), 0, 2)])),
-        QStringLiteral("BAT %1%   ±%2M").arg(qRound(d.value(QStringLiteral("bat")).toDouble() * 100))
-            .arg(d.value(QStringLiteral("sig")).toDouble(), 0, 'f', 1),
+    static const char *kNav[] = {"Nominal", "Degraded", "Lost"};
+    const int lvl = std::clamp(d.value(QStringLiteral("lvl")).toInt(), 0, 2);
+    const QList<QPair<QString, QString>> rows{
+        {tr("Navigation"), QString::fromLatin1(kNav[lvl])},
+        {tr("Battery"), QStringLiteral("%1%").arg(qRound(d.value(QStringLiteral("bat")).toDouble() * 100))},
+        {tr("Position σ"), QStringLiteral("±%1 m").arg(d.value(QStringLiteral("sig")).toDouble(), 0, 'f', 1)},
     };
-    p.setFont(mono(9.5));
-    const QFontMetrics fm(p.font());
-    int w = 0;
-    for (const QString &l : lines) w = std::max(w, fm.horizontalAdvance(l));
-    const QSizeF size(w + 16, lines.size() * (fm.height() + 1) + 10);
-    const bool left = at.x() + 26 + size.width() > width() - 8;  // flip to stay on screen
-    QRectF box(left ? at + QPointF(-26 - size.width(), -22) : at + QPointF(26, -22), size);
+    const QString title = QStringLiteral("D%1").arg(d.value(QStringLiteral("id")).toInt());
+    const QFont tf = ui(12, 600), rf = ui(9);
+    const QFontMetricsF tm(tf), rm(rf);
+    const double w = 176, rowH = rm.height() + 5;
+    const QSizeF size(w, 14 + tm.height() + 8 + rows.size() * rowH + 8);
+    const bool left = at.x() + 30 + size.width() > freeRect().right() - 8;  // flip to stay clear of the panels
+    QRectF box(left ? at + QPointF(-30 - size.width(), -30) : at + QPointF(30, -30), size);
     box.moveTop(std::clamp(box.top(), 8.0, height() - size.height() - 8.0));
     p.setPen(QPen(kAcid, 1));
-    p.drawLine(at + QPointF(left ? -18 : 18, -10), (left ? box.topRight() : box.topLeft()) + QPointF(0, 10));
-    p.setBrush(alpha(kVoid, 240));
-    p.drawRect(box);
-    p.fillRect(QRectF(box.topLeft(), QSizeF(box.width(), 3)), kAcid);
+    const QPointF anchor = (left ? box.topRight() : box.topLeft()) + QPointF(0, 18);
+    const QPointF start = at + QPointF(left ? -19.5 : 19.5, 0);
+    p.drawPolyline(QPolygonF{start, QPointF((start.x() + anchor.x()) / 2, start.y()), QPointF((start.x() + anchor.x()) / 2, anchor.y()), anchor});
+    glassRect(p, box, 10);
+    p.setPen(Qt::NoPen);
+    p.setBrush(kAcid);
+    p.drawRect(QRectF(box.left(), box.top() + 10, 2, 22));
+    p.setFont(tf);
     p.setPen(kBone);
-    for (int i = 0; i < lines.size(); ++i)
-        p.drawText(box.topLeft() + QPointF(8, 6 + fm.ascent() + i * (fm.height() + 1)), lines[i]);
+    p.drawText(QPointF(box.left() + 12, box.top() + 10 + tm.ascent()), title);
+    const QColor navCol = lvl == 2 ? kHostile : lvl == 1 ? kUnknown : kAcid;
+    drawTag(p, QPointF(box.right() - 12 - rm.horizontalAdvance(rows[0].second) / 2 - 5, box.top() + 10 + tm.height() - 1),
+            rows[0].second.toUpper(), alpha(navCol, 40), navCol, alpha(navCol, 150));
+    p.setFont(rf);
+    double y = box.top() + 14 + tm.height() + 8;
+    for (const auto &[k, v] : rows) {
+        p.setPen(kDim);
+        p.drawText(QRectF(box.left() + 12, y, w - 24, rowH), Qt::AlignLeft | Qt::AlignVCenter, k);
+        p.setPen(kBone);
+        p.drawText(QRectF(box.left() + 12, y, w - 24, rowH), Qt::AlignRight | Qt::AlignVCenter, v);
+        y += rowH;
+    }
 }
 
 void MapView::drawRuler(QPainter &p) {
@@ -547,71 +1025,96 @@ void MapView::drawRuler(QPainter &p) {
     const double dx = b.x() - rulerA_.x(), dy = b.y() - rulerA_.y();
     const double dist = std::hypot(dx, dy);
     const double bearing = std::fmod(std::atan2(dx, dy) * 180.0 / M_PI + 360.0, 360.0);  // from north, clockwise
-    p.setPen(QPen(kBone, 1.4, Qt::DashLine));
+    p.setPen(QPen(kCyan, 1.4, Qt::DashLine));
     p.drawLine(sa, sb);
     p.setPen(Qt::NoPen);
-    p.setBrush(kBone);
+    p.setBrush(kCyan);
     p.drawEllipse(sa, 3, 3);
     p.drawEllipse(sb, 3, 3);
     const QString text = QStringLiteral("%1   %2°").arg(dist >= 1000 ? QStringLiteral("%1 KM").arg(dist / 1000, 0, 'f', 2)
                                                                      : QStringLiteral("%1 M").arg(qRound(dist)))
                              .arg(qRound(bearing) % 360, 3, 10, QLatin1Char('0'));
-    p.setFont(mono(10, 500));
+    p.setFont(ui(10, 500));
     const QFontMetrics fm(p.font());
     const QRectF box(sb + QPointF(12, -28), QSizeF(fm.horizontalAdvance(text) + 14, fm.height() + 8));
-    p.fillRect(box, alpha(kVoid, 230));
-    p.setPen(QPen(kBone, 1));
-    p.drawRect(box);
+    p.setPen(QPen(alpha(kCyan, 160), 1));
+    p.setBrush(alpha(kPanel, 235));
+    p.drawRoundedRect(box, 3, 3);
+    p.setPen(kCyan);
     p.drawText(box, Qt::AlignCenter, text);
 }
 
 void MapView::drawInstruments(QPainter &p) {
     if (imagery_ == Imagery::Satellite) {
-        p.setFont(mono(9.5));
+        p.setFont(ui(9.5));
         p.setPen(alpha(kBone, 150));
         p.drawText(QPointF(14, height() - 32), SatelliteTiles::attribution());
     }
-    // mode tag: truth carries hazard stripes so nobody mistakes it for operator data
-    p.setFont(mono(10, 500));
-    const QString mode = tr("[ SIMULATION TRUTH ]");
-    const QFontMetrics fmm(p.font());
-    const QRectF tag(12, 10, fmm.horizontalAdvance(mode) + 16, 22);
-    if (truth_) {
-        p.save();
-        p.setClipRect(tag);
-        p.fillRect(tag, kSignal);
-        p.setPen(Qt::NoPen);
-        p.setBrush(alpha(kVoid, 70));
-        for (double x = tag.left() - 22; x < tag.right(); x += 12) {
-            QPolygonF st;
-            st << QPointF(x, tag.bottom()) << QPointF(x + 6, tag.bottom()) << QPointF(x + 28, tag.top()) << QPointF(x + 22, tag.top());
-            p.drawPolygon(st);
+    // the chip strip across the top: what is on the map, at a glance
+    {
+        const QJsonArray drones = frame_.value(QStringLiteral("d")).toArray();
+        int alive = 0;
+        for (const QJsonValue &v : drones) alive += v.toObject().value(QStringLiteral("alive")).toInt() == 1;
+        int tracks = 0, threats = 0;
+        for (const QJsonValue &v : frame_.value(QStringLiteral("est")).toArray()) {
+            const QString k = v.toObject().value(QStringLiteral("kind")).toString();
+            if (k == QStringLiteral("uav.track")) ++tracks;
+            else ++threats;
         }
-        p.restore();
-        p.setPen(kVoid);
-        p.drawText(tag, Qt::AlignCenter, mode);
+        const QRectF free = freeRect();
+        // what the map shows and where the cursor is, centred over the free part of the map
+        QList<std::tuple<QString, QString, QColor>> chips;
+        if (!glassSource_) {  // the operations map has its mission card; the console's map counts here
+            chips << std::tuple<QString, QString, QColor>{tr("Drones"), QStringLiteral("%1 / %2").arg(alive).arg(drones.size()), alive == drones.size() ? kBone : kUnknown}
+                  << std::tuple<QString, QString, QColor>{tr("Threats"), QString::number(threats), threats ? kHostile : kBone}
+                  << std::tuple<QString, QString, QColor>{tr("Tracks"), QString::number(tracks), tracks ? kHostile : kBone};
+        }
+        chips << std::tuple<QString, QString, QColor>{tr("View"), truth_ ? tr("SIMULATION TRUTH") : tr("GROUND PICTURE"), truth_ ? kSignal : kBone};
+        const QPointF cw = toWorld(hasCursor_ ? cursor_ : free.center());
+        chips << std::tuple<QString, QString, QColor>{tr("Coordinates"), QStringLiteral("%1 E  %2 N").arg(qRound(cw.x()), 5).arg(qRound(cw.y()), 5), hasCursor_ ? kCyan : kDim};
+        chips << std::tuple<QString, QString, QColor>{tr("Scale"), QStringLiteral("1 px = %1 m").arg(1.0 / scale_, 0, 'f', 1), kBone};
+        // measure, then draw centred (dropping chips from the end if they do not fit)
+        auto widthOf = [](const std::tuple<QString, QString, QColor> &c) {
+            return QFontMetricsF(ui(8.5, 500)).horizontalAdvance(std::get<0>(c).toUpper()) +
+                   QFontMetricsF(ui(9.5, 500)).horizontalAdvance(std::get<1>(c)) + 35;
+        };
+        double total = 0;
+        int n = 0;
+        for (const auto &c : chips) {
+            if (total + widthOf(c) > free.width() - 24) break;
+            total += widthOf(c) + 6, ++n;
+        }
+        double x = free.left() + (free.width() - total) / 2;
+        for (int i = 0; i < n; ++i) {
+            const auto &[label, value, colour] = chips[i];
+            const double w = widthOf(chips[i]);
+            glassRect(p, QRectF(x, 14, w - 1, 28));
+            p.setFont(ui(8.5, 500));
+            p.setPen(kDim);
+            const double lw = QFontMetricsF(p.font()).horizontalAdvance(label.toUpper());
+            p.drawText(QRectF(x + 10, 14, lw + 1, 28), Qt::AlignVCenter | Qt::AlignLeft, label.toUpper());
+            p.setPen(QPen(QColor(255, 255, 255, 40), 1));
+            p.drawLine(QPointF(std::round(x + 18 + lw) + 0.5, 21), QPointF(std::round(x + 18 + lw) + 0.5, 35));
+            p.setFont(ui(9.5, 500));
+            p.setPen(colour);
+            p.drawText(QRectF(x + 26 + lw, 14, w - lw - 26, 28), Qt::AlignVCenter | Qt::AlignLeft, value);
+            x += w + 6;
+        }
     }
-    // cursor readout
-    if (hasCursor_) {
-        const QPointF w = toWorld(cursor_);
-        p.setFont(mono(8.5));
-        p.setPen(kDim);
-        p.drawText(QPointF(14, height() - 12), QStringLiteral("X %1   Y %2").arg(qRound(w.x()), 5).arg(qRound(w.y()), 5));
-    }
-    // scale bar
+    // scale bar, drawn as a ruler with ticks
     const double target = 120.0 / scale_;
     const double len = niceStep(target);
     const double px = len * scale_;
-    const QPointF r0(width() - 24 - px, height() - 18);
-    p.setPen(QPen(kBone, 1.4));
+    const QRectF fr = freeRect();
+    const QPointF r0(std::round(fr.right() - 28 - px) + 0.5, std::round(height() - (controls_ ? controls_->height() + 30 : 18)) + 0.5);
+    p.setPen(QPen(alpha(kBone, 210), 1));
     p.drawLine(r0, r0 + QPointF(px, 0));
-    p.drawLine(r0, r0 - QPointF(0, 5));
-    p.drawLine(r0 + QPointF(px, 0), r0 + QPointF(px, -5));
-    p.setFont(mono(9.5));
-    p.drawText(QRectF(r0.x(), r0.y() - 20, px, 14), Qt::AlignCenter, len >= 1000 ? QStringLiteral("%1KM").arg(len / 1000) : QStringLiteral("%1M").arg(len));
-    // scanlines: a faint CRT texture over the whole display
-    p.setPen(QPen(QColor(0, 0, 0, 55), 1));
-    for (int y = 0; y < height(); y += 3) p.drawLine(0, y, width(), y);
+    for (int i = 0; i <= 10; ++i) {
+        const double h = i % 5 == 0 ? 7 : 3.5;
+        p.drawLine(r0 + QPointF(px * i / 10.0, 0), r0 + QPointF(px * i / 10.0, -h));
+    }
+    p.setFont(ui(9, 500));
+    p.drawText(QRectF(r0.x(), r0.y() - 24, px, 14), Qt::AlignCenter, len >= 1000 ? QStringLiteral("%1 km").arg(len / 1000) : QStringLiteral("%1 m").arg(len));
 }
 
 void MapView::wheelEvent(QWheelEvent *e) {

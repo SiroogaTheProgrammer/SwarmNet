@@ -1,7 +1,7 @@
 #pragma once
-// A "plate": the panel of the brutalist theme. Square frame, "+" ticks at the corners, a header
-// with an index ("/01") in acid lime and the title in caps, an optional status at the right, and
-// hazard stripes in the header while the plate needs the operator's action.
+// A "plate": the panel of the theme. Rounded frame with a cut top-right corner, a header with an
+// optional index tag (mint outline) and the title in caps, a status at the right that turns into a
+// filled mint badge, with a mint edge bar, while the plate needs the operator's action.
 
 #include <QFrame>
 
@@ -16,7 +16,7 @@ public:
     QVBoxLayout *body() const { return body_; }
     void setStatus(const QString &text);
     void setTitle(const QString &text);
-    void setAttention(bool on);  // hazard stripes in the header
+    void setAttention(bool on);  // mint badge + edge bar in the header
     void setAccent(const QColor &) {}  // kept for callers of the previous theme
 
 protected:

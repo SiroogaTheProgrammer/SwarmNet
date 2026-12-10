@@ -74,7 +74,7 @@ LoginDialog::LoginDialog(ApiClient *api, const QString &demoFile, QWidget *paren
     sub->setObjectName(QStringLiteral("dim"));
     sub->setWordWrap(true);
     buttons->button(QDialogButtonBox::Ok)->setProperty("kind", "primary");
-    code_->setFont(theme::mono(11));
+    code_->setFont(theme::ui(11));
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(22, 20, 22, 18);
     lay->setSpacing(10);

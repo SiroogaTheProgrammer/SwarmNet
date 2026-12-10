@@ -106,7 +106,7 @@ private:
     QString scenarioName_;
     QTabBar *modes_ = nullptr;
     QStackedWidget *stack_ = nullptr;
-    theme::DotLabel *clock_ = nullptr;
+    theme::DisplayLabel *clock_ = nullptr;
     QLabel *link_ = nullptr;
     QAction *operatorAct_ = nullptr;
     Plate *fleetPlate_ = nullptr, *taskPlate_ = nullptr, *cmdPlate_ = nullptr;
@@ -126,6 +126,13 @@ private:
     QDialog *updateDialog_ = nullptr;
     Terminal *terminal_ = nullptr;
     QWidget *areas_ = nullptr;
+    QWidget *strip_ = nullptr;
+    class IconRail *rail_ = nullptr;
+    class ChipBar *chips_ = nullptr;
+    class MissionCard *mission_ = nullptr;
+    class AssistantPanel *assistant_ = nullptr;
+    QMenu *menu_ = nullptr;
+    void updateOverlay();  // mission card, assistant, chips and the map's timeline from lastState_
     QPointer<MapView> liveMap_;          // the console's live map block (the newest one)
     QPointer<class FleetTable> liveTable_;  // `watch status`
     QJsonObject lastMeta_, lastStatic_;

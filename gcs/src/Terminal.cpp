@@ -25,10 +25,6 @@ using namespace theme;
 namespace {
 constexpr int kMaxBlocks = 300;
 
-QColor alpha(QColor c, int a) {
-    c.setAlpha(a);
-    return c;
-}
 
 // CRT: scanlines, a vignette and a slow refresh band, over the scrollback (mouse passes through)
 class CrtOverlay : public QWidget {
@@ -51,9 +47,9 @@ protected:
         for (int y = 0; y < height(); y += 3) p.drawLine(0, y, width(), y);
         const double by = (band_ - 0.15) * height();  // a faint bright band rolling down, like an old tube
         QLinearGradient g(0, by - 60, 0, by + 60);
-        g.setColorAt(0, QColor(0, 153, 51, 0));
-        g.setColorAt(0.5, QColor(0, 153, 51, 12));
-        g.setColorAt(1, QColor(0, 153, 51, 0));
+        g.setColorAt(0, QColor(0x87, 0xFA, 0x9C, 0));
+        g.setColorAt(0.5, QColor(0x87, 0xFA, 0x9C, 8));
+        g.setColorAt(1, QColor(0x87, 0xFA, 0x9C, 0));
         p.fillRect(QRectF(0, by - 60, width(), 120), g);
         QRadialGradient v(QPointF(rect().center()), std::max(width(), height()) * 0.75);
         v.setColorAt(0.6, QColor(0, 0, 0, 0));
@@ -157,7 +153,7 @@ Terminal::Terminal(QWidget *parent) : QWidget(parent) {
     event_->setFont(mono(9.5));
     event_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);  // long events never widen the window
     event_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    clock_ = new DotLabel(2.0, kAcid);
+    clock_ = new DisplayLabel(13.0, kAcid);
     clock_->setText(QStringLiteral("T+00:00:00"));
     collapseBtn_ = new QPushButton(QStringLiteral("▾"));
     collapseBtn_->setObjectName(QStringLiteral("segment"));
@@ -490,7 +486,7 @@ void Terminal::boot(const QList<QPair<QString, QColor>> &lines) {
     auto *banner = new QWidget;
     auto *bl = new QVBoxLayout(banner);
     bl->setContentsMargins(0, 10, 0, 6);
-    auto *big = new DotLabel(full_ ? 7.0 : 4.0, kAcid);
+    auto *big = new DisplayLabel(full_ ? 44.0 : 26.0, kAcid);
     big->setText(QStringLiteral("SWARMNET"));
     auto *sub = new QLabel(tr("GROUND CONTROL · CONSOLE · %1").arg(QStringLiteral(GCS_VERSION)));
     sub->setFont(mono(10));
@@ -634,10 +630,10 @@ void RunBlock::paintEvent(QPaintEvent *) {
         p.drawText(QRectF(12, 50 + i * 17, width() - 24, 16), Qt::AlignLeft | Qt::AlignVCenter,
                    QFontMetrics(p.font()).elidedText(tail_[i], Qt::ElideRight, width() - 24));
     if (done_) {
-        drawDots(p, QPointF(12, 106), ok_ ? QStringLiteral("PASSED") : QStringLiteral("FAILED"), 4.2, ok_ ? kAcid : kSignal);
+        drawDisplay(p, QPointF(12, 110), ok_ ? QStringLiteral("PASSED") : QStringLiteral("FAILED"), 22.0, ok_ ? kAcid : kSignal);
         p.setFont(mono(10));
         p.setPen(kBone);
-        p.drawText(QRectF(dotsWidth(QStringLiteral("PASSED"), 4.2) + 30, 106, width(), 30), Qt::AlignLeft | Qt::AlignVCenter, summary_);
+        p.drawText(QRectF(displayWidth(QStringLiteral("FAILED"), 22.0) + 30, 106, width(), 30), Qt::AlignLeft | Qt::AlignVCenter, summary_);
     }
 }
 

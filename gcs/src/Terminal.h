@@ -23,7 +23,7 @@ class QScrollArea;
 class QVBoxLayout;
 class QTimer;
 namespace theme {
-class DotLabel;
+class DisplayLabel;
 }
 
 class Terminal : public QWidget {
@@ -93,7 +93,7 @@ private:
     QPushButton *stopModelBtn_;
     bool paletteHints_ = false;
     QPushButton *manualBtn_, *agentBtn_, *collapseBtn_, *guiBtn_;
-    theme::DotLabel *clock_;
+    theme::DisplayLabel *clock_;
     QWidget *body_, *overlay_;
     QStringList history_, words_;
     int historyPos_ = 0;

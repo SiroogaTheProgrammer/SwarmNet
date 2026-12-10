@@ -21,6 +21,7 @@
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -76,11 +77,92 @@ void HomeView::setFooter(const QString &text) {
 }
 
 QRectF HomeView::tileRect(int i) const {
-    const double top = 150, gap = 14, side = 40;
+    const double top = 168, gap = 16, side = 40;
     const double w = (width() - 2 * side - 2 * gap) / 3.0;
-    const double h = std::min(230.0, (height() - top - 70 - gap) / 2.0);
+    const double h = std::clamp((height() - top - 76 - gap) / 2.0, 150.0, 250.0);
     return QRectF(side + (i % 3) * (w + gap), top + (i / 3) * (h + gap), w, h);
 }
+
+namespace {
+// A thin line drawing per area, in a 56 px box: what the area is about, at a glance.
+void drawAreaGlyph(QPainter &p, int area, const QRectF &b, const QColor &c, const QColor &accent) {
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(c, 1.2));
+    p.setBrush(Qt::NoBrush);
+    const QPointF m = b.center();
+    const double r = b.width() / 2;
+    switch (area) {
+    case 0: {  // operations: a sweep with contacts
+        for (double k : {1.0, 0.66, 0.33}) p.drawEllipse(m, r * k, r * k);
+        p.drawLine(m, m + QPointF(r * 0.72, -r * 0.7));
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawEllipse(m + QPointF(r * 0.42, -r * 0.18), 2.4, 2.4);
+        p.drawEllipse(m + QPointF(-r * 0.3, r * 0.5), 2.0, 2.0);
+        break;
+    }
+    case 1: {  // simulator: a flight path through a diamond frame
+        QPolygonF d;
+        d << QPointF(m.x(), b.top()) << QPointF(b.right(), m.y()) << QPointF(m.x(), b.bottom()) << QPointF(b.left(), m.y());
+        p.drawPolygon(d);
+        QPainterPath path;
+        path.moveTo(b.left() + r * 0.45, m.y() + r * 0.3);
+        path.cubicTo(m + QPointF(-r * 0.2, -r * 0.6), m + QPointF(r * 0.2, r * 0.6), QPointF(b.right() - r * 0.45, m.y() - r * 0.3));
+        p.setPen(QPen(accent, 1.4, Qt::DashLine));
+        p.drawPath(path);
+        break;
+    }
+    case 2: {  // testing: a rising series with plus marks
+        p.drawLine(b.bottomLeft(), b.bottomRight());
+        p.drawLine(b.bottomLeft(), b.topLeft());
+        const QList<QPointF> pts = {{0.1, 0.8}, {0.35, 0.55}, {0.55, 0.62}, {0.8, 0.25}, {0.95, 0.15}};
+        QPolygonF line;
+        for (const QPointF &q : pts) line << QPointF(b.left() + q.x() * b.width(), b.top() + q.y() * b.height());
+        p.setPen(QPen(accent, 1.4));
+        p.drawPolyline(line);
+        p.setPen(QPen(c, 1));
+        for (const QPointF &q : {QPointF(0.25, 0.3), QPointF(0.6, 0.85), QPointF(0.75, 0.6)}) {
+            const QPointF k(b.left() + q.x() * b.width(), b.top() + q.y() * b.height());
+            p.drawLine(k - QPointF(3, 0), k + QPointF(3, 0));
+            p.drawLine(k - QPointF(0, 3), k + QPointF(0, 3));
+        }
+        break;
+    }
+    case 3: {  // code: brackets around a cursor
+        const double h = r * 0.8;
+        p.drawPolyline(QPolygonF{m + QPointF(-r * 0.35, -h), m + QPointF(-r * 0.85, 0), m + QPointF(-r * 0.35, h)});
+        p.drawPolyline(QPolygonF{m + QPointF(r * 0.35, -h), m + QPointF(r * 0.85, 0), m + QPointF(r * 0.35, h)});
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(m + QPointF(r * 0.15, -h * 0.75), m + QPointF(-r * 0.15, h * 0.75));
+        break;
+    }
+    case 4: {  // field: a quad seen from above
+        QPolygonF hub;
+        hub << m + QPointF(0, -6) << m + QPointF(6, 0) << m + QPointF(0, 6) << m + QPointF(-6, 0);
+        p.drawPolygon(hub);
+        for (QPointF d : {QPointF(1, 1), QPointF(1, -1), QPointF(-1, 1), QPointF(-1, -1)}) {
+            const QPointF tip = m + d * (r * 0.62);
+            p.drawLine(m + d * 5, tip);
+            p.setPen(QPen(accent, 1.2));
+            p.drawEllipse(tip, r * 0.22, r * 0.22);
+            p.setPen(QPen(c, 1.2));
+        }
+        break;
+    }
+    default: {  // design: a swept wing planform with its chord line
+        QPolygonF wing;
+        wing << m + QPointF(-r * 0.08, -r) << m + QPointF(r * 0.08, -r) << m + QPointF(r, r * 0.35) << m + QPointF(r, r * 0.6)
+             << m + QPointF(0, r * 0.15) << m + QPointF(-r, r * 0.6) << m + QPointF(-r, r * 0.35);
+        p.drawPolygon(wing);
+        p.setPen(QPen(accent, 1.2, Qt::DashLine));
+        p.drawLine(m + QPointF(-r, r * 0.1), m + QPointF(r, r * 0.1));
+        break;
+    }
+    }
+    p.restore();
+}
+}  // namespace
 
 void HomeView::paintEvent(QPaintEvent *) {
     QPainter p(this);
@@ -88,42 +170,67 @@ void HomeView::paintEvent(QPaintEvent *) {
     p.fillRect(rect(), kVoid);
     p.setPen(Qt::NoPen);
     p.setBrush(kGridDot);
-    for (int x = 20; x < width(); x += 28)
-        for (int y = 20; y < height(); y += 28) p.drawRect(QRectF(x, y, 1.3, 1.3));
-    drawDots(p, QPointF(40, 38), QStringLiteral("SWARMNET"), 6.0, kAcid);
-    p.setFont(mono(11));
+    for (int x = 24; x < width(); x += 32)
+        for (int y = 24; y < height(); y += 32) p.drawEllipse(QPointF(x, y), 0.9, 0.9);
+
+    // brand: a mint tile with the mark, then the name
+    drawMark(p, QRectF(40, 40, 52, 52));
+    drawDisplay(p, QPointF(110, 44), QStringLiteral("SwarmNet"), 22.0, kBone);
+    p.setFont(ui(10.5));
     p.setPen(kDim);
-    p.drawText(QPointF(42, 120), tr("CHOOSE AN AREA  ·  KEYS 1-6  ·  HOME KEY RETURNS HERE"));
+    p.drawText(QPointF(111, 90), tr("Ground control. Choose an area, or press its number."));
+
     const QList<Area> list = areas();
     for (int i = 0; i < list.size(); ++i) {
         const QRectF r = tileRect(i);
         const bool hot = i == hover_;
-        p.fillRect(r, hot ? kPanelRaised : kPanel);
-        p.setPen(QPen(hot ? kAcid : kLine, hot ? 1.6 : 1));
-        p.setBrush(Qt::NoBrush);
-        p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5));
-        p.setPen(QPen(kDim, 1));  // corner ticks
-        for (QPointF c : {r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight()}) {
-            p.drawLine(c - QPointF(6, 0), c + QPointF(6, 0));
-            p.drawLine(c - QPointF(0, 6), c + QPointF(0, 6));
+        const QPainterPath shape = panelPath(r.adjusted(0.5, 0.5, -0.5, -0.5), 4, 22);
+        if (hot) {  // the one lit surface: a mint wash rising from the bottom edge
+            QLinearGradient g(r.bottomLeft(), r.topLeft());
+            g.setColorAt(0, QColor(0x87, 0xFA, 0x9C, 70));
+            g.setColorAt(1, QColor(0x87, 0xFA, 0x9C, 14));
+            p.fillPath(shape, kPanelRaised);
+            p.fillPath(shape, g);
+        } else {
+            p.fillPath(shape, kPanel);
         }
-        p.setFont(mono(11, 500));
-        p.setPen(kAcid);
-        p.drawText(r.topLeft() + QPointF(20, 32), QStringLiteral("0%1").arg(i + 1));
-        drawDots(p, r.topLeft() + QPointF(20, 52), list[i].title, std::clamp(r.width() / 70.0, 3.0, 4.4), hot ? kAcid : kBone);
-        p.setFont(mono(11));
-        p.setPen(kBone);
-        p.drawText(QRectF(r.left() + 20, r.top() + 112, r.width() - 40, 48), Qt::TextWordWrap, list[i].line);
+        p.setPen(QPen(hot ? kAcid : kLine, 1));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(shape);
+
+        // key tag: the number that opens it
+        const QRectF tag(r.left() + 20, r.top() + 20, 30, 22);
+        p.setPen(QPen(hot ? kAcid : alpha(kAcid, 110), 1));
+        p.setBrush(hot ? kAcid : QColor(0x87, 0xFA, 0x9C, 18));
+        p.drawPath(panelPath(tag.adjusted(0.5, 0.5, -0.5, -0.5), 3));
+        p.setFont(ui(10, 600));
+        p.setPen(hot ? kVoid : kAcid);
+        p.drawText(tag, Qt::AlignCenter, QStringLiteral("%1").arg(i + 1, 2, 10, QLatin1Char('0')));
+
+        const double gs = std::min(56.0, r.height() * 0.3);
+        drawAreaGlyph(p, i, QRectF(r.right() - 34 - gs, r.top() + 34, gs, gs), hot ? kBone : alpha(kBone, 90),
+                      hot ? kAcid : alpha(kAcid, 150));
+
+        const double cap = std::clamp(r.width() / 17.0, 15.0, 22.0);
+        drawDisplay(p, r.topLeft() + QPointF(20, r.height() * 0.42), list[i].title, cap, hot ? kAcid : kBone);
+        p.setFont(ui(10.5));
+        p.setPen(hot ? kBone : kDim);
+        p.drawText(QRectF(r.left() + 20, r.top() + r.height() * 0.42 + cap + 14, r.width() - 40, 44), Qt::TextWordWrap, list[i].line);
         if (!status_[i].isEmpty()) {
-            p.setFont(mono(10, 500));
+            const QRectF sr(r.left() + 20, r.bottom() - 36, r.width() - 40, 20);
+            p.setPen(QPen(kLine, 1));
+            p.drawLine(QPointF(r.left() + 1, sr.top() - 8), QPointF(r.right() - 1, sr.top() - 8));
+            p.setPen(Qt::NoPen);
+            p.setBrush(live_[i] ? kAcid : kDim);
+            p.drawEllipse(QPointF(sr.left() + 3, sr.center().y()), 3, 3);
+            p.setFont(ui(9.5, 500));
             p.setPen(live_[i] ? kAcid : kDim);
-            p.drawText(QRectF(r.left() + 20, r.bottom() - 34, r.width() - 40, 20), Qt::AlignLeft | Qt::AlignVCenter,
-                       (live_[i] ? QStringLiteral("● ") : QStringLiteral("— ")) + status_[i].toUpper());
+            p.drawText(sr.adjusted(14, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, status_[i].toUpper());
         }
     }
-    p.setFont(mono(10));
+    p.setFont(ui(9.5));
     p.setPen(kDim);
-    p.drawText(QRectF(40, height() - 40, width() - 80, 20), Qt::AlignLeft | Qt::AlignVCenter, footer_);
+    p.drawText(QRectF(40, height() - 44, width() - 80, 20), Qt::AlignLeft | Qt::AlignVCenter, footer_);
 }
 
 void HomeView::mouseMoveEvent(QMouseEvent *e) {
@@ -160,7 +267,7 @@ RunPanel::RunPanel(QWidget *parent) : QWidget(parent) {
     connect(stop_, &QPushButton::clicked, this, [this]() { proc_.kill(); });
     jl->addWidget(stop_);
     status_ = new QLabel(tr("IDLE"));
-    status_->setFont(mono(11, 500));
+    status_->setFont(ui(11, 500));
     status_->setStyleSheet(QStringLiteral("color: %1;").arg(kDim.name()));
     console_ = new QPlainTextEdit;
     console_->setReadOnly(true);
@@ -218,9 +325,9 @@ void RunPanel::run(const QString &label, const QString &program, const QStringLi
 // ================================================================ simulator
 SimulatorArea::SimulatorArea(QWidget *parent) : QWidget(parent) {
     list_ = new QListWidget;
-    list_->setFont(mono(11));
+    list_->setFont(ui(11));
     title_ = new QLabel;
-    title_->setFont(mono(14, 500));
+    title_->setFont(ui(14, 500));
     desc_ = dim(QString());
     desc_->setStyleSheet(QStringLiteral("color: %1;").arg(kBone.name()));
     speed_ = new QDoubleSpinBox;
@@ -314,7 +421,7 @@ double SimulatorArea::speed() const { return speed_->value(); }
 TestingArea::TestingArea(QWidget *parent) : QWidget(parent) {
     runner_ = new RunPanel;
     summary_ = new QLabel(tr("Nothing run yet in this session."));
-    summary_->setFont(mono(11));
+    summary_->setFont(ui(11));
     const QString py = QStringLiteral("python");
     runner_->addJob(tr("PYTHON TESTS"), tr("pytest: unit, architecture, design and scenario tests"), py, {QStringLiteral("-m"), QStringLiteral("pytest"), QStringLiteral("-q")});
     runner_->addJob(tr("SCENARIO BATTERY"), tr("Every scenario with its checks"), py,
@@ -348,7 +455,7 @@ CodeMapArea::CodeMapArea(CodeEditor *editor, QWidget *parent) : QWidget(parent),
     map_ = new QTreeWidget;
     map_->setHeaderHidden(true);
     map_->setColumnCount(1);
-    map_->setFont(mono(11));
+    map_->setFont(ui(11));
     map_->setIndentation(16);
     connect(map_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *it) {
         if (!it) return;
@@ -425,7 +532,7 @@ FieldArea::FieldArea(QWidget *parent) : QWidget(parent) {
     connect(unit_, &QComboBox::currentTextChanged, this, &FieldArea::showUnit);
     checklist_ = new QLabel;
     checklist_->setWordWrap(true);
-    checklist_->setFont(mono(11));
+    checklist_->setFont(ui(11));
     checklist_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     checklist_->setTextFormat(Qt::RichText);
     auto *connectBtn = cmdButton(tr("CONNECT (MAVLINK)"));

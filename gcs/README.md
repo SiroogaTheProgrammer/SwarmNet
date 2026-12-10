@@ -19,7 +19,7 @@ The app draws the console itself, not a system terminal, so commands answer with
 - **`analyse`:** the vortex lattice over the planform, plus power and L/D charts.
 - **`log` and `history`:** timelines.
 - **`models`:** planform thumbnails.
-- **`test`:** a live progress block that ends in a dot-matrix **PASSED** / **FAILED**.
+- **`test`:** a live progress block that ends in a large **PASSED** / **FAILED**.
 
 Effects are CRT scanlines and a vignette, a phosphor glow on new output, typewriter text and a boot sequence; `fx off` turns them off.
 
@@ -34,14 +34,15 @@ Keys:
 ![Console: models, vortex lattice, test run](docs/console-design.png)
 ![Home (GUI)](docs/home.png)
 ![Design: aerodynamics](docs/aero.png)
-![Operations: the agent holds a flying wing](docs/operations.png)
+![Operations: one drone selected](docs/operations.png)
 
-**Look:** cyber-brutalist, closer to a game HUD than to office software.
-- **Palette:** a black void with bone-white type. Deep terminal green (`#009933`) marks what is live and every control that sends a command. Orange-red marks threats and danger, and amber marks uncertain estimates. There is no blue anywhere.
-- **Minimal by default:** the map takes the screen. Beside it sits the fleet, one line per drone: its worst problem, or its navigation state when it has none. The command panel appears only while drones are selected, and the request panel only while a request is waiting. Everything that scrolls (events, audit, backend output) is on the **Log** tab; the latest event is one line at the bottom of the window.
-- **Map:** sparse dots, scanlines, the radio range as a dotted ring, and your own drones over optional imagery: domes for multirotors and hovering quadplanes, aircraft outlines pointing along the heading for drones flying on a wing. The fleet list names each drone's model (or unit tail number). No axis labels or range rings. A single selected drone gets a two-line callout. The truth view is flagged with hazard stripes.
-- **Frames and type:** square "plates" with `+` ticks at the corners, The mission clock, bottom right, is a hand-drawn 5×7 dot-matrix display. Everything else is set in IBM Plex Mono, bundled under the SIL Open Font License.
-- **Cursors:** a large arrow everywhere, and a 56 px green crosshair over the map.
+**Look:** a clean, dark operations console.
+- **Palette:** a charcoal floor (`#111315`) with panels lifted one step (`#191C1F`) and off-white type. Mint (`#87FA9C`) marks what is live, what is selected and every control that sends a command. Amber (`#FEC133`) marks caution: degraded drones, uncertain estimates and terrain where map-matching is blind. Signal orange (`#F2692E`) marks threats and danger. Cyan (`#5CE1E6`) is kept for measured data: radio links, the ruler, a chart's second series.
+- **Navigation:** an icon rail on the left switches areas (home, operations, simulator, testing, code, field, design; `Ctrl+0`–`Ctrl+6` still work), with the menu and the console at its foot. The strip along the top names the open area and carries chips for the mission state, the clock and the link.
+- **Operations:** the map takes the whole area and the panels float over it as frosted glass, a blurred copy of the map under a translucent tint with a hairline edge. On the left: the mission card (`OP: NAME`, its phase, drones up, degraded navigation, threats and tracks, requests waiting) and the mint **AI assistant** panel (the local model's state, the scenario's brief and the latest events worth reading; click it to open the console). On the right: the fleet, then the command panel while drones are selected and the request panel while a request waits. In a narrow window the left panels step aside for the map. Everything that scrolls (events, audit, backend output) is on the **Log** tab.
+- **Map:** contour lines traced from the simulator's own terrain (its featureless zones read as water, with a glowing shoreline), chips across the top (view, cursor coordinates, scale), bracket corners on the operating area and a mint target ring on the ground station. Each drone is a dark square tile with bracket corners in its state colour and a white caption tag: a dome for multirotors and hovering quadplanes, an aircraft outline along the heading for drones on a wing. Blind terrain is an amber dotted sector with a leader line to a card, and a single selected drone gets a glass stats card. The toolbar along the bottom holds layers, ruler and fit, the mission timeline (a tick for every warning, the playhead in mint) and zoom.
+- **Panels and type:** panels have 4 px corners and one cut corner. A panel waiting for the operator gets a mint edge bar and a filled mint badge. Icons are line drawings on a 24-unit grid with a 1.5 px stroke. Charts use ruler axes with minor ticks, "+" grid marks and a soft wash under the lead series. The interface is set in Chakra Petch; the console and code are set in IBM Plex Mono. Both are bundled under the SIL Open Font License.
+- **Cursors:** a large arrow everywhere, and a 56 px mint crosshair over the map.
 - **Motion:** one slow radar sweep, which **≡ → Radar sweep** (or `S`) turns off.
 
 ## Build and run
