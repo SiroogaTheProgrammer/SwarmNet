@@ -16,6 +16,8 @@ Read `README.md`, `docs/ARCHITECTURE.md` and `docs/EXTENSION_CONTRACT.md` first.
 - `python tools/train_uav_classifier.py`: retrain the small-UAV classifier (writes `extensions/small_uav/model.json`); `--check` evaluates the committed model. Retrain whenever the EO renderer or `track_features` changes.
 
 - `python -m swarmnet.sim scenarios/swarm_winged.toml -v`: the winged swarm (fixed-wing, flying wing, quadplane from `fleet/`); scenario drones take `unit = "TAIL"` or `model = "CODE"`.
+- `cad/.venv/bin/python cad/twx/parts.py --check`: printable TWX parts (build123d, STEP + STL + BOM, overlap check) from `fleet/models/TWX`; setup in `cad/README.md`. CAD has its own venv; never add build123d to the project.
+- `python3 cad/twx/slice_mk4.py`: slice every TWX part with PrusaSlicer (flatpak) for a Prusa MK4; per-part time and filament in `cad/twx/out/rev-NNN/PRINT.md`.
 - `python -m swarmnet.design check|list|show|history|unit|analyse [NAME] [--json]`: the fleet registry (`fleet/models/<CODE>/rev-NNN.toml`, `fleet/units/<TAIL>.toml`) and the vortex-lattice + performance report. The app's Design area calls these.
 
 ## Invariants

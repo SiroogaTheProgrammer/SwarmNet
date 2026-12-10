@@ -1,0 +1,149 @@
+# TWX: twin-motor tube-and-wing, printed in LW-PLA in pieces (no part over 250 mm).
+# Printable parts: cad/twx/parts.py (build123d) reads this file. Axes: x aft from the nose, y right, z up.
+# Metres and kilograms. Masses are pre-build estimates; replace them with weighed parts.
+
+[model]
+name = "Twin tube-and-wing"
+codename = "TWX"
+type = "fixed_wing"
+revision = 1
+date = "2026-12-10"
+notes = "First cut: 90 mm printed tube, 1.6 m rectangular NACA 2412 wing on top, conventional tail, two 1000 kV tractors on wing nacelles with 9x5 folding props. Carbon spars."
+autopilot = "undecided"
+parasite_cda_m2 = 0.0050   # tube, two nacelles, antennas; no landing gear (belly landing)
+avionics_w = 7.0
+
+[[surface]]
+name = "wing"
+role = "wing"
+x = 0.28
+z = 0.05
+span = 1.60
+root_chord = 0.22
+tip_chord = 0.22
+dihedral_deg = 0.0           # flat: one straight 10 mm spar through both halves
+incidence_deg = 2.0
+airfoil = "naca2412"
+controls = ["aileron"]
+
+[[surface]]
+name = "stab"
+role = "htail"
+x = 0.92
+span = 0.50
+root_chord = 0.14
+tip_chord = 0.11
+sweep_deg = 4.1
+airfoil = "naca0009"
+controls = ["elevator"]
+
+[[surface]]
+name = "fin"
+role = "fin"
+x = 0.94
+z = 0.02
+span = 0.21
+root_chord = 0.19
+tip_chord = 0.10
+sweep_deg = 21.0
+vertical = true
+mirror = false
+airfoil = "naca0009"
+controls = ["rudder"]
+
+# Printed parts: estimates from cad/twx/parts.py (LW-PLA foamed 0.6 g/cm3, PETG 1.27). Weigh and replace.
+[[mass]]
+name = "wing, 8 segments + 4 ailerons + 2 horns (LW-PLA, PETG horns)"
+kg = 0.33
+x = 0.388
+z = 0.052
+[[mass]]
+name = "fuselage, 6 sections with decks, rails and bulkheads (LW-PLA)"
+kg = 0.225
+x = 0.485
+[[mass]]
+name = "tail: stab, elevators, fin, rudder, 2 horns (LW-PLA, PETG horns)"
+kg = 0.08
+x = 1.01
+z = 0.036
+[[mass]]
+name = "nacelles (LW-PLA) and motor plates (PETG)"
+kg = 0.05
+x = 0.243
+z = 0.068
+[[mass]]
+name = "wing carbon: 2 x 10 mm tube 750, 8 mm joiner 300, 6 mm tube 800, 2 x 3 mm rod 400"
+kg = 0.12
+x = 0.35
+z = 0.05
+[[mass]]
+name = "tail carbon: 6 mm boom 550, 6 mm stab spar 490, 3 mm rods"
+kg = 0.04
+x = 0.85
+[[mass]]
+name = "two A2212/13T 1000 kV motors, 9x5 folding props, spinners"
+kg = 0.13
+x = 0.165
+z = 0.065
+[[mass]]
+name = "two 20 A ESCs"
+kg = 0.05
+x = 0.26
+z = 0.06
+[[mass]]
+name = "four MG90S servos, leads, pushrods"
+kg = 0.09
+x = 0.47
+[[mass]]
+name = "M3 screws, 43 heat-set inserts, stab threaded rod, CA hinges"
+kg = 0.06
+x = 0.50
+
+[[component]]
+id = "fc"
+name = "flight controller"
+kg = 0.03
+x = 0.25
+provides = ["imu", "baro", "compass"]
+[[component]]
+id = "gnss"
+name = "GNSS receiver"
+kg = 0.02
+x = 0.40
+provides = ["gnss", "compass"]
+[[component]]
+id = "companion"
+name = "companion computer (Pi Zero 2)"
+kg = 0.02
+x = 0.20
+provides = ["compute"]
+[[component]]
+id = "downcam"
+name = "downward camera"
+kg = 0.03
+x = 0.29
+provides = ["camera.down"]
+[[component]]
+id = "mesh"
+name = "mesh radio"
+kg = 0.03
+x = 0.38
+provides = ["radio.mesh"]
+
+[propulsion]
+motor = "2 x A2212/13T 1000 kV"
+prop = "2 x 9x5 folding"   # low pitch for climb and static thrust; a 10x4.7 pulls ~15 A, over the motor's 13 A
+max_power_w = 220          # both motors, ~10 A each on 3S
+static_thrust_n = 12       # both motors, ~0.6 kg each (published 9x5 / 3S figures for this motor class)
+prop_efficiency = 0.62
+motor_efficiency = 0.80
+
+[battery]
+name = "3S2P 18650 Li-ion 6000 mAh"
+wh = 66.6
+kg = 0.30
+x = 0.09
+usable_fraction = 0.85
+
+[software]
+extensions = ["gnss_observer"]
