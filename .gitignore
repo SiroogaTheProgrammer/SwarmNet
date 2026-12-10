@@ -35,3 +35,7 @@ credentials/
 # C++ ground-control app
 gcs/build*/
 gcs/dist/
+*.blend1
+cad/.venv/
+cad/twx/out/
+cad/twx/twx_parts.blend
