@@ -43,7 +43,7 @@ ReleasePanel::ReleasePanel(ApiClient *api, QWidget *parent) : QWidget(parent), a
     auto *relBox = new Plate(tr("New release from the current code"));
     relBox->setAccent(theme::kUnknown);
     auto *form = new QFormLayout;
-    version_->setFont(theme::mono(10));
+    version_->setFont(theme::ui(10));
     form->addRow(tr("Version"), version_);
     form->addRow(QString(), pushBtn_);
     relBox->body()->addLayout(form);

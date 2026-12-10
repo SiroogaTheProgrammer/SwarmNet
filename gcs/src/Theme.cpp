@@ -2,20 +2,30 @@
 
 #include <QFile>
 #include <QFontDatabase>
+#include <QFontMetricsF>
+#include <cmath>
+#include <algorithm>
 #include <QHash>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
 #include <QStackedWidget>
+#include <QPointer>
+#include <QLinearGradient>
 
 namespace theme {
 
 static QString g_mono = QStringLiteral("DejaVu Sans Mono");
+static QString g_ui = QStringLiteral("DejaVu Sans");
 
 void loadFonts() {
     for (const char *f : {":/fonts/IBMPlexMono-Regular.ttf", ":/fonts/IBMPlexMono-Medium.ttf"}) {
         const int id = QFontDatabase::addApplicationFont(QString::fromLatin1(f));
         if (id >= 0) g_mono = QFontDatabase::applicationFontFamilies(id).value(0, g_mono);
+    }
+    for (const char *f : {":/fonts/ChakraPetch-Regular.ttf", ":/fonts/ChakraPetch-Medium.ttf", ":/fonts/ChakraPetch-SemiBold.ttf"}) {
+        const int id = QFontDatabase::addApplicationFont(QString::fromLatin1(f));
+        if (id >= 0) g_ui = QFontDatabase::applicationFontFamilies(id).value(0, g_ui);
     }
 }
 
@@ -27,78 +37,150 @@ QFont mono(double pt, int weight) {
     return f;
 }
 
-QFont ui(double pt, int weight) { return mono(pt, weight); }
+QFont ui(double pt, int weight) {
+    QFont f(g_ui);
+    f.setPointSizeF(pt);
+    f.setWeight(QFont::Weight(weight));
+    f.setStyleHint(QFont::SansSerif);
+    f.setHintingPreference(QFont::PreferNoHinting);
+    return f;
+}
 
 QString styleSheet() {
     QFile f(QStringLiteral(":/theme.qss"));
     if (!f.open(QIODevice::ReadOnly)) return {};
     QString qss = QString::fromUtf8(f.readAll());
     qss.replace(QStringLiteral("@mono"), g_mono);
+    qss.replace(QStringLiteral("@ui"), g_ui);
     return qss;
 }
 
-// ---------------------------------------------------------------- 5x7 dot matrix
-static const QHash<QChar, QList<int>> &glyphs() {
-    // each glyph: 7 rows, 5 bits per row (MSB = left)
-    static const QHash<QChar, QList<int>> g = {
-        {'0', {14, 17, 19, 21, 25, 17, 14}}, {'1', {4, 12, 4, 4, 4, 4, 14}},   {'2', {14, 17, 1, 2, 4, 8, 31}},
-        {'3', {30, 1, 1, 14, 1, 1, 30}},     {'4', {2, 6, 10, 18, 31, 2, 2}},  {'5', {31, 16, 30, 1, 1, 17, 14}},
-        {'6', {6, 8, 16, 30, 17, 17, 14}},   {'7', {31, 1, 2, 4, 8, 8, 8}},    {'8', {14, 17, 17, 14, 17, 17, 14}},
-        {'9', {14, 17, 17, 15, 1, 2, 12}},   {':', {0, 4, 4, 0, 4, 4, 0}},     {'+', {0, 4, 4, 31, 4, 4, 0}},
-        {'-', {0, 0, 0, 31, 0, 0, 0}},       {'.', {0, 0, 0, 0, 0, 12, 12}},   {'%', {24, 25, 2, 4, 8, 19, 3}},
-        {'/', {1, 1, 2, 4, 8, 16, 16}},      {'_', {0, 0, 0, 0, 0, 0, 31}},    {' ', {0, 0, 0, 0, 0, 0, 0}},
-        {'A', {14, 17, 17, 31, 17, 17, 17}}, {'B', {30, 17, 17, 30, 17, 17, 30}}, {'C', {14, 17, 16, 16, 16, 17, 14}},
-        {'D', {30, 17, 17, 17, 17, 17, 30}}, {'E', {31, 16, 16, 30, 16, 16, 31}}, {'F', {31, 16, 16, 30, 16, 16, 16}},
-        {'G', {14, 17, 16, 23, 17, 17, 15}}, {'H', {17, 17, 17, 31, 17, 17, 17}}, {'I', {14, 4, 4, 4, 4, 4, 14}},
-        {'J', {7, 2, 2, 2, 2, 18, 12}},      {'K', {17, 18, 20, 24, 20, 18, 17}}, {'L', {16, 16, 16, 16, 16, 16, 31}},
-        {'M', {17, 27, 21, 21, 17, 17, 17}}, {'N', {17, 17, 25, 21, 19, 17, 17}}, {'O', {14, 17, 17, 17, 17, 17, 14}},
-        {'P', {30, 17, 17, 30, 16, 16, 16}}, {'Q', {14, 17, 17, 17, 21, 18, 13}}, {'R', {30, 17, 17, 30, 20, 18, 17}},
-        {'S', {15, 16, 16, 14, 1, 1, 30}},   {'T', {31, 4, 4, 4, 4, 4, 4}},    {'U', {17, 17, 17, 17, 17, 17, 14}},
-        {'V', {17, 17, 17, 17, 17, 10, 4}},  {'W', {17, 17, 17, 21, 21, 21, 10}}, {'X', {17, 17, 10, 4, 10, 17, 17}},
-        {'Y', {17, 17, 10, 4, 4, 4, 4}},     {'Z', {31, 1, 2, 4, 8, 16, 31}},
-    };
-    return g;
+// ---------------------------------------------------------------- display type
+QFont displayFont(double capHeight) {
+    QFont f(g_ui);
+    f.setPixelSize(std::max(8, int(std::lround(capHeight / 0.70))));  // Chakra Petch caps are ~0.70 em
+    f.setWeight(QFont::DemiBold);
+    f.setLetterSpacing(QFont::PercentageSpacing, 104);
+    f.setHintingPreference(QFont::PreferNoHinting);
+    return f;
 }
 
-double dotsWidth(const QString &text, double pitch) { return text.size() * 6 * pitch - pitch; }
+double displayWidth(const QString &text, double capHeight) {
+    return QFontMetricsF(displayFont(capHeight)).horizontalAdvance(text.toUpper());
+}
 
-double drawDots(QPainter &p, QPointF tl, const QString &text, double pitch, const QColor &on, const QColor &off) {
+double drawDisplay(QPainter &p, QPointF tl, const QString &text, double capHeight, const QColor &color) {
     p.save();
-    p.setPen(Qt::NoPen);
-    const double r = pitch * 0.34;
-    double x = tl.x();
-    for (QChar ch : text.toUpper()) {
-        const QList<int> rows = glyphs().value(ch, glyphs().value(' '));
-        for (int row = 0; row < 7; ++row)
-            for (int col = 0; col < 5; ++col) {
-                const bool lit = rows[row] & (1 << (4 - col));
-                if (!lit && off.alpha() == 0) continue;
-                p.setBrush(lit ? on : off);
-                p.drawEllipse(QPointF(x + col * pitch + pitch / 2, tl.y() + row * pitch + pitch / 2), r, r);
-            }
-        x += 6 * pitch;
-    }
+    const QFont f = displayFont(capHeight);
+    p.setFont(f);
+    p.setPen(color);
+    const QFontMetricsF fm(f);
+    // baseline so that the caps sit in [tl.y, tl.y + capHeight]
+    p.drawText(QPointF(tl.x(), tl.y() + fm.capHeight()), text.toUpper());
     p.restore();
-    return x - tl.x() - pitch;
+    return fm.horizontalAdvance(text.toUpper());
 }
 
-DotLabel::DotLabel(double pitch, const QColor &color, QWidget *parent) : QWidget(parent), pitch_(pitch), color_(color) {
+DisplayLabel::DisplayLabel(double capHeight, const QColor &color, QWidget *parent)
+    : QWidget(parent), cap_(capHeight), color_(color) {
     setAttribute(Qt::WA_TranslucentBackground);
 }
 
-void DotLabel::setText(const QString &t) {
+void DisplayLabel::setText(const QString &t) {
     if (t == text_) return;
     text_ = t;
     updateGeometry();
     update();
 }
 
-QSize DotLabel::sizeHint() const { return {int(dotsWidth(text_, pitch_)) + 4, int(7 * pitch_) + 4}; }
+QSize DisplayLabel::sizeHint() const {
+    const QFontMetricsF fm(displayFont(cap_));
+    return {int(displayWidth(text_, cap_)) + 6, int(fm.capHeight()) + 8};
+}
 
-void DotLabel::paintEvent(QPaintEvent *) {
+void DisplayLabel::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    drawDots(p, QPointF(2, (height() - 7 * pitch_) / 2), text_, pitch_, color_);
+    const QFontMetricsF fm(displayFont(cap_));
+    drawDisplay(p, QPointF(2, (height() - fm.capHeight()) / 2), text_, cap_, color_);
+}
+
+// ---------------------------------------------------------------- mark
+void drawMark(QPainter &p, const QRectF &tile) {
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(kAcid);
+    p.drawPath(panelPath(tile, tile.width() * 0.16));
+    const double s = tile.width() / 52.0;
+    const QPointF c = tile.center() + QPointF(0, 2 * s);
+    QPolygonF mark;
+    mark << c + QPointF(0, -15 * s) << c + QPointF(13 * s, 10 * s) << c + QPointF(0, 4 * s) << c + QPointF(-13 * s, 10 * s);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(kVoid, std::max(1.4, 2.4 * s), Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+    p.drawPolygon(mark);
+    p.restore();
+}
+
+// ---------------------------------------------------------------- panel shapes
+QPainterPath panelPath(const QRectF &r, double radius, double cut) {
+    QPainterPath path;
+    const double k = radius;
+    path.moveTo(r.left() + k, r.top());
+    if (cut > 0) {
+        path.lineTo(r.right() - cut, r.top());
+        path.lineTo(r.right(), r.top() + cut);
+    } else {
+        path.lineTo(r.right() - k, r.top());
+        path.quadTo(r.topRight(), QPointF(r.right(), r.top() + k));
+    }
+    path.lineTo(r.right(), r.bottom() - k);
+    path.quadTo(r.bottomRight(), QPointF(r.right() - k, r.bottom()));
+    path.lineTo(r.left() + k, r.bottom());
+    path.quadTo(r.bottomLeft(), QPointF(r.left(), r.bottom() - k));
+    path.lineTo(r.left(), r.top() + k);
+    path.quadTo(r.topLeft(), QPointF(r.left() + k, r.top()));
+    path.closeSubpath();
+    return path;
+}
+
+void drawBrackets(QPainter &p, const QRectF &r, const QColor &c, double len, double width) {
+    p.save();
+    p.setPen(QPen(c, width, Qt::SolidLine, Qt::SquareCap));
+    p.setBrush(Qt::NoBrush);
+    for (int sx : {0, 1})
+        for (int sy : {0, 1}) {
+            const QPointF k(sx ? r.right() : r.left(), sy ? r.bottom() : r.top());
+            const double dx = sx ? -len : len, dy = sy ? -len : len;
+            p.drawLine(k, k + QPointF(dx, 0));
+            p.drawLine(k, k + QPointF(0, dy));
+        }
+    p.restore();
+}
+
+double drawChip(QPainter &p, QPointF tl, const QString &label, const QString &value, const QColor &valueColor,
+                double height) {
+    p.save();
+    const QFont lf = ui(8.5, 500), vf = ui(9.5, 500);
+    const QFontMetricsF lm(lf), vm(vf);
+    const double pad = 9, gap = 8;
+    const double lw = lm.horizontalAdvance(label.toUpper()), vw = vm.horizontalAdvance(value);
+    const double w = pad + lw + gap + 1 + gap + vw + pad;
+    const QRectF r(tl, QSizeF(w, height));
+    p.setPen(QPen(kLine, 1));
+    p.setBrush(QColor(kPanel.red(), kPanel.green(), kPanel.blue(), 230));
+    p.drawPath(panelPath(r.adjusted(0.5, 0.5, -0.5, -0.5), 3));
+    p.setFont(lf);
+    p.setPen(kDim);
+    p.drawText(QRectF(r.left() + pad, r.top(), lw + 1, height), Qt::AlignVCenter | Qt::AlignLeft, label.toUpper());
+    const double sx = r.left() + pad + lw + gap;
+    p.setPen(QPen(kLine, 1));
+    p.drawLine(QPointF(sx, r.top() + 6), QPointF(sx, r.bottom() - 6));
+    p.setFont(vf);
+    p.setPen(valueColor);
+    p.drawText(QRectF(sx + gap + 1, r.top(), vw + 2, height), Qt::AlignVCenter | Qt::AlignLeft, value);
+    p.restore();
+    return w;
 }
 
 void sizeToCurrentPage(QStackedWidget *stack) {
@@ -169,4 +251,230 @@ QCursor mapCrosshair() {
     return QCursor(pm, c, c);
 }
 
+}  // namespace theme
+
+// ---------------------------------------------------------------- icons
+namespace theme {
+void drawIcon(QPainter &p, const QRectF &box, Icon icon, const QColor &color, double stroke) {
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    p.translate(box.topLeft());
+    const double s = std::min(box.width(), box.height()) / 24.0;
+    p.translate((box.width() - 24 * s) / 2, (box.height() - 24 * s) / 2);
+    p.scale(s, s);
+    QPen pen(color, stroke / s, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    auto line = [&](double x0, double y0, double x1, double y1) { p.drawLine(QPointF(x0, y0), QPointF(x1, y1)); };
+    auto poly = [&](std::initializer_list<QPointF> pts, bool closed) {
+        QPolygonF pg(pts);
+        if (closed) p.drawPolygon(pg);
+        else p.drawPolyline(pg);
+    };
+    auto dot = [&](double x, double y, double r) {
+        p.save();
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawEllipse(QPointF(x, y), r, r);
+        p.restore();
+    };
+    switch (icon) {
+    case Icon::Home:
+        poly({{4, 11}, {12, 4}, {20, 11}}, false);
+        poly({{6, 10}, {6, 20}, {18, 20}, {18, 10}}, false);
+        p.drawRect(QRectF(10, 14, 4, 6));
+        break;
+    case Icon::Operations:  // a reticle
+        p.drawEllipse(QPointF(12, 12), 7, 7);
+        line(12, 2, 12, 7); line(12, 17, 12, 22); line(2, 12, 7, 12); line(17, 12, 22, 12);
+        dot(12, 12, 1.4);
+        break;
+    case Icon::Simulator:  // a cube in wireframe
+        poly({{12, 3}, {20, 7.5}, {20, 16.5}, {12, 21}, {4, 16.5}, {4, 7.5}}, true);
+        poly({{4, 7.5}, {12, 12}, {20, 7.5}}, false);
+        line(12, 12, 12, 21);
+        break;
+    case Icon::Testing:  // a check in a square with a cut corner
+        poly({{4, 4}, {15, 4}, {20, 9}, {20, 20}, {4, 20}}, true);
+        poly({{8, 12.5}, {11, 15.5}, {16.5, 9.5}}, false);
+        break;
+    case Icon::Code:
+        poly({{8, 6}, {3, 12}, {8, 18}}, false);
+        poly({{16, 6}, {21, 12}, {16, 18}}, false);
+        line(13.5, 4.5, 10.5, 19.5);
+        break;
+    case Icon::Field:  // a mast with radio arcs
+        line(12, 10, 12, 21); line(8, 21, 16, 21);
+        dot(12, 9, 1.6);
+        p.drawArc(QRectF(7.5, 4.5, 9, 9), 30 * 16, 120 * 16);
+        p.drawArc(QRectF(4, 1, 16, 16), 35 * 16, 110 * 16);
+        break;
+    case Icon::Design:  // a flying wing in plan view
+        poly({{12, 4}, {21, 15}, {17, 16}, {12, 13}, {7, 16}, {3, 15}}, true);
+        line(12, 13, 12, 20);
+        break;
+    case Icon::Console:
+        p.drawRect(QRectF(3, 5, 18, 14));
+        poly({{7, 9.5}, {10, 12}, {7, 14.5}}, false);
+        line(12, 15, 16, 15);
+        break;
+    case Icon::Menu:
+        line(4, 7, 20, 7); line(4, 12, 20, 12); line(4, 17, 14, 17);
+        break;
+    case Icon::Pause:
+        line(9, 6, 9, 18); line(15, 6, 15, 18);
+        break;
+    case Icon::Play:
+        poly({{8, 5}, {19, 12}, {8, 19}}, true);
+        break;
+    case Icon::Plus:
+        line(12, 5, 12, 19); line(5, 12, 19, 12);
+        break;
+    case Icon::Minus:
+        line(5, 12, 19, 12);
+        break;
+    case Icon::Fit:  // four corner brackets
+        poly({{4, 9}, {4, 4}, {9, 4}}, false); poly({{15, 4}, {20, 4}, {20, 9}}, false);
+        poly({{20, 15}, {20, 20}, {15, 20}}, false); poly({{9, 20}, {4, 20}, {4, 15}}, false);
+        p.drawRect(QRectF(9, 9, 6, 6));
+        break;
+    case Icon::Ruler:
+        poly({{3, 16}, {16, 3}, {21, 8}, {8, 21}}, true);
+        line(7, 12, 9, 14); line(10, 9, 12, 11); line(13, 6, 15, 8);
+        break;
+    case Icon::Layers:
+        poly({{12, 4}, {21, 9}, {12, 14}, {3, 9}}, true);
+        poly({{3, 13}, {12, 18}, {21, 13}}, false);
+        break;
+    case Icon::Expand:  // the ↗ of the reference panels
+        line(7, 17, 17, 7); poly({{9, 7}, {17, 7}, {17, 15}}, false);
+        break;
+    case Icon::Clock:
+        p.drawEllipse(QPointF(12, 12), 8, 8);
+        poly({{12, 7.5}, {12, 12}, {15.5, 14}}, false);
+        break;
+    case Icon::Eye:
+        p.drawPath([] { QPainterPath e; e.moveTo(3, 12); e.quadTo(12, 3, 21, 12); e.quadTo(12, 21, 3, 12); return e; }());
+        p.drawEllipse(QPointF(12, 12), 2.8, 2.8);
+        break;
+    case Icon::Radar:
+        p.drawEllipse(QPointF(12, 12), 8.5, 8.5);
+        p.drawEllipse(QPointF(12, 12), 4, 4);
+        line(12, 12, 18, 6);
+        break;
+    case Icon::User:
+        p.drawEllipse(QPointF(12, 8.5), 3.5, 3.5);
+        p.drawPath([] { QPainterPath u; u.moveTo(5, 20); u.quadTo(5, 14, 12, 14); u.quadTo(19, 14, 19, 20); return u; }());
+        break;
+    case Icon::Spark:  // the assistant: a four-point star
+        p.drawPath([] {
+            QPainterPath s;
+            s.moveTo(12, 3); s.quadTo(13, 11, 21, 12); s.quadTo(13, 13, 12, 21);
+            s.quadTo(11, 13, 3, 12); s.quadTo(11, 11, 12, 3);
+            return s;
+        }());
+        break;
+    case Icon::Check:
+        poly({{5, 12.5}, {10, 17.5}, {19, 7}}, false);
+        break;
+    case Icon::Close:
+        line(6, 6, 18, 18); line(18, 6, 6, 18);
+        break;
+    }
+    p.restore();
+}
+
+QIcon icon(Icon i, int px) {
+    QIcon out;
+    const qreal dpr = 2.0;  // crisp on HiDPI; Qt scales down on 1x screens
+    auto make = [&](const QColor &c) {
+        QPixmap pm(QSize(px, px) * dpr);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        drawIcon(p, QRectF(0, 0, px, px), i, c);
+        return pm;
+    };
+    out.addPixmap(make(kBone), QIcon::Normal, QIcon::Off);
+    out.addPixmap(make(kAcid), QIcon::Normal, QIcon::On);
+    out.addPixmap(make(kAcid), QIcon::Active, QIcon::Off);
+    out.addPixmap(make(kAcid), QIcon::Active, QIcon::On);
+    out.addPixmap(make(QColor(0x4A, 0x50, 0x56)), QIcon::Disabled, QIcon::Off);
+    return out;
+}
+
+// ---------------------------------------------------------------- glass
+static QPointer<QWidget> g_glassSource;
+static QImage g_glass;
+
+void setGlassSource(QWidget *source, const QImage &img) {
+    g_glassSource = source;
+    g_glass = img;
+}
+
+void paintGlass(QPainter &p, QWidget *self, const QPainterPath &shape, bool edge) {
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    QWidget *src = g_glassSource.data();
+    const bool glass = src && self && !g_glass.isNull() && src->isVisible() && src->window() == self->window();
+    if (glass) {
+        const QPoint off = src->mapTo(src->window(), QPoint()) - self->mapTo(self->window(), QPoint());
+        p.save();
+        p.setClipPath(shape, Qt::IntersectClip);
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.drawImage(QRectF(QPointF(off), QSizeF(src->size())), g_glass);
+        p.restore();
+        // the frost: a dark tint, lighter at the top as if lit from above
+        const QRectF b = shape.boundingRect();
+        QLinearGradient g(b.topLeft(), b.bottomLeft());
+        g.setColorAt(0, QColor(0x2A, 0x2F, 0x33, 112));
+        g.setColorAt(1, QColor(0x15, 0x18, 0x1A, 150));
+        p.fillPath(shape, g);
+    } else {
+        p.fillPath(shape, kPanel);
+    }
+    if (edge) {
+        const QRectF b = shape.boundingRect();
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(255, 255, 255, glass ? 30 : 0), 1));
+        if (!glass) p.setPen(QPen(kLine, 1));
+        p.drawPath(shape);
+        // a highlight along the top edge, brightest in the middle
+        QLinearGradient hl(b.topLeft(), b.topRight());
+        hl.setColorAt(0, QColor(255, 255, 255, 0));
+        hl.setColorAt(0.5, QColor(255, 255, 255, glass ? 70 : 30));
+        hl.setColorAt(1, QColor(255, 255, 255, 0));
+        p.setClipPath(shape);
+        p.setPen(QPen(QBrush(hl), 1));
+        p.drawLine(QPointF(b.left() + 6, b.top() + 0.5), QPointF(b.right() - 6, b.top() + 0.5));
+    }
+    p.restore();
+}
+
+QImage blurred(const QImage &src, int factor, int radius) {
+    if (src.isNull()) return {};
+    const QSize small(std::max(1, src.width() / factor), std::max(1, src.height() / factor));
+    QImage img = src.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    const int w = img.width(), h = img.height();
+    QImage tmp(img.size(), img.format());
+    auto pass = [&](const QImage &in, QImage &out, bool horizontal) {
+        for (int y = 0; y < h; ++y) {
+            QRgb *o = reinterpret_cast<QRgb *>(out.scanLine(y));
+            for (int x = 0; x < w; ++x) {
+                int r = 0, g = 0, b = 0, a = 0, n = 0;
+                for (int k = -radius; k <= radius; ++k) {
+                    const int xx = horizontal ? std::clamp(x + k, 0, w - 1) : x, yy = horizontal ? y : std::clamp(y + k, 0, h - 1);
+                    const QRgb c = reinterpret_cast<const QRgb *>(in.constScanLine(yy))[xx];
+                    r += qRed(c), g += qGreen(c), b += qBlue(c), a += qAlpha(c), ++n;
+                }
+                o[x] = qRgba(r / n, g / n, b / n, a / n);
+            }
+        }
+    };
+    for (int i = 0; i < 2; ++i) {
+        pass(img, tmp, true);
+        pass(tmp, img, false);
+    }
+    return img;
+}
 }  // namespace theme

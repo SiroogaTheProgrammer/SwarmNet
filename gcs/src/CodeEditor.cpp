@@ -39,11 +39,11 @@ public:
                                 "None", "not", "or", "pass", "raise", "return", "True", "try", "while", "with",
                                 "yield", "async", "await", "self", "true", "false"};
         for (const QString &k : kw) rules_.append({QRegularExpression(QStringLiteral("\\b%1\\b").arg(k)), fmt(theme::kAcid, true)});
-        rules_.append({QRegularExpression(QStringLiteral("\\b[0-9]+(\\.[0-9]+)?\\b")), fmt(QColor(0xE8, 0xA9, 0x3A))});
-        rules_.append({QRegularExpression(QStringLiteral("^\\s*\\[\\[?[^\\]]+\\]\\]?")), fmt(QColor(0xE6, 0xEE, 0xF3), true)});  // TOML tables
-        rules_.append({QRegularExpression(QStringLiteral("@\\w+")), fmt(QColor(0xE8, 0xA9, 0x3A))});
-        rules_.append({QRegularExpression(QStringLiteral("\"[^\"\\n]*\"|'[^'\\n]*'")), fmt(QColor(0xBD, 0xBD, 0xA4))});
-        rules_.append({QRegularExpression(QStringLiteral("#[^\\n]*")), fmt(QColor(0x5E, 0x5E, 0x58))});
+        rules_.append({QRegularExpression(QStringLiteral("\\b[0-9]+(\\.[0-9]+)?\\b")), fmt(theme::kWarn)});
+        rules_.append({QRegularExpression(QStringLiteral("^\\s*\\[\\[?[^\\]]+\\]\\]?")), fmt(theme::kBone, true)});  // TOML tables
+        rules_.append({QRegularExpression(QStringLiteral("@\\w+")), fmt(theme::kWarn)});
+        rules_.append({QRegularExpression(QStringLiteral("\"[^\"\\n]*\"|'[^'\\n]*'")), fmt(theme::kCyan)});
+        rules_.append({QRegularExpression(QStringLiteral("#[^\\n]*")), fmt(QColor(0x5E, 0x66, 0x6D))});
     }
 
 protected:

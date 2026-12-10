@@ -39,6 +39,7 @@ add_executable(swarmnet-gcs
     src/Paths.cpp src/Paths.h
     src/Theme.cpp src/Theme.h
     src/Plate.cpp src/Plate.h
+    src/Chrome.cpp src/Chrome.h
     src/Imagery.cpp src/Imagery.h
     src/Py.cpp src/Py.h
     src/Figures.cpp src/Figures.h

@@ -44,7 +44,7 @@ QPushButton *cmdButton(const QString &text, const char *kind = "command") {
 QTextBrowser *infoBox() {
     auto *t = new QTextBrowser;
     t->setOpenLinks(false);
-    t->setFont(mono(10.5));
+    t->setFont(ui(10.5));
     t->document()->setDefaultStyleSheet(QStringLiteral(
         "table { border-collapse: collapse; } td, th { padding: 3px 10px 3px 0; } th { color: %1; text-align: left; font-weight: normal; }"
         "h3 { color: %2; font-size: 10pt; font-weight: normal; margin: 14px 0 6px 0; } .ok { color: %3; } .bad { color: %4; } .warn { color: %5; } .dim { color: %1; }")
@@ -151,7 +151,7 @@ void DesignArea::refresh() {
 // ================================================================ models
 QWidget *DesignArea::buildModels() {
     models_ = new QListWidget;
-    models_->setFont(mono(11));
+    models_->setFont(ui(11));
     connect(models_, &QListWidget::currentRowChanged, this, [this]() {
         if (models_->currentItem()) showModel(models_->currentItem()->data(Qt::UserRole).toString());
     });
@@ -181,7 +181,7 @@ QWidget *DesignArea::buildModels() {
     });
     modelHead_ = new QLabel;
     modelHead_->setWordWrap(true);
-    modelHead_->setFont(mono(11));
+    modelHead_->setFont(ui(11));
     planform_ = new PlanformView;
     modelInfo_ = infoBox();
     auto *analyse = cmdButton(tr("ANALYSE AERODYNAMICS"), "primary");
@@ -355,7 +355,7 @@ void DesignArea::newRevision() {
 // ================================================================ units
 QWidget *DesignArea::buildUnits() {
     units_ = new QListWidget;
-    units_->setFont(mono(11));
+    units_->setFont(ui(11));
     connect(units_, &QListWidget::currentRowChanged, this, [this]() {
         if (units_->currentItem()) showUnit(units_->currentItem()->data(Qt::UserRole).toString());
     });
@@ -378,7 +378,7 @@ QWidget *DesignArea::buildUnits() {
     left->setMinimumWidth(240);
     unitHead_ = new QLabel;
     unitHead_->setWordWrap(true);
-    unitHead_->setFont(mono(11));
+    unitHead_->setFont(ui(11));
     logbook_ = new TimelineView;
     auto *scroll = new QScrollArea;
     scroll->setWidget(logbook_);

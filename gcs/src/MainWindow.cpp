@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include <QPainter>
 
 #include "Agent.h"
 #include "Figures.h"
@@ -12,6 +13,7 @@
 #include "Py.h"
 #include "Imagery.h"
 #include "Plate.h"
+#include "Chrome.h"
 #include "Theme.h"
 #include "ReleasePanel.h"
 #include "SelfUpdatePanel.h"
@@ -144,8 +146,22 @@ MainWindow::MainWindow() {
     split->setCollapsible(0, false);
     split->setCollapsible(1, false);
     split->setSizes({700, 200});
-    setCentralWidget(split);
     buildToolbar();
+    // the rail on the left, then the chip strip over the areas and the console
+    auto *central = new QWidget;
+    central->setObjectName(QStringLiteral("window"));
+    auto *cl = new QHBoxLayout(central);
+    cl->setContentsMargins(0, 0, 0, 0);
+    cl->setSpacing(0);
+    cl->addWidget(rail_);
+    auto *colW = new QWidget;
+    auto *col = new QVBoxLayout(colW);
+    col->setContentsMargins(0, 0, 0, 0);
+    col->setSpacing(0);
+    col->addWidget(strip_);
+    col->addWidget(split, 1);
+    cl->addWidget(colW, 1);
+    setCentralWidget(central);
     statusLabel_ = new QLabel;  // the latest event; shown in the terminal's header
     setupTerminal();
     connect(&backend_, &BackendProcess::output, backendLog_, &QPlainTextEdit::appendPlainText);
@@ -183,12 +199,26 @@ MainWindow::MainWindow() {
 }
 
 void MainWindow::buildToolbar() {
-    // the command strip: brand, mission clock, modes, backend controls, operator and link
-    auto *strip = new QWidget;
+    // the chip strip along the top; the areas are switched from the icon rail on the left
+    auto *strip = strip_ = new QWidget;
     strip->setObjectName(QStringLiteral("strip"));
     auto *lay = new QHBoxLayout(strip);
     lay->setContentsMargins(14, 0, 14, 0);
     lay->setSpacing(6);
+    chips_ = new ChipBar;
+    rail_ = new IconRail;
+    rail_->addArea(theme::Icon::Home, tr("Home (Ctrl+0)"));
+    {
+        const theme::Icon icons[] = {theme::Icon::Operations, theme::Icon::Simulator, theme::Icon::Testing,
+                                     theme::Icon::Code, theme::Icon::Field, theme::Icon::Design};
+        int k = 0;
+        for (const HomeView::Area &a : HomeView::areas()) {
+            rail_->addArea(icons[std::min(k, 5)], QStringLiteral("%1 (Ctrl+%2)").arg(a.title).arg(k + 1));
+            ++k;
+        }
+    }
+    rail_->addTool(theme::Icon::Menu, tr("Session, view and simulator"));
+    rail_->addTool(theme::Icon::Console, tr("Full-screen console (F2)"));
     modes_ = new QTabBar;
     modes_->setObjectName(QStringLiteral("modes"));
     modes_->setDrawBase(false);
@@ -198,6 +228,13 @@ void MainWindow::buildToolbar() {
     modes_->setUsesScrollButtons(true);  // a narrow window scrolls the tabs instead of refusing to shrink
     modes_->setElideMode(Qt::ElideNone);
     connect(modes_, &QTabBar::currentChanged, stack_, &QStackedWidget::setCurrentIndex);
+    modes_->hide();  // kept as the one source of the current area; the rail shows it
+    connect(modes_, &QTabBar::currentChanged, this, [this](int i) {
+        rail_->setCurrent(i);
+        chips_->setTitle(i == 0 ? tr("HOME") : modes_->tabText(i));
+    });
+    connect(rail_, &IconRail::areaChosen, this, [this](int i) { showTab(i); });
+    chips_->setTitle(tr("HOME"));
 
     // everything that is not an operation lives in one menu; the strip keeps only what you use
     auto act = [&](const QString &text, auto slot, bool checkable, const QKeySequence &key) {
@@ -223,7 +260,7 @@ void MainWindow::buildToolbar() {
     }, false, QKeySequence());
     logoutAct_ = loginAct_;
 
-    auto *menu = new QMenu(this);
+    auto *menu = menu_ = new QMenu(this);
     operatorAct_ = menu->addAction(QString());
     operatorAct_->setEnabled(false);
     menu->addAction(loginAct_);
@@ -256,29 +293,22 @@ void MainWindow::buildToolbar() {
     addAction(home);
 
     lay->addWidget(modes_);
-    lay->addStretch(1);
-    link_ = new QLabel;
-    link_->setFont(theme::mono(10.5));
+    lay->addWidget(chips_, 1);
+    link_ = new QLabel;  // the link state is a chip; the label keeps its tooltip and text for tests
+    link_->hide();
     lay->addWidget(link_);
-    lay->addSpacing(8);
     auto *pauseBtn = new QToolButton;
+    pauseAct_->setIcon(theme::icon(theme::Icon::Pause, 16));
     pauseBtn->setDefaultAction(pauseAct_);
+    pauseBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     pauseBtn->setToolTip(tr("Pause the mission (Space)"));
+    pauseBtn->setFocusPolicy(Qt::NoFocus);
     lay->addWidget(pauseBtn);
-    auto *termBtn = new QToolButton;
-    termBtn->setText(tr("▣ CONSOLE"));
-    termBtn->setToolTip(tr("Full-screen console (F2)"));
-    connect(termBtn, &QToolButton::clicked, this, [this]() { setUiMode(true); });
-    lay->addWidget(termBtn);
-    auto *menuBtn = new QToolButton;
-    menuBtn->setText(QStringLiteral("≡"));
-    menuBtn->setObjectName(QStringLiteral("menuButton"));
-    menuBtn->setToolTip(tr("Session, view and simulator"));
-    menuBtn->setMenu(menu);
-    menuBtn->setPopupMode(QToolButton::InstantPopup);
-    lay->addWidget(menuBtn);
-    strip->setFixedHeight(56);
-    setMenuWidget(strip);
+    connect(rail_, &IconRail::toolClicked, this, [this](int tool) {
+        if (tool == 1) setUiMode(true);
+        else menu_->popup(rail_->mapToGlobal(rail_->toolRect(0).topRight() + QPoint(10, -menu_->sizeHint().height() + 40)));
+    });
+    strip->setFixedHeight(52);
 }
 
 QWidget *MainWindow::buildOperations() {
@@ -473,31 +503,82 @@ QWidget *MainWindow::buildOperations() {
     fleetPlate_ = new Plate(tr("Fleet"));
     fleetPlate_->body()->addWidget(fleet_);
 
-    // one narrow column beside the map: the fleet always, the rest only when it needs you
+    fleet_->setObjectName(QStringLiteral("glassTable"));
+    fleet_->viewport()->setAutoFillBackground(false);
+
+    // the map fills the stage; the panels float over it as frosted glass: the mission card and the
+    // assistant on the left, the fleet and what needs the operator on the right
+    auto *stage = new QWidget;
+    auto *grid = new QGridLayout(stage);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->addWidget(map_, 0, 0);
+    map_->setGlassSource(true);
+
+    auto *left = new QWidget;
+    left->setAttribute(Qt::WA_TranslucentBackground);
+    auto *ll = new QVBoxLayout(left);
+    ll->setContentsMargins(14, 14, 0, 14);
+    ll->setSpacing(10);
+    mission_ = new MissionCard;
+    mission_->setFixedWidth(290);
+    assistant_ = new AssistantPanel;
+    assistant_->setFixedWidth(290);
+    connect(assistant_, &AssistantPanel::openRequested, this, [this]() { setUiMode(true); });
+    ll->addWidget(mission_);
+    ll->addWidget(assistant_);
+    grid->addWidget(left, 0, 0, Qt::AlignTop | Qt::AlignLeft);
+
     auto *right = new QWidget;
-    right->setMinimumWidth(300);
-    right->setMaximumWidth(430);
+    right->setAttribute(Qt::WA_TranslucentBackground);
     auto *rl = new QVBoxLayout(right);
     rl->setContentsMargins(0, 0, 0, 0);
     rl->setSpacing(10);
     rl->addWidget(fleetPlate_);
     rl->addWidget(cmdPlate_);
     rl->addWidget(taskPlate_);
-    rl->addStretch(1);
-    auto *split = new QWidget;
-    auto *sl = new QHBoxLayout(split);
-    sl->setContentsMargins(0, 0, 0, 0);
-    sl->setSpacing(10);
     auto *rightScroll = new QScrollArea;  // a short window scrolls the column instead of clipping it
+    rightScroll->setObjectName(QStringLiteral("glassColumn"));
     rightScroll->setWidget(right);
     rightScroll->setWidgetResizable(true);
     rightScroll->setFrameShape(QFrame::NoFrame);
     rightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    rightScroll->setMinimumWidth(310);
-    rightScroll->setMaximumWidth(445);
-    sl->addWidget(map_, 1);
-    sl->addWidget(rightScroll);
-    return split;
+    rightScroll->viewport()->setAutoFillBackground(false);
+    rightScroll->setFixedWidth(372);
+    grid->addWidget(rightScroll, 0, 0, Qt::AlignTop | Qt::AlignRight);
+    grid->setAlignment(rightScroll, Qt::AlignTop | Qt::AlignRight);
+    // the column is only as tall as its panels, so the map takes the clicks below it
+    struct Follow : QObject {
+        QScrollArea *sa;
+        QWidget *inner, *stage, *left;
+        MapView *map;
+        Follow(QScrollArea *s, QWidget *i, QWidget *st, QWidget *l, MapView *m) : QObject(st), sa(s), inner(i), stage(st), left(l), map(m) {}
+        bool eventFilter(QObject *o, QEvent *e) override {
+            if (e->type() == QEvent::LayoutRequest || e->type() == QEvent::Resize || e->type() == QEvent::Show ||
+                e->type() == QEvent::Hide) {
+                const int want = inner->sizeHint().height();
+                sa->setFixedHeight(std::max(80, std::min(want, stage->height() - 28)));
+                const bool wide = stage->width() > 1240;  // a narrow window keeps the map
+                if (left->isVisibleTo(stage) != wide) left->setVisible(wide);
+                map->setInsets(QMargins(wide ? 318 : 0, 48, 386, 60));
+            }
+            return QObject::eventFilter(o, e);
+        }
+    };
+    auto *follow = new Follow(rightScroll, right, stage, left, map_);
+    right->installEventFilter(follow);
+    stage->installEventFilter(follow);
+    for (QWidget *w : {static_cast<QWidget *>(fleetPlate_), static_cast<QWidget *>(cmdPlate_), static_cast<QWidget *>(taskPlate_)})
+        w->installEventFilter(follow);
+    auto *wrap = new QWidget;
+    auto *wl = new QVBoxLayout(wrap);
+    wl->setContentsMargins(0, 0, 0, 0);
+    wl->addWidget(stage);
+    // keep the outer frame of the stage at the right margin
+    grid->setContentsMargins(0, 0, 0, 0);
+    rightScroll->setContentsMargins(0, 0, 0, 0);
+    rightScroll->setStyleSheet(QStringLiteral("QScrollArea#glassColumn { background: transparent; margin: 0; }"));
+    right->setContentsMargins(0, 14, 14, 0);
+    return wrap;
 }
 
 void MainWindow::startBackend(const QString &scenario, double speed) {
@@ -544,7 +625,7 @@ void MainWindow::applyState(const QJsonObject &st) {
             if (label != QStringLiteral("multirotor") && !label.isEmpty()) droneModel_.insert(o.value(QStringLiteral("id")).toInt(), label);
         }
         terrainFetched_ = false;  // a new run may have a new world
-        if (map_->imagery() == MapView::Imagery::SimTerrain) fetchTerrain();
+        fetchTerrain();  // the map's contours come from the simulator's own terrain
     }
     const QJsonArray frames = st.value(QStringLiteral("frames")).toArray();
     next_ = st.value(QStringLiteral("next")).toInt(next_);
@@ -646,6 +727,78 @@ void MainWindow::applyState(const QJsonObject &st) {
     link_->setText(ended ? tr("■ MISSION ENDED") : tr("● LIVE"));
     link_->setStyleSheet(QStringLiteral("color: %1;").arg(ended ? theme::kSignal.name() : theme::kAcid.name()));
     link_->setToolTip(tr("%1 · scenario %2").arg(api_.baseUrl().authority(), scenarioName_.isEmpty() ? tr("unknown") : scenarioName_));
+    updateOverlay();
+}
+
+void MainWindow::updateOverlay() {
+    if (!mission_) return;
+    const QJsonObject &st = lastState_;
+    const bool ended = st.value(QStringLiteral("done")).toBool(), paused = st.value(QStringLiteral("paused")).toBool();
+    const QString phase = ended ? tr("ENDED") : paused ? tr("PAUSED") : tr("LIVE");
+    const QColor phaseCol = ended ? theme::kSignal : paused ? theme::kWarn : theme::kAcid;
+    const double t = st.value(QStringLiteral("t")).toDouble(), duration = lastMeta_.value(QStringLiteral("duration")).toDouble();
+    auto clock = [](double s) {
+        const int n = int(s);
+        return QStringLiteral("T+%1:%2:%3").arg(n / 3600, 2, 10, QLatin1Char('0')).arg(n / 60 % 60, 2, 10, QLatin1Char('0')).arg(n % 60, 2, 10, QLatin1Char('0'));
+    };
+    int alive = 0, total = 0, degraded = 0, threats = 0, tracks = 0;
+    for (const QJsonValue &v : lastFrame_.value(QStringLiteral("d")).toArray()) {
+        const QJsonObject d = v.toObject();
+        ++total;
+        if (d.value(QStringLiteral("alive")).toInt() == 1) {
+            ++alive;
+            degraded += d.value(QStringLiteral("lvl")).toInt() > 0;
+        }
+    }
+    for (const QJsonValue &v : lastFrame_.value(QStringLiteral("est")).toArray())
+        (v.toObject().value(QStringLiteral("kind")).toString() == QStringLiteral("uav.track") ? tracks : threats)++;
+    int pending = 0;
+    for (const QJsonValue &tv : lastTasks_) pending += tv.toObject().value(QStringLiteral("status")).toString() == QStringLiteral("pending");
+    const bool live = api_.loggedIn() && !lastMeta_.isEmpty();
+    mission_->setMission(scenarioName_.isEmpty() ? QString() : scenarioName_.section(QLatin1Char('/'), -1).replace(QLatin1Char('_'), QLatin1Char(' ')),
+                         live ? phase : tr("OFFLINE"), live ? phaseCol : theme::kDim);
+    using Row = std::tuple<QString, QString, QColor>;
+    QList<Row> rows;
+    if (live) {
+        rows << Row{tr("Mission time"), duration > 0 ? QStringLiteral("%1 / %2 s").arg(clock(t)).arg(int(duration)) : clock(t), theme::kBone}
+             << Row{tr("Drones up"), QStringLiteral("%1 / %2").arg(alive).arg(total), alive == total ? theme::kBone : theme::kWarn}
+             << Row{tr("Navigation degraded"), QString::number(degraded), degraded ? theme::kWarn : theme::kBone}
+             << Row{tr("Threats · tracks"), QStringLiteral("%1 · %2").arg(threats).arg(tracks), threats + tracks ? theme::kSignal : theme::kBone}
+             << Row{tr("Waiting for you"), QString::number(pending), pending ? theme::kAcid : theme::kBone};
+    } else {
+        rows << Row{tr("Link"), tr("not logged in"), theme::kDim};
+    }
+    mission_->setRows(rows);
+    assistant_->setBrief(lastMeta_.value(QStringLiteral("description")).toString());
+    // insights: the latest events worth reading, newest first
+    QList<Row> insights;
+    QList<QPair<double, QColor>> ticks;
+    const QJsonArray events = st.value(QStringLiteral("events")).toArray();
+    for (const QJsonValue &v : events) {
+        const QJsonObject e = v.toObject();
+        const QString sev = e.value(QStringLiteral("sev")).toString();
+        if (sev != QStringLiteral("info")) ticks.append({e.value(QStringLiteral("t")).toDouble(), sevColor(sev)});
+    }
+    for (int i = int(events.size()) - 1; i >= 0 && insights.size() < 3; --i) {
+        const QJsonObject e = events[i].toObject();
+        const QString sev = e.value(QStringLiteral("sev")).toString();
+        if (sev == QStringLiteral("info") && e.value(QStringLiteral("type")).toString() != QStringLiteral("operator")) continue;
+        const int s = int(e.value(QStringLiteral("t")).toDouble());
+        insights.append(Row{QStringLiteral("%1:%2").arg(s / 60, 2, 10, QLatin1Char('0')).arg(s % 60, 2, 10, QLatin1Char('0')),
+                            e.value(QStringLiteral("text")).toString(), sev == QStringLiteral("info") ? theme::kAcid : sevColor(sev)});
+    }
+    assistant_->setInsights(insights);
+    map_->setTimeline(t, duration, ticks);
+    if (liveMap_) liveMap_->setTimeline(t, duration, ticks);
+    QList<std::tuple<QString, QString, QColor>> chips;
+    if (live) {
+        chips << std::tuple<QString, QString, QColor>{tr("Mission"), phase, phaseCol}
+              << std::tuple<QString, QString, QColor>{tr("Clock"), clock(t), theme::kBone}
+              << std::tuple<QString, QString, QColor>{tr("Link"), api_.baseUrl().authority(), theme::kBone};
+    } else {
+        chips << std::tuple<QString, QString, QColor>{tr("Link"), tr("offline"), theme::kDim};
+    }
+    chips_->setChips(chips);
 }
 
 void MainWindow::updateFleet(const QJsonObject &frame, const QJsonArray &fleet) {
@@ -687,7 +840,7 @@ void MainWindow::updateFleet(const QJsonObject &frame, const QJsonArray &fleet) 
         const QColor stateCol = bad ? theme::kHostile : (!status.isEmpty() || lvl == 1) ? theme::kUnknown : theme::kDim;
         for (int c = 0; c < cells.size(); ++c) {
             auto *item = new QTableWidgetItem(cells[c]);
-            item->setFont(c == 0 ? theme::mono(12, 500) : theme::mono(11));
+            item->setFont(c == 0 ? theme::ui(12, 500) : theme::ui(11));
             if (c == 0) item->setData(Qt::UserRole, id);
             if (c == 1) item->setForeground(stateCol);
             if (c == 2) {
@@ -777,6 +930,7 @@ void MainWindow::fetchTerrain() {
         img.loadFromData(QByteArray::fromBase64(t.value(QStringLiteral("png_b64")).toString().toLatin1()));
         const QJsonArray o = t.value(QStringLiteral("origin")).toArray();
         map_->setSimTerrain(img, QPointF(o[0].toDouble(), o[1].toDouble()), t.value(QStringLiteral("res_m")).toDouble(8));
+        if (liveMap_) liveMap_->shareTerrain(*map_);
     });
 }
 
@@ -843,6 +997,7 @@ void MainWindow::updateControls() {
         terminal_->setEvent(backend_.running() ? tr("backend running: type login") : tr("no backend: type sim list, then sim start <name>"), theme::kDim);
         link_->setText(QString());
     }
+    updateOverlay();
 }
 
 void MainWindow::autoDemoLogin(const QUrl &server, const QString &demoFile, const QString &role) {
@@ -873,7 +1028,7 @@ void MainWindow::showTab(int index) {
 }
 
 QString MainWindow::layoutReport() const {
-    QStringList out{QStringLiteral("strip %1").arg(menuWidget()->minimumSizeHint().width())};
+    QStringList out{QStringLiteral("strip %1").arg(strip_->minimumSizeHint().width())};
     for (int i = 0; i < stack_->count(); ++i) {
         QWidget *w = stack_->widget(i);
         out << QStringLiteral("page%1 %2x%3").arg(i).arg(w->minimumSizeHint().width()).arg(w->minimumSizeHint().height());
@@ -1102,7 +1257,8 @@ void MainWindow::setUiMode(bool terminal) {
     uiTerminal_ = terminal;
     QSettings().setValue(QStringLiteral("ui/terminal"), terminal);
     areas_->setVisible(!terminal);
-    menuWidget()->setVisible(!terminal);
+    strip_->setVisible(!terminal);
+    rail_->setVisible(!terminal);
     terminal_->setFullScreen(terminal);
     terminal_->setVisible(terminal);  // GUI mode: F12 drops the console in
     if (terminal) terminal_->focusInput();
@@ -1136,6 +1292,9 @@ void MainWindow::refreshAgentLabel() {
     const QColor c = st == ModelServer::State::Up || st == ModelServer::State::External ? theme::kAcid
                    : st == ModelServer::State::Failed ? theme::kSignal : st == ModelServer::State::Off ? theme::kDim : theme::kWarn;
     terminal_->setModelState(server_->stateText(), c, server_->ours() || st == ModelServer::State::External);
+    if (assistant_)
+        assistant_->setAgent(QStringLiteral("%1 · %2").arg(agent_->model(), server_->stateText()),
+                             st == ModelServer::State::Up || st == ModelServer::State::External);
 }
 
 void MainWindow::startModel(bool quiet) {
@@ -1323,6 +1482,7 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
         m->setFrame(lastFrame_);
         m->setSelection(sel_);
         m->setImagery(map_->imagery());
+        m->shareTerrain(*map_);
         if (arg(1).toLower() == QStringLiteral("truth")) m->setTruth(true);
         connect(m, &MapView::selectionChanged, this, [this](const QSet<int> &ids) { setSelection(ids, true); });
         connect(m, &MapView::pointPicked, this, [this](QPointF w) {
@@ -1572,7 +1732,7 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
                                                .arg(theme::kAcid.name(), code, theme::kBone.name(), m.value(QStringLiteral("name")).toString().toUpper(), theme::kDim.name(),
                                                     m.value(QStringLiteral("type")).toString().toUpper().replace(QLatin1Char('_'), QLatin1Char('-')))
                                                .arg(m.value(QStringLiteral("latest")).toInt()).arg(m.value(QStringLiteral("mass_kg")).toDouble(), 0, 'f', 2));
-                    lab->setFont(theme::mono(9.5));
+                    lab->setFont(theme::ui(9.5));
                     cl->addWidget(plan);
                     cl->addWidget(lab);
                     rl->addWidget(card);
@@ -1596,7 +1756,7 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
                                 .arg(u.value(QStringLiteral("status")).toString().toUpper()).arg(u.value(QStringLiteral("flight_hours")).toDouble(), 0, 'f', 1);
                 }
                 auto *lab = new QLabel(html + QStringLiteral("</table>"));
-                lab->setFont(theme::mono(10.5));
+                lab->setFont(theme::ui(10.5));
                 terminal_->addBlock(lab, tr("units · log <TAIL>"), slot);
             }
             blockShown_ = true;
@@ -1689,7 +1849,7 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
                 ld->setLabels(tr("Lift / drag"), tr("airspeed m/s"), tr("L/D"));
                 fillAeroCharts(r, power, ld, nullptr, nullptr);
                 auto *nums = new QLabel;
-                nums->setFont(theme::mono(10));
+                nums->setFont(theme::ui(10));
                 nums->setTextFormat(Qt::RichText);
                 nums->setWordWrap(true);
                 QString h;

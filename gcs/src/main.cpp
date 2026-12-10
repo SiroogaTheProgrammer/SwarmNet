@@ -30,7 +30,7 @@ int main(int argc, char *argv[]) {
     pal.setColor(QPalette::Window, theme::kDeep);
     pal.setColor(QPalette::WindowText, theme::kBone);
     pal.setColor(QPalette::Base, theme::kPanel);
-    pal.setColor(QPalette::AlternateBase, QColor(0x10, 0x10, 0x10));
+    pal.setColor(QPalette::AlternateBase, QColor(0x1C, 0x1F, 0x22));
     pal.setColor(QPalette::Text, theme::kBone);
     pal.setColor(QPalette::Button, theme::kPanel);
     pal.setColor(QPalette::ButtonText, theme::kBone);
@@ -38,8 +38,8 @@ int main(int argc, char *argv[]) {
     pal.setColor(QPalette::HighlightedText, theme::kVoid);
     pal.setColor(QPalette::ToolTipBase, theme::kPanel);
     pal.setColor(QPalette::ToolTipText, theme::kBone);
-    pal.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(0x3A, 0x3A, 0x36));
-    pal.setColor(QPalette::Disabled, QPalette::Text, QColor(0x3A, 0x3A, 0x36));
+    pal.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(0x4A, 0x50, 0x56));
+    pal.setColor(QPalette::Disabled, QPalette::Text, QColor(0x4A, 0x50, 0x56));
     app.setPalette(pal);
     theme::loadFonts();
     app.setFont(theme::ui(11.5));

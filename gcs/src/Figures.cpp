@@ -9,10 +9,6 @@
 using namespace theme;
 
 namespace {
-QColor alpha(QColor c, int a) {
-    c.setAlpha(a);
-    return c;
-}
 double niceStep(double range, int ticks) {
     const double raw = range / std::max(1, ticks);
     const double p = std::pow(10.0, std::floor(std::log10(raw)));
@@ -53,10 +49,11 @@ void ChartView::addMarker(double x, const QString &label, const QColor &color) {
 void ChartView::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.fillRect(rect(), kPanel);
-    p.setPen(kLine);
-    p.drawRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5));
-    p.setFont(mono(10, 500));
+    p.fillRect(rect(), kVoid);
+    p.setPen(QPen(kLine, 1));
+    p.setBrush(kPanel);
+    p.drawPath(panelPath(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5, 12));
+    p.setFont(ui(10, 600));
     p.setPen(kBone);
     p.drawText(QRectF(12, 6, width() - 24, 20), Qt::AlignLeft | Qt::AlignVCenter, title_.toUpper());
     double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
@@ -69,7 +66,7 @@ void ChartView::paintEvent(QPaintEvent *) {
     const QRectF plot(58, 34, width() - 76, height() - 74);
     if (x1 <= x0 || plot.width() < 40 || plot.height() < 40) {
         p.setPen(kDim);
-        p.setFont(mono(10));
+        p.setFont(ui(10));
         p.drawText(plot, Qt::AlignCenter, tr("NO DATA"));
         return;
     }
@@ -79,20 +76,43 @@ void ChartView::paintEvent(QPaintEvent *) {
     auto map = [&](double x, double y) {
         return QPointF(plot.left() + (x - x0) / (x1 - x0) * plot.width(), plot.bottom() - (y - y0) / (y1 - y0) * plot.height());
     };
-    p.setFont(mono(8.5));
-    for (double y = y0; y <= y1 + ys / 2; y += ys) {  // dotted grid + labels
+    p.setFont(ui(8.5));
+    // the grid is "+" marks at the intersections; the axes are rulers with minor ticks
+    const double gx0 = std::ceil(x0 / xs) * xs;
+    p.setPen(QPen(alpha(kBone, 55), 1));
+    for (double y = y0; y <= y1 + ys / 2; y += ys)
+        for (double x = gx0; x <= x1 + 1e-9; x += xs) {
+            const QPointF k = map(x, y);
+            p.drawLine(k - QPointF(3, 0), k + QPointF(3, 0));
+            p.drawLine(k - QPointF(0, 3), k + QPointF(0, 3));
+        }
+    p.setPen(QPen(alpha(kBone, 150), 1));
+    p.drawLine(plot.bottomLeft(), plot.bottomRight());
+    p.drawLine(plot.bottomLeft(), plot.topLeft());
+    for (double y = y0; y <= y1 + ys / 2; y += ys) {
         const QPointF a = map(x0, y);
-        p.setPen(QPen(kGridDot, 1, Qt::DotLine));
-        p.drawLine(a, map(x1, y));
+        p.setPen(QPen(alpha(kBone, 150), 1));
+        p.drawLine(a, a - QPointF(6, 0));
+        if (y + ys <= y1 + ys / 2)
+            for (int i = 1; i < 5; ++i) {
+                const QPointF m = map(x0, y + ys * i / 5.0);
+                p.drawLine(m, m - QPointF(3, 0));
+            }
         p.setPen(kDim);
-        p.drawText(QRectF(4, a.y() - 8, plot.left() - 10, 16), Qt::AlignRight | Qt::AlignVCenter, num(y));
+        p.drawText(QRectF(4, a.y() - 8, plot.left() - 14, 16), Qt::AlignRight | Qt::AlignVCenter, num(y));
     }
-    for (double x = std::ceil(x0 / xs) * xs; x <= x1 + 1e-9; x += xs) {
+    for (double x = gx0; x <= x1 + 1e-9; x += xs) {
         const QPointF a = map(x, y0);
-        p.setPen(QPen(kGridDot, 1, Qt::DotLine));
-        p.drawLine(a, map(x, y1));
+        p.setPen(QPen(alpha(kBone, 150), 1));
+        p.drawLine(a, a + QPointF(0, 6));
+        for (int i = 1; i < 5; ++i) {
+            const double xm = x + xs * i / 5.0;
+            if (xm > x1) break;
+            const QPointF m = map(xm, y0);
+            p.drawLine(m, m + QPointF(0, 3));
+        }
         p.setPen(kDim);
-        p.drawText(QRectF(a.x() - 30, plot.bottom() + 4, 60, 14), Qt::AlignCenter, num(x));
+        p.drawText(QRectF(a.x() - 30, plot.bottom() + 7, 60, 14), Qt::AlignCenter, num(x));
     }
     p.setPen(kDim);
     p.drawText(QRectF(plot.left(), height() - 22, plot.width(), 16), Qt::AlignCenter, xLabel_.toUpper());
@@ -110,7 +130,7 @@ void ChartView::paintEvent(QPaintEvent *) {
         if (m.x < x0 || m.x > x1) continue;
         p.setPen(QPen(m.color, 1, Qt::DashLine));
         p.drawLine(map(m.x, y0), map(m.x, y1));
-        p.setFont(mono(8.5));
+        p.setFont(ui(8.5));
         p.drawText(map(m.x, y1) + QPointF(4, 12), m.label);
     }
     for (const Series &s : series_) {
@@ -122,13 +142,23 @@ void ChartView::paintEvent(QPaintEvent *) {
             if (!started) path.moveTo(q), started = true;
             else path.lineTo(q);
         }
+        if (&s == &series_.first() && started) {  // the lead series gets a soft wash down to the axis
+            QPainterPath area = path;
+            area.lineTo(area.currentPosition().x(), plot.bottom());
+            area.lineTo(path.elementAt(0).x, plot.bottom());
+            area.closeSubpath();
+            QLinearGradient g(plot.topLeft(), plot.bottomLeft());
+            g.setColorAt(0, alpha(s.color, 46));
+            g.setColorAt(1, alpha(s.color, 0));
+            p.fillPath(area, g);
+        }
         p.setPen(QPen(s.color, 1.8));
         p.setBrush(Qt::NoBrush);
         p.drawPath(path);
     }
     p.setClipping(false);
     double lx = plot.right();
-    p.setFont(mono(8.5));
+    p.setFont(ui(8.5));
     for (int i = int(series_.size()) - 1; i >= 0; --i) {  // legend, right-aligned on the title row
         const QString name = series_[i].name.toUpper();
         const double w = QFontMetrics(p.font()).horizontalAdvance(name);
@@ -176,7 +206,7 @@ void fillAeroCharts(const QJsonObject &r, ChartView *power, ChartView *ld, Chart
     if (lift) {
         lift->clear();
         lift->addSeries(QObject::tr("CL"), cl, kAcid);
-        lift->addSeries(QObject::tr("Cm×10"), cm, kWarn);
+        lift->addSeries(QObject::tr("Cm×10"), cm, kCyan);
         if (!trim.value(QStringLiteral("alpha_deg")).isNull()) lift->addMarker(trim.value(QStringLiteral("alpha_deg")).toDouble(), QObject::tr("TRIM"), kBone);
     }
     if (span) {
@@ -204,9 +234,10 @@ void PlanformView::setReport(const QJsonObject &report) {
 void PlanformView::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.fillRect(rect(), kPanel);
-    p.setPen(kLine);
-    p.drawRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5));
+    p.fillRect(rect(), kVoid);
+    p.setPen(QPen(kLine, 1));
+    p.setBrush(kPanel);
+    p.drawPath(panelPath(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5, 12));
     // dot field
     p.setPen(Qt::NoPen);
     p.setBrush(kGridDot);
@@ -291,7 +322,7 @@ void PlanformView::paintEvent(QPaintEvent *) {
     p.drawLine(map(0, xmin - 0.04), map(0, xmax + 0.04));
 
     // centre of gravity and neutral point
-    p.setFont(mono(9, 500));
+    p.setFont(ui(9, 500));
     const QPointF cg = map(0, cgX_);
     p.setPen(QPen(kBone, 1.4));
     p.setBrush(kVoid);
@@ -317,7 +348,7 @@ void PlanformView::paintEvent(QPaintEvent *) {
     const QPointF b0(width() - margin - barM * sc, height() - 16);
     p.setPen(QPen(kDim, 1.2));
     p.drawLine(b0, b0 + QPointF(barM * sc, 0));
-    p.setFont(mono(8.5));
+    p.setFont(ui(8.5));
     p.drawText(QRectF(b0.x(), b0.y() - 16, barM * sc, 14), Qt::AlignCenter, QStringLiteral("%1 M").arg(barM));
     p.drawText(QRectF(10, height() - 24, 200, 16), Qt::AlignLeft, tr("NOSE UP · TOP VIEW"));
 }
@@ -333,7 +364,7 @@ void TimelineView::setEntries(const QList<Entry> &entries, const QString &emptyT
 }
 
 int TimelineView::entryHeight(const Entry &e) const {
-    const QFontMetrics fm(mono(10));
+    const QFontMetrics fm(ui(10));
     int h = 30;
     const int textW = std::max(120, width() - 190);
     for (const QString &l : e.lines) h += fm.boundingRect(QRect(0, 0, textW, 1000), Qt::TextWordWrap, l).height() + 2;
@@ -352,7 +383,7 @@ void TimelineView::paintEvent(QPaintEvent *) {
     p.fillRect(rect(), kPanel);
     if (entries_.isEmpty()) {
         p.setPen(kDim);
-        p.setFont(mono(10));
+        p.setFont(ui(10));
         p.drawText(rect(), Qt::AlignCenter, empty_);
         return;
     }
@@ -363,17 +394,17 @@ void TimelineView::paintEvent(QPaintEvent *) {
     const int textW = std::max(120, width() - 190);
     for (const Entry &e : entries_) {
         const int h = entryHeight(e);
-        p.setFont(mono(9.5));
+        p.setFont(ui(9.5));
         p.setPen(kDim);
         p.drawText(QRectF(8, y, rail - 22, 18), Qt::AlignRight | Qt::AlignVCenter, e.date);
         p.setPen(QPen(kVoid, 2));
         p.setBrush(e.color);
         p.drawRect(QRectF(rail - 6, y + 3, 12, 12));
-        p.setFont(mono(10.5, 500));
+        p.setFont(ui(10.5, 500));
         p.setPen(e.color);
         const QString head = e.kind.toUpper() + (e.title.isEmpty() ? QString() : QStringLiteral("   ") + e.title);
         p.drawText(QRectF(rail + 18, y, width() - rail - 30, 20), Qt::AlignLeft | Qt::AlignVCenter, head);
-        p.setFont(mono(10));
+        p.setFont(ui(10));
         p.setPen(kBone);
         double ly = y + 24;
         for (const QString &l : e.lines) {

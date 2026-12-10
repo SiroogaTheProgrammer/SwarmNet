@@ -3,5 +3,8 @@
         <file>theme.qss</file>
         <file alias="fonts/IBMPlexMono-Regular.ttf">fonts/IBMPlexMono-Regular.ttf</file>
         <file alias="fonts/IBMPlexMono-Medium.ttf">fonts/IBMPlexMono-Medium.ttf</file>
+        <file alias="fonts/ChakraPetch-Regular.ttf">fonts/ChakraPetch-Regular.ttf</file>
+        <file alias="fonts/ChakraPetch-Medium.ttf">fonts/ChakraPetch-Medium.ttf</file>
+        <file alias="fonts/ChakraPetch-SemiBold.ttf">fonts/ChakraPetch-SemiBold.ttf</file>
     </qresource>
 </RCC>
