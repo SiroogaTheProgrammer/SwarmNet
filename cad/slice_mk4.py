@@ -1,15 +1,19 @@
-"""Slice every printed TWX part for an Original Prusa MK4 (Input Shaper, 0.4 nozzle) and
-report print time and filament per part. Uses PrusaSlicer's own MK4 profiles.
+"""Slice every printed part of a design (TWX, STX) or the balance minis for an Original Prusa
+MK4 (Input Shaper, 0.4 nozzle) and report print time and filament per part. Uses PrusaSlicer's
+own MK4 profiles.
 
 Needs PrusaSlicer (flatpak install --user flathub com.prusa3d.PrusaSlicer) and a build:
     cad/.venv/bin/python cad/twx/parts.py
-    python3 cad/twx/slice_mk4.py            # writes out/rev-NNN/PRINT.md
-    python3 cad/twx/slice_mk4.py --only FUS_1 --keep-gcode   # out/rev-NNN/gcode/FUS_1.gcode for the MK4
+    python3 cad/slice_mk4.py TWX            # writes cad/twx/out/rev-NNN/PRINT.md
+    python3 cad/slice_mk4.py TWX --only FUS_1 --keep-gcode   # .../gcode/FUS_1.gcode for the MK4
+    cad/.venv/bin/python cad/minis.py && python3 cad/slice_mk4.py minis   # cad/minis/out/PRINT.md
 
 Every part is placed in the orientation it should print in (see ORIENT): wing panels standing
 on their root rib, fuselage sections on their cut face, tail surfaces on their flat hinge face.
-Supports are off except where SUPPORT says. The LW-PLA settings are a starting point taken
-from published LW-PLA guidance: run a temperature and flow calibration on your spool first.
+Supports are off except where SUPPORT says. The minis print upright in PLA at 100 % infill
+on organic supports from the bed (none inside the closed fuselage void). The LW-PLA settings
+are a starting point taken from published LW-PLA guidance: run a temperature and flow
+calibration on your spool first.
 Times are PrusaSlicer's estimates; the MK4 is usually within a few percent of them.
 """
 
@@ -23,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent  # cad/
 PRINTER = "Original Prusa MK4 Input Shaper 0.4 nozzle"
 BED = (250.0, 210.0, 220.0)  # MK4 build volume, mm
 
@@ -66,14 +70,25 @@ STRONG = {
     "top-solid-layers": 5,
     "bottom-solid-layers": 4,
 }
+MINI = {
+    "perimeters": 2,
+    "fill-density": "100%",
+    "fill-pattern": "rectilinear",
+    "support-material": True,
+    "support-material-style": "organic",
+    "support-material-buildplate-only": True,
+}
 FAMILIES = {
     "shell": ("0.20mm STRUCTURAL @MK4IS 0.4", "Generic PLA @PGIS", LWPLA, SHELL),
     "surface": ("0.20mm STRUCTURAL @MK4IS 0.4", "Generic PLA @PGIS", LWPLA, SURFACE),
     "petg": ("0.20mm STRUCTURAL @MK4IS 0.4", "Prusament PETG @PGIS", PETG, STRONG),
+    "mini": ("0.15mm SPEED @MK4IS 0.4", "Generic PLA @PGIS", {}, MINI),
 }
 
 
 def family(name: str) -> str:
+    if name.endswith("_mini"):
+        return "mini"
     if name.startswith(("HORN", "MOTOR_MOUNT")):
         return "petg"
     if name.startswith(("FUS", "NACELLE")):
@@ -249,10 +264,11 @@ def slice_part(stl: Path, gdir: Path, dd: Path, keep: bool = False) -> dict:
             "error": [f"does not fit the MK4 as oriented: {size[0]:.0f} x {size[1]:.0f} x {size[2]:.0f} mm"],
         }
     opts = {**fil_over, **over}
-    opts["support-material"] = name in SUPPORT
-    if name in SUPPORT:
-        opts["support-material-buildplate-only"] = True
-    opts["brim-width"] = 5 if fam == "surface" else 0  # tall thin parts on a small footprint
+    if fam != "mini":
+        opts["support-material"] = name in SUPPORT
+        if name in SUPPORT:
+            opts["support-material-buildplate-only"] = True
+    opts["brim-width"] = {"surface": 5, "mini": 3}.get(fam, 0)  # tall thin parts on a small footprint
     for k, v in opts.items():
         if isinstance(v, bool):  # PrusaSlicer booleans are --name / --no-name
             args.append(f"--{k}" if v else f"--no-{k}")
@@ -281,18 +297,28 @@ def slice_part(stl: Path, gdir: Path, dd: Path, keep: bool = False) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("target", help="TWX, STX (a design's printed parts) or minis")
     ap.add_argument("--rev", help="out/rev-NNN folder name (default: latest)")
     ap.add_argument("--only", nargs="*")
     ap.add_argument("--keep-gcode", action="store_true", help="keep the .gcode files to print")
     args = ap.parse_args(argv)
-    revs = sorted((HERE / "out").glob("rev-*"))
-    if not revs:
-        sys.exit("no build: run cad/twx/parts.py first")
-    rev = HERE / "out" / args.rev if args.rev else revs[-1]
+    if args.target.lower() == "minis":
+        rev = HERE / "minis" / "out"
+        stls = sorted(rev.glob("*_mini.stl"))
+        if not stls:
+            sys.exit("no minis: run cad/minis.py first")
+        title, script = "Balance minis", "cad/minis.py"
+    else:
+        code = args.target.upper()
+        revs = sorted((HERE / code.lower() / "out").glob("rev-*"))
+        if not revs:
+            sys.exit(f"no build: run cad/{code.lower()}/parts.py first")
+        rev = HERE / code.lower() / "out" / args.rev if args.rev else revs[-1]
+        stls = sorted((rev / "print").glob("*.stl"))
+        title, script = f"{code} {rev.name}", f"cad/{code.lower()}/parts.py"
     gdir = rev / "gcode"
     gdir.mkdir(exist_ok=True)
     dd = datadir(rev)
-    stls = sorted((rev / "print").glob("*.stl"))
     if args.only:
         stls = [s for s in stls if s.stem in args.only]
     rows = []
@@ -308,9 +334,9 @@ def main(argv=None) -> int:
             )
     ok = [r for r in rows if "error" not in r]
     lines = [
-        f"# TWX {rev.name}: MK4 print time and filament",
+        f"# {title}: MK4 print time and filament",
         "",
-        f"PrusaSlicer, {PRINTER}, 0.20 mm STRUCTURAL. Generated by `cad/twx/slice_mk4.py`.",
+        f"PrusaSlicer, {PRINTER}. Generated by `cad/slice_mk4.py` from the `{script}` build.",
         "",
         "| Part | Material | Settings | Time | Filament (g) | Filament (m) |",
         "|---|---|---|---|---|---|",
@@ -319,13 +345,14 @@ def main(argv=None) -> int:
         "shell": ("LW-PLA", "2 walls, 8 % gyroid"),
         "surface": ("LW-PLA", "1 wall, 0 % infill"),
         "petg": ("PETG", "4 walls, 40 % gyroid"),
+        "mini": ("PLA", "0.15 mm, 100 % infill, organic supports"),
     }
     for r in ok:
         mat, how = label[r["family"]]
         lines.append(
             f"| {r['name']} | {mat} | {how} | {fmt(r['seconds'])} | {r['grams']:.1f} | {r['metres']:.1f} |"
         )
-    for mat in ("LW-PLA", "PETG"):
+    for mat in ("LW-PLA", "PETG", "PLA"):
         sel = [r for r in ok if label[r["family"]][0] == mat]
         if sel:
             lines.append(
@@ -333,8 +360,10 @@ def main(argv=None) -> int:
                 f"**{sum(r['grams'] for r in sel):.0f}** | **{sum(r['metres'] for r in sel):.0f}** |"
             )
     (rev / "PRINT.md").write_text("\n".join(lines) + "\n")
-    for mat in ("LW-PLA", "PETG"):
+    for mat in ("LW-PLA", "PETG", "PLA"):
         sel = [r for r in ok if label[r["family"]][0] == mat]
+        if not sel:
+            continue
         print(
             f"{mat}: {len(sel)} parts, {fmt(sum(r['seconds'] for r in sel))}, "
             f"{sum(r['grams'] for r in sel):.0f} g, {sum(r['metres'] for r in sel):.0f} m"

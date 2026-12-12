@@ -1,0 +1,129 @@
+# STX: small single-motor test aircraft, the TWX layout at 50 cm span, printed in LW-PLA in pieces.
+# Printable parts: cad/stx/parts.py (build123d) reads this file. Axes: x aft from the fuselage
+# front (the motor's firewall face; the motor and prop sit ahead of it, at negative x), y right,
+# z up. Metres and kilograms. Masses are pre-build estimates; replace them with weighed parts.
+
+[model]
+name = "Single test aircraft"
+codename = "STX"
+type = "fixed_wing"
+revision = 1
+date = "2026-12-12"
+notes = "Test bed for the TWX layout: 38 mm printed tube, 0.5 m rectangular NACA 2412 wing on top held by rubber bands, conventional tail, one 2204 tractor on the nose. Aims at under 250 g ready to fly."
+autopilot = "undecided"
+parasite_cda_m2 = 0.0012   # tube, motor, linkages; no landing gear (belly landing)
+avionics_w = 1.5
+
+[[surface]]
+name = "wing"
+role = "wing"
+x = 0.095
+z = 0.024
+span = 0.50
+root_chord = 0.10
+tip_chord = 0.10
+dihedral_deg = 0.0           # flat, on one straight 6 mm tube
+incidence_deg = 2.0
+airfoil = "naca2412"
+controls = ["aileron"]
+
+[[surface]]
+name = "stab"
+role = "htail"
+x = 0.355
+span = 0.18
+root_chord = 0.06
+tip_chord = 0.048
+airfoil = "naca0009"
+controls = ["elevator"]
+
+[[surface]]
+name = "fin"
+role = "fin"
+x = 0.335
+z = 0.008
+span = 0.09
+root_chord = 0.08
+tip_chord = 0.045
+sweep_deg = 21.0
+vertical = true
+mirror = false
+airfoil = "naca0009"
+controls = ["rudder"]
+
+# Printed parts: estimates from cad/stx/parts.py (LW-PLA foamed 0.6 g/cm3, PETG 1.27). Weigh and replace.
+[[mass]]
+name = "wing, 4 segments + 2 ailerons (LW-PLA)"
+kg = 0.047
+x = 0.137
+z = 0.026
+[[mass]]
+name = "fuselage, 3 sections with battery floor, servo trays and saddle rails (LW-PLA)"
+kg = 0.035
+x = 0.17
+[[mass]]
+name = "tail: stab, elevators, fin, rudder, 2 horns (LW-PLA, PETG horns)"
+kg = 0.016
+x = 0.385
+z = 0.01
+[[mass]]
+name = "motor plate (PETG)"
+kg = 0.004
+x = 0.003
+[[mass]]
+name = "carbon: 6 mm wing tube 500, 3 mm rear rod, 2 x 3 mm band dowels, tail rods; steel torque wires"
+kg = 0.016
+x = 0.18
+[[mass]]
+name = "2204 2300 kV motor, 6x4 prop, prop adapter"
+kg = 0.032
+x = -0.014
+[[mass]]
+name = "12 A ESC"
+kg = 0.010
+x = 0.03
+[[mass]]
+name = "three SG90 servos, leads, pushrods"
+kg = 0.033
+x = 0.20
+[[mass]]
+name = "M3 screws, 10 heat-set inserts, CA hinges, rubber bands"
+kg = 0.008
+x = 0.16
+
+[[component]]
+id = "fc"
+name = "flight controller with receiver"
+kg = 0.012
+x = 0.12
+provides = ["imu", "baro"]
+[[component]]
+id = "gnss"
+name = "GNSS with compass (M10 mini)"
+kg = 0.006
+x = 0.20
+provides = ["gnss", "compass"]
+[[component]]
+id = "mesh"
+name = "mesh radio (small 2.4 GHz module)"
+kg = 0.005
+x = 0.22
+provides = ["radio.mesh"]
+
+[propulsion]
+motor = "2204 2300 kV"
+prop = "6x4"               # fixed prop: carry spares, it takes the belly landings
+max_power_w = 65           # ~8.5 A on 2S
+static_thrust_n = 3.0      # ~300 g (published 6x4 / 2S figures for 2204 2300 kV)
+prop_efficiency = 0.55
+motor_efficiency = 0.75
+
+[battery]
+name = "2S 650 mAh LiPo"
+wh = 4.8
+kg = 0.038
+x = 0.045
+usable_fraction = 0.80
+
+[software]
+extensions = []

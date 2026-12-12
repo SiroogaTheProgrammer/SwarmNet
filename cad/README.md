@@ -2,7 +2,9 @@
 
 Printable airframes. Each design reads its wing, tail and fin from `fleet/models/<CODE>/`, so
 the parts you print and the aerodynamic analysis (`python -m swarmnet.design analyse`) describe
-the same aircraft. CAD tooling is not part of the SwarmNet package and has its own environment.
+the same aircraft. CAD tooling is not part of the SwarmNet package and has its own environment. Shared
+helpers (airfoils, lofts, servos, props, horns, mass report, BOM, STL/STEP export, overlap
+check) are in `airframe.py`; each design's `parts.py` keeps only its own layout.
 
 ## Setup (once)
 
@@ -16,7 +18,7 @@ uv pip install -p cad/.venv/bin/python build123d
 ```bash
 cad/.venv/bin/python cad/twx/parts.py --check     # all parts, overlap check, BOM
 cad/.venv/bin/python cad/twx/parts.py --only WING_R3 AILERON_R1
-blender --python cad/twx/load_parts.py            # view it: see-through parts, holes coloured by purpose
+blender --python cad/load_parts.py -- TWX         # view it: see-through parts, holes coloured by purpose
 ```
 
 Output goes to `cad/twx/out/rev-NNN/`:
@@ -60,12 +62,55 @@ The wing and tail are solid models: print them with 1-2 walls and 0-5 % infill, 
 slicer turns the spar holes into sleeves. Mass estimates assume foamed LW-PLA at 0.6 g/cm³ and
 PETG at 1.27 g/cm³. Weigh the parts and update the fleet file.
 
+## STX: 50 cm single-motor test aircraft (LW-PLA)
+
+A small, cheap airframe to test on before risking TWX: 500 mm span, 100 mm chord, about 260 g
+ready to fly, stall about 9 m/s. Same construction as TWX, scaled down.
+
+```bash
+cad/.venv/bin/python cad/stx/parts.py --check     # 34 parts, overlap check, BOM
+blender --python cad/load_parts.py -- STX
+```
+
+| Parts | Material | Notes |
+|---|---|---|
+| `FUS_1..3` | LW-PLA, 1 mm wall | 10 mm couplers, 2 M3 inserts per joint (sides). Battery floor with strap slots (2S 650 mAh) in `FUS_1`; aileron servo tray under the wing and the tail servo tray in `FUS_2`; fin slot in `FUS_3`. Hatches on top under the wing and over the tail servos. |
+| `WING_L1/L2`, `WING_R1/R2` | LW-PLA | Four 125 mm segments glued onto one 6 mm carbon tube (500 mm) at 25 % chord, 3 mm rear rod at 55 %. The wing sits on saddle rails and is held by rubber bands over two 3 mm carbon dowels through the fuselage, so it knocks off in a crash. |
+| `AILERON_L/R` | LW-PLA | On the outer segments, CA hinges. Each is driven by a 1.5 mm steel torque wire along the hinge line that drops into the hatch at the root; short links join both wires to the one SG90. |
+| `STAB_L/R`, `ELEVATOR_L/R`, `FIN`, `RUDDER` | LW-PLA | 3 mm stab spar, 2 mm rods, 1.5 mm elevator joiner; fin tongue glued in the `FUS_3` slot. |
+| `MOTOR_MOUNT` | **PETG** | 2204 2300 kV (16/19 mm pattern) on a plate screwed to 4 inserts in the nose. Fixed 6x4 prop. |
+| `HORN_ELEV`, `HORN_RUD` | **PETG** | Pushrods in tunnels from the two tail SG90s. |
+
+Servos: three SG90 (same body as the MG90S). Print time on the MK4: LW-PLA 15 parts,
+15h 34m, 80 g; PETG 3 parts, 24 min, 5 g.
+
+## Balance minis (PLA, one print each)
+
+Non-flying shape and CG models of TWX (1:8) and STX (1:2.5), both 200 mm span:
+
+```bash
+cad/.venv/bin/python cad/minis.py                 # minis/out/<CODE>_mini.stl + MINIS.md
+python3 cad/slice_mk4.py minis
+blender --python cad/load_parts.py -- minis
+```
+
+Each design's `parts.py` has a `shape()` with its outer surfaces. A solid print does not balance
+where the real aircraft does, so the mini's fuselage is hollow: a closed void behind the CG and
+an open nose bay ahead of it. `minis.py` computes how much ballast in the bay brings the print's
+balance to the design CG (`design analyse`), and whether steel BBs, lead shot or tungsten putty
+fits. Balance the mini on two pencil points in the dimples under the wing; a groove round the
+belly marks the same station. Print upright in PLA at 100 % infill on organic supports from the
+bed: TWX about 1h 27m and 25 g, STX about 2h 42m and 53 g. TWX needs about 18 g of tungsten
+putty, STX about 31 g of lead shot.
+
 ## Print time and filament (Prusa MK4)
 
 ```bash
 flatpak install --user flathub com.prusa3d.PrusaSlicer     # once
-python3 cad/twx/slice_mk4.py                               # all parts -> out/rev-NNN/PRINT.md
-python3 cad/twx/slice_mk4.py --only FUS_1 --keep-gcode     # gcode to print one part
+python3 cad/slice_mk4.py TWX                               # all parts -> twx/out/rev-NNN/PRINT.md
+python3 cad/slice_mk4.py TWX --only FUS_1 --keep-gcode     # gcode to print one part
+python3 cad/slice_mk4.py STX                               # stx/out/rev-NNN/PRINT.md
+python3 cad/slice_mk4.py minis                             # minis/out/PRINT.md
 ```
 
 The script slices with Prusa's own "Original Prusa MK4 Input Shaper 0.4 nozzle" and
