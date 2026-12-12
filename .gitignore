@@ -37,5 +37,5 @@ gcs/build*/
 gcs/dist/
 *.blend1
 cad/.venv/
-cad/twx/out/
+cad/*/out/
 cad/twx/twx_parts.blend
