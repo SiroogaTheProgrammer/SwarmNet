@@ -110,6 +110,16 @@ class Propulsion:
 
 
 @dataclass(frozen=True)
+class Fuselage:
+    """The body, for its pitching moment (it moves the neutral point forward). Optional: a
+    model without one is analysed with the lifting surfaces alone."""
+
+    length: float  # nose to tail, m
+    width: float  # widest, m
+    x: float = 0.0  # station of the nose
+
+
+@dataclass(frozen=True)
 class Battery:
     wh: float
     kg: float
@@ -141,6 +151,7 @@ class Model:
     propulsion: Propulsion | None = None
     battery: Battery | None = None
     lift_rotors: LiftRotors | None = None
+    fuselage: Fuselage | None = None
     extensions: tuple[str, ...] = ()
     autopilot: str = "undecided"
     parasite_cda_m2: float = 0.004  # drag area of everything but the lifting surfaces (fuselage, gear, booms)
@@ -235,6 +246,7 @@ def load_model(path: Path) -> Model:
     prop = _build(Propulsion, raw["propulsion"], f"{where} [propulsion]") if "propulsion" in raw else None
     bat = _build(Battery, raw["battery"], f"{where} [battery]") if "battery" in raw else None
     lift = _build(LiftRotors, raw["lift_rotors"], f"{where} [lift_rotors]") if "lift_rotors" in raw else None
+    fus = _build(Fuselage, raw["fuselage"], f"{where} [fuselage]") if "fuselage" in raw else None
     exts = tuple(raw.get("software", {}).get("extensions", []))
     return _build(
         Model,
@@ -246,6 +258,7 @@ def load_model(path: Path) -> Model:
         propulsion=prop,
         battery=bat,
         lift_rotors=lift,
+        fuselage=fus,
         extensions=exts,
         path=where,
     )

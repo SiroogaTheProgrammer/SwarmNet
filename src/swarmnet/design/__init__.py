@@ -11,7 +11,19 @@ app runs ``python -m swarmnet.design ... --json``.
 """
 
 from .checks import Finding, check_fleet, check_model, diff_models
-from .model import Battery, Component, Fleet, LiftRotors, LogEntry, MassItem, Model, Propulsion, Surface, Unit
+from .model import (
+    Battery,
+    Component,
+    Fleet,
+    Fuselage,
+    LiftRotors,
+    LogEntry,
+    MassItem,
+    Model,
+    Propulsion,
+    Surface,
+    Unit,
+)
 from .performance import analyse
 
 __all__ = [
@@ -19,6 +31,7 @@ __all__ = [
     "Component",
     "Finding",
     "Fleet",
+    "Fuselage",
     "LiftRotors",
     "LogEntry",
     "MassItem",

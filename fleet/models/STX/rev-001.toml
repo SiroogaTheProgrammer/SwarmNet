@@ -52,6 +52,11 @@ airfoil = "naca0009"
 controls = ["rudder"]
 
 # Printed parts: estimates from cad/stx/parts.py (LW-PLA foamed 0.6 g/cm3, PETG 1.27). Weigh and replace.
+[fuselage]
+length = 0.42
+width = 0.038
+x = 0.0
+
 [[mass]]
 name = "wing, 4 segments + 2 ailerons (LW-PLA)"
 kg = 0.047

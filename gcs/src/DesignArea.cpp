@@ -650,6 +650,13 @@ void DesignArea::runAnalysis() {
             h += QStringLiteral("</table><h3>STABILITY</h3><table>");
             h += row(tr("STATIC MARGIN"), QStringLiteral("%1 % of MAC").arg(f(sm * 100, 1)), sm < 0 ? QStringLiteral("bad") : sm < 0.05 || sm > 0.3 ? QStringLiteral("warn") : QStringLiteral("ok"));
             h += row(tr("NEUTRAL POINT"), QStringLiteral("x = %1 m (CG %2 m)").arg(f(st.value(QStringLiteral("x_np")).toDouble(), 3), f(g.value(QStringLiteral("cg_x")).toDouble(), 3)));
+            const QJsonArray cgr = st.value(QStringLiteral("cg_range")).toArray();
+            if (cgr.size() == 2)
+                h += row(tr("CG RANGE"), QStringLiteral("x = %1 to %2 m (%3-%4 % margin)%5")
+                                             .arg(f(cgr[0].toDouble(), 3), f(cgr[1].toDouble(), 3))
+                                             .arg(qRound(st.value(QStringLiteral("cg_range_margins")).toArray()[0].toDouble() * 100))
+                                             .arg(qRound(st.value(QStringLiteral("cg_range_margins")).toArray()[1].toDouble() * 100))
+                                             .arg(st.value(QStringLiteral("cm_alpha_fuselage")).toDouble() == 0 ? tr(" · no fuselage moment") : QString()));
             h += row(tr("LIFT SLOPE"), QStringLiteral("%1 /rad").arg(f(st.value(QStringLiteral("cl_alpha")).toDouble())));
             h += row(tr("Cm_α"), f(st.value(QStringLiteral("cm_alpha")).toDouble(), 3), st.value(QStringLiteral("cm_alpha")).toDouble() < 0 ? QStringLiteral("ok") : QStringLiteral("bad"));
             h += row(tr("Cn_β WEATHERCOCK"), f(st.value(QStringLiteral("cn_beta")).toDouble(), 3), st.value(QStringLiteral("cn_beta")).toDouble() > 0 ? QStringLiteral("ok") : QStringLiteral("bad"));
