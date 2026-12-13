@@ -7,6 +7,9 @@ What it reports, and how:
 
 * **Stability**: lift slope, neutral point and static margin (Cm_alpha about the centre of
   gravity), dihedral effect Cl_beta and weathercock stability Cn_beta from a sideslip case.
+  With a ``[fuselage]``, its destabilising moment is added by Raymer's empirical method
+  (Aircraft Design 16.3.8, fig. 16.14), which moves the neutral point forward. The CG range is
+  the band of CG stations that gives a static margin from 5 to 15 %.
 * **Trim**: the angle where the pitching moment about the centre of gravity is zero
   (including each airfoil's own moment), and the speed that trim lift gives in level flight.
   No elevator: this is where the aircraft flies hands-off as built.
@@ -17,9 +20,9 @@ What it reports, and how:
   Propeller and motor efficiencies are constants (honest limit: real ones vary with speed).
 * **Quadplane**: hover power from momentum theory with a figure of merit.
 
-Honest limits: linear aerodynamics (no post-stall), induced drag within about 5 %, no
-fuselage lift or moment (only its drag, as ``parasite_cda_m2``), no elevator or flap model,
-no propeller slipstream, still air.
+Honest limits: linear aerodynamics (no post-stall), induced drag within about 5 %, the
+fuselage only as an empirical pitching moment (none without ``[fuselage]``; its drag is in
+``parasite_cda_m2``), no elevator or flap model, no propeller slipstream, still air.
 """
 
 from __future__ import annotations
@@ -30,6 +33,25 @@ from . import airfoils, vlm
 from .model import Model
 
 G = 9.81
+CG_MARGINS = (0.05, 0.15)  # static margin band for the recommended CG range (aft, forward limit)
+
+
+def fuselage_k(x0: float) -> float:
+    """Raymer's empirical fuselage pitching-moment factor K_fus, per degree (fig. 16.14), as
+    digitised in FAST-GA. x0: the wing root quarter chord, as a fraction of the fuselage length
+    from its nose; the curve covers 0.1 to 0.62."""
+    x0 = min(max(x0, 0.1), 0.62)
+    return 0.01 - 0.063 * x0 + 0.211 * x0 * x0
+
+
+def fuselage_cm_alpha(model: Model, s: float, c: float) -> float:
+    """Cm_alpha the fuselage adds, per radian (positive: destabilising). 0 without one."""
+    f = model.fuselage
+    if f is None or f.length <= 0:
+        return 0.0
+    w = model.wing
+    x0 = (w.x + 0.25 * w.root_chord - f.x) / f.length
+    return math.degrees(fuselage_k(x0) * f.width**2 * f.length / (c * s))
 
 
 def _interp(x: float, xs: list[float], ys: list[float]) -> float:
@@ -55,9 +77,11 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
     # ---------------------------------------------------------------- linear derivatives
     c0, c4 = vlm.coefficients(lat, 0.0, 0.0, ref), vlm.coefficients(lat, 4.0, 0.0, ref)
     cl_a = (c4.cl - c0.cl) / math.radians(4)  # per radian
-    cm_a = (c4.cm - c0.cm) / math.radians(4)
+    cm_a_fus = fuselage_cm_alpha(model, s, c)
+    cm_a = (c4.cm - c0.cm) / math.radians(4) + cm_a_fus
     x_np = cg - cm_a * c / cl_a
     margin = (x_np - cg) / c
+    cg_range = (x_np - CG_MARGINS[1] * c, x_np - CG_MARGINS[0] * c)  # forward, aft
     beta = vlm.coefficients(lat, 2.0, 5.0, ref)
     side_ref = vlm.coefficients(lat, 2.0, 0.0, ref)
     cl_b = (beta.croll - side_ref.croll) / math.radians(5)
@@ -111,7 +135,9 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
     polar = []
     for a in alphas:
         k = vlm.coefficients(lat, a, 0.0, ref)
-        polar.append({"alpha": a, "cl": k.cl, "cdi": k.cdi, "cm": k.cm + cm_foil})
+        polar.append(
+            {"alpha": a, "cl": k.cl, "cdi": k.cdi, "cm": k.cm + cm_foil + cm_a_fus * math.radians(a)}
+        )
     cls_p = [p["cl"] for p in polar]
     cdi_p = [p["cdi"] for p in polar]
 
@@ -296,6 +322,9 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
             "cm_airfoils": cm_foil,
             "x_np": x_np,
             "static_margin": margin,
+            "cm_alpha_fuselage": cm_a_fus,
+            "cg_range": list(cg_range),
+            "cg_range_margins": list(CG_MARGINS),
             "cl_beta": cl_b,
             "cn_beta": cn_b,
             "cy_beta": cy_b,
@@ -326,6 +355,10 @@ def summary_lines(report: dict) -> list[str]:
         f"AR {g['aspect_ratio']:.1f}, loading {g['wing_loading_kg_m2']:.1f} kg/m2",
         f"  CL_alpha {st['cl_alpha']:.2f}/rad, static margin {st['static_margin']:.1%}, "
         f"Cn_beta {st['cn_beta']:+.3f}, Cl_beta {st['cl_beta']:+.3f}",
+        f"  CG {g['cg_x'] * 1000:.0f} mm, neutral point {st['x_np'] * 1000:.0f} mm; balance between "
+        f"{st['cg_range'][0] * 1000:.0f} and {st['cg_range'][1] * 1000:.0f} mm "
+        f"({st['cg_range_margins'][1]:.0%} to {st['cg_range_margins'][0]:.0%} margin)"
+        + ("" if st["cm_alpha_fuselage"] else ", no [fuselage]: body moment not counted"),
         f"  stall {p['v_stall']:.1f} m/s (CLmax {sl['cl_max']:.2f}), trim "
         + (f"{tr['v']:.1f} m/s at {tr['alpha_deg']:.1f} deg" if tr["v"] else "none"),
         f"  best glide L/D {p['ld_max']:.1f} at {p['v_best_glide']:.1f} m/s, "

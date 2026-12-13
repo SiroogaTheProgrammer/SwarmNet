@@ -10,8 +10,20 @@ from pathlib import Path
 
 import pytest
 
-from swarmnet.design import Component, Fleet, MassItem, Model, Surface, analyse, check_fleet, check_model, vlm
+from swarmnet.design import (
+    Component,
+    Fleet,
+    Fuselage,
+    MassItem,
+    Model,
+    Surface,
+    analyse,
+    check_fleet,
+    check_model,
+    vlm,
+)
 from swarmnet.design.__main__ import main as cli
+from swarmnet.design.performance import fuselage_k
 
 FLEET = Path(__file__).resolve().parents[1] / "fleet"
 
@@ -78,6 +90,35 @@ def test_cg_behind_neutral_point_is_called_unstable() -> None:
     r = analyse(m)
     assert r["stability"]["static_margin"] < 0
     assert any("unstable in pitch" in w for w in r["warnings"])
+
+
+def test_fuselage_factor_follows_raymer_curve() -> None:
+    # Raymer fig. 16.14 (FAST-GA digitisation): small near the nose, rising aft, clamped to the chart
+    assert fuselage_k(0.25) == pytest.approx(0.01 - 0.063 * 0.25 + 0.211 * 0.0625)
+    assert fuselage_k(0.6) > fuselage_k(0.3) > 0
+    assert fuselage_k(0.0) == fuselage_k(0.1) and fuselage_k(0.9) == fuselage_k(0.62)
+
+
+def test_fuselage_moves_neutral_point_forward_by_its_moment() -> None:
+    m = _with_fin(_wing_only(8, 0.5))
+    bare = analyse(m)
+    body = analyse(dataclasses.replace(m, fuselage=Fuselage(length=0.6, width=0.08, x=-0.15)))
+    sb, sf = bare["stability"], body["stability"]
+    assert sb["cm_alpha_fuselage"] == 0 and sf["cm_alpha_fuselage"] > 0  # destabilising
+    assert sf["cl_alpha"] == pytest.approx(sb["cl_alpha"])  # a moment, no lift
+    c = body["geometry"]["c_ref"]
+    shift = sf["cm_alpha_fuselage"] * c / sf["cl_alpha"]
+    assert sb["x_np"] - sf["x_np"] == pytest.approx(shift, rel=1e-9)
+    assert sf["static_margin"] < sb["static_margin"]
+
+
+def test_cg_range_is_the_five_to_fifteen_percent_margin_band() -> None:
+    m = _with_fin(_wing_only(8, 0.5))
+    st, g = (analyse(m)[k] for k in ("stability", "geometry"))
+    fwd, aft = st["cg_range"]
+    assert fwd < aft < st["x_np"]
+    assert (st["x_np"] - fwd) / g["c_ref"] == pytest.approx(0.15)
+    assert (st["x_np"] - aft) / g["c_ref"] == pytest.approx(0.05)
 
 
 def test_templates_are_valid_stable_and_trim() -> None:
