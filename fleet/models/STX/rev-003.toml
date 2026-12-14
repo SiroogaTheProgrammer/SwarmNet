@@ -1,0 +1,134 @@
+# STX: single-motor test aircraft, the TWX layout at 80 cm span, printed in regular PLA in pieces.
+# Printable parts: cad/stx/parts.py (build123d) reads this file. Axes: x aft from the fuselage
+# front (the motor's firewall face; the motor and prop sit ahead of it, at negative x), y right,
+# z up. Metres and kilograms. Masses are pre-build estimates; replace them with weighed parts.
+
+[model]
+name = "Single test aircraft"
+codename = "STX"
+type = "fixed_wing"
+revision = 3
+date = "2026-12-14"
+notes = "Rev 3: scaled 1.6x (0.8 m span, 61 mm tube, wing 10 mm further forward for balance) to carry the 3S 4200 mAh LiPo that balances it; 2212 1400 kV motor, 8x4 prop, 30 A ESC; normal 1 mm wall fuselage with the fittings printed in. Rev 2: regular PLA with light infill. Belly landing, wing held by rubber bands."
+autopilot = "undecided"
+parasite_cda_m2 = 0.0012   # tube, motor, linkages; no landing gear (belly landing)
+avionics_w = 1.5
+
+[[surface]]
+name = "wing"
+role = "wing"
+x = 0.142
+z = 0.0384
+span = 0.8
+root_chord = 0.16
+tip_chord = 0.16
+dihedral_deg = 0.0           # flat, on one straight 6 mm tube
+incidence_deg = 2.0
+airfoil = "naca2412"
+controls = ["aileron"]
+
+[[surface]]
+name = "stab"
+role = "htail"
+x = 0.568
+span = 0.288
+root_chord = 0.096
+tip_chord = 0.0768
+airfoil = "naca0009"
+controls = ["elevator"]
+
+[[surface]]
+name = "fin"
+role = "fin"
+x = 0.536
+z = 0.0128
+span = 0.144
+root_chord = 0.128
+tip_chord = 0.072
+sweep_deg = 21.0
+vertical = true
+mirror = false
+airfoil = "naca0009"
+controls = ["rudder"]
+
+# Printed parts: filament per part from cad/slice_mk4.py STX (PRINT.md, PLA and PETG). Weigh and replace.
+[fuselage]
+length = 0.672
+width = 0.0608
+x = 0
+
+[[mass]]
+name = "wing, 4 segments + 2 ailerons (PLA)"
+kg = 0.171
+x = 0.2092
+z = 0.0416
+[[mass]]
+name = "fuselage, 4 sections with firewall, battery floor, servo trays and saddle rails printed in (PLA)"
+kg = 0.159
+x = 0.265
+[[mass]]
+name = "tail: stab, elevators, fin, rudder, 2 horns (PLA, PETG horns)"
+kg = 0.054
+x = 0.616
+z = 0.016
+[[mass]]
+name = "motor plate (PETG)"
+kg = 0.009
+x = 0.0048
+[[mass]]
+name = "carbon: 8 mm wing tube 800, 3 mm rear rod, 2 x 3 mm band dowels, tail rods; steel torque wires"
+kg = 0.026
+x = 0.2780
+[[mass]]
+name = "2212 1400 kV motor, 8x4 prop, prop adapter"
+kg = 0.060
+x = -0.0224
+[[mass]]
+name = "30 A ESC"
+kg = 0.025
+x = 0.048
+[[mass]]
+name = "three MG90S servos (SG90 body), leads, pushrods"
+kg = 0.045
+x = 0.32
+[[mass]]
+name = "M3 screws, 10 heat-set inserts, CA hinges, rubber bands"
+kg = 0.010
+x = 0.256
+
+[[component]]
+id = "fc"
+name = "flight controller with receiver"
+kg = 0.012
+x = 0.192
+provides = ["imu", "baro"]
+[[component]]
+id = "gnss"
+name = "GNSS with compass (M10 mini)"
+kg = 0.006
+x = 0.32
+provides = ["gnss", "compass"]
+[[component]]
+id = "mesh"
+name = "mesh radio (small 2.4 GHz module)"
+kg = 0.005
+x = 0.352
+provides = ["radio.mesh"]
+
+[propulsion]
+motor = "2212 1400 kV"
+prop = "8x4"                # fixed prop: carry spares, it takes the belly landings
+max_power_w = 200          # ~18 A on 3S
+static_thrust_n = 7.5      # ~750 g (published 8x4 / 3S figures for 2212 1400 kV)
+prop_efficiency = 0.55
+motor_efficiency = 0.75
+
+[battery]
+name = "3S 4200 mAh LiPo (about 140 x 45 x 25 mm; weigh it)"
+wh = 46.6
+kg = 0.32
+x = 0.125                  # on the floor from 55 to 195 mm, in FUS_1
+usable_fraction = 0.80
+
+[software]
+extensions = []

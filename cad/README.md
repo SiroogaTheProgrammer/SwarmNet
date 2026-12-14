@@ -13,7 +13,10 @@ uv venv --python 3.12 cad/.venv
 uv pip install -p cad/.venv/bin/python build123d
 ```
 
-## TWX: twin-motor tube-and-wing (LW-PLA)
+## TWX: twin-motor tube-and-wing (PLA)
+
+Rev 3 balances on a 3S 4200 mAh LiPo (about 320 g) on the nose bay floor, front end at 55 mm;
+the wing and the nacelles on it sit 40 mm further aft than rev 1 (static margin about 8 %).
 
 ```bash
 cad/.venv/bin/python cad/twx/parts.py --check     # all parts, overlap check, BOM
@@ -39,13 +42,13 @@ tab-hole spacing (27.8 mm) and the A2212 bolt pattern (16/19 mm) with calipers.
 
 | Parts | Material | Notes |
 |---|---|---|
-| `FUS_1..6` | LW-PLA, 1 mm wall | Each section's 12 mm coupler slides into the one ahead and takes M3 heat-set inserts: 3 per joint (sides and belly), 2 on the nose cap. M3x6 button heads go through the section ahead, so any section can be swapped. Internal parts: battery floor with strap slots (`FUS_1`), avionics deck with a 30.5 mm FC insert pattern and a 22 mm camera hole (`FUS_2`), second deck (`FUS_3`), tail servo tray (`FUS_4`), and three bulkheads that carry the 6 mm carbon tail boom. |
-| `WING_L1..4`, `WING_R1..4` | LW-PLA | Two 10x8 mm tubes (750 mm each) joined by an 8 mm rod (300 mm) through the centre, at 25 % chord. 6 mm rear spar (800 mm) at 60 %. 8 mm lead channel at 36 % with a drop into the hatch. Each segment clamps the main spar with an M3 set screw in an insert from below. The wing bolts to rails on the fuselage with 4 x M3x10 into inserts. |
-| `AILERON_*` | LW-PLA | CA hinges in slots; a 3 mm carbon torque rod joins the two pieces on each side. |
-| `STAB_L/R`, `ELEVATOR_L/R` | LW-PLA | 6 mm stab spar with an M3 threaded rod inside, nyloc nuts in the tip recesses. 3 mm rear rod. Elevators join on a 3 mm carbon rod that turns freely through the fuselage. |
-| `FIN`, `RUDDER` | LW-PLA | Fin tongue drops into a slot in `FUS_6`, held by one M3x18 into an insert. 3 mm carbon rods in fin and rudder. |
-| `NACELLE_L/R` | LW-PLA | ESC bay. Bolted to the wing with 2 x M3 from below. Front ring has 4 inserts for the motor plate. |
-| `MOTOR_MOUNT_L/R` | **PETG** | Plate for an A2212 (16/19 mm pattern, M3x6) and 4 x M3x10 into the nacelle. Keeps motor heat off the LW-PLA. |
+| `FUS_1..6` | PLA, 1 mm wall | Each section's 12 mm coupler slides into the one ahead and takes M3 heat-set inserts: 3 per joint (sides and belly), 2 on the nose cap. M3x6 button heads go through the section ahead, so any section can be swapped. Internal parts: battery floor with strap slots (`FUS_1`), avionics deck with a 30.5 mm FC insert pattern and a 22 mm camera hole (`FUS_2`), second deck (`FUS_3`), tail servo tray (`FUS_4`), and three bulkheads that carry the 6 mm carbon tail boom. |
+| `WING_L1..4`, `WING_R1..4` | PLA | Two 10x8 mm tubes (750 mm each) joined by an 8 mm rod (300 mm) through the centre, at 25 % chord. 6 mm rear spar (800 mm) at 60 %. 8 mm lead channel at 36 % with a drop into the hatch. Each segment clamps the main spar with an M3 set screw in an insert from below. The wing bolts to rails on the fuselage with 4 x M3x10 into inserts. |
+| `AILERON_*` | PLA | CA hinges in slots; a 3 mm carbon torque rod joins the two pieces on each side. |
+| `STAB_L/R`, `ELEVATOR_L/R` | PLA | 6 mm stab spar with an M3 threaded rod inside, nyloc nuts in the tip recesses. 3 mm rear rod. Elevators join on a 3 mm carbon rod that turns freely through the fuselage. |
+| `FIN`, `RUDDER` | PLA | Fin tongue drops into a slot in `FUS_6`, held by one M3x18 into an insert. 3 mm carbon rods in fin and rudder. |
+| `NACELLE_L/R` | PLA | ESC bay. Bolted to the wing with 2 x M3 from below. Front ring has 4 inserts for the motor plate. |
+| `MOTOR_MOUNT_L/R` | **PETG** | Plate for an A2212 (16/19 mm pattern, M3x6) and 4 x M3x10 into the nacelle. Keeps motor heat off the PLA. |
 | `HORN_*` | **PETG** | Keyed into slots in the control surfaces and glued. Three pushrod holes for throw adjustment. |
 
 Servos: four MG90S (the fifth allowed is not needed):
@@ -59,32 +62,33 @@ on the 3.17 mm motor shaft, a 2 mm pivot pin each side at 19 mm radius, and each
 tab sitting in the yoke cheeks.
 
 The wing and tail are solid models: print them with 1-2 walls and 0-5 % infill, and the
-slicer turns the spar holes into sleeves. Mass estimates assume foamed LW-PLA at 0.6 g/cm³ and
+slicer turns the spar holes into sleeves. Mass estimates assume regular PLA at 1.24 g/cm³ and
 PETG at 1.27 g/cm³. Weigh the parts and update the fleet file.
+Print time on the MK4: PLA 26 parts, 76h 45m, 1115 g; PETG 6 parts, 1h 14m, 18 g.
 
-## STX: 50 cm single-motor test aircraft (LW-PLA)
+## STX: 80 cm single-motor test aircraft (PLA)
 
-A small, cheap airframe to test on before risking TWX: 500 mm span, 100 mm chord, about 260 g
-ready to fly, stall about 9 m/s. Same construction as TWX, scaled down.
+A cheaper airframe to test on before risking TWX: 800 mm span, 160 mm chord, 61 mm tube, about
+0.90 kg ready to fly with the 3S 4200 mAh LiPo that balances it, stall about 10 m/s. Same
+construction as TWX, scaled down. Rev 3 is rev 1 scaled 1.6x with the wing 10 mm further forward.
 
 ```bash
-cad/.venv/bin/python cad/stx/parts.py --check     # 34 parts, overlap check, BOM
+cad/.venv/bin/python cad/stx/parts.py --check     # all parts, overlap check, BOM
 blender --python cad/load_parts.py -- STX
 ```
 
 | Parts | Material | Notes |
 |---|---|---|
-| `FUS_1..3` | LW-PLA, **spiral vase** (one 0.5 mm line) | Each layer is one closed loop, so the printer never travels or retracts: no strings, nothing to snag. The STL is the solid outer body; slice it with spiral vase on (`slice_mk4.py` does, from `print/kinds.json`). 10 mm couplers at the back of `FUS_1` and `FUS_2`, glued into the next section. Hatches (wing, tail servos), battery-strap slots and the fin slot are moulded as cut lines; dowel, stab-rod and pushrod holes as drill marks. `FUS_1` prints on its coupler, `FUS_2` and `FUS_3` on their wide front end. |
-| `BATTERY_FLOOR`, `TRAY_AIL`, `TRAY_TAIL`, `RAIL_R/L` | LW-PLA | Glued in after printing (BOM.md, Build steps): the floor from the back of `FUS_1`, both trays from the front of `FUS_2`, the saddle rails on top either side of the wing hatch. |
-| `FIREWALL` | **PETG** | Cup glued into the open nose; carries the 4 inserts for the motor plate. |
-| `WING_L1/L2`, `WING_R1/R2` | LW-PLA | Four 125 mm segments glued onto one 6 mm carbon tube (500 mm) at 25 % chord, 3 mm rear rod at 55 %. The wing sits on the saddle rails and is held by rubber bands over two 3 mm carbon dowels through the fuselage (drilled at the marks), so it knocks off in a crash. |
-| `AILERON_L/R` | LW-PLA | On the outer segments, CA hinges. Each is driven by a 1.5 mm steel torque wire along the hinge line that drops into the hatch at the root; short links join both wires to the one SG90. |
-| `STAB_L/R`, `ELEVATOR_L/R`, `FIN`, `RUDDER` | LW-PLA | 3 mm stab spar, 2 mm rods, 1.5 mm elevator joiner; fin tongue glued in the `FUS_3` slot. |
-| `MOTOR_MOUNT` | **PETG** | 2204 2300 kV (16/19 mm pattern) on a plate screwed to 4 inserts in the firewall. Fixed 6x4 prop. |
-| `HORN_ELEV`, `HORN_RUD` | **PETG** | Pushrods in tunnels from the two tail SG90s. |
+| `FUS_1..4` | PLA | 1 mm wall (2 perimeters), printed standing on the front face with no supports; all four fit on one plate. The firewall (with 4 insert bosses for the motor plate), battery floor, servo trays and saddle rails are printed in; every hatch, slot and rod hole is printed open. 10 mm couplers at the back of `FUS_1..3`, glued into the next section. Clean-up is the brim, and a drill through a rod hole if a rod is tight. |
+| `WING_L1/L2`, `WING_R1/R2` | PLA | Four 200 mm segments glued onto one 8 mm carbon tube (800 mm) at 25 % chord, 3 mm rear rod at 55 %. The wing sits on the saddle rails and is held by rubber bands over two 3 mm carbon dowels through holes in the fuselage, so it knocks off in a crash. |
+| `AILERON_L/R` | PLA | On the outer segments, CA hinges. Each is driven by a 2 mm steel torque wire along the hinge line that drops into the hatch at the root; short links join both wires to the one MG90S. |
+| `STAB_L/R`, `ELEVATOR_L/R`, `FIN`, `RUDDER` | PLA | 4 mm stab spar, 2 mm rods, 2 mm elevator joiner; fin tongue glued in the `FUS_4` slot. |
+| `MOTOR_MOUNT` | **PETG** | 2212 1400 kV (16/19 mm pattern) on a plate screwed to 4 inserts in the firewall. Fixed 8x4 prop, 30 A ESC, 3S. |
+| `HORN_ELEV`, `HORN_RUD` | **PETG** | Pushrods in tunnels from the two tail MG90S. |
 
-Servos: three SG90 (same body as the MG90S). Print time on the MK4: LW-PLA 20 parts,
-15h 04m, 68 g; PETG 4 parts, 43 min, 10 g.
+Battery: 3S 4200 mAh LiPo (about 140 x 45 x 25 mm) on the battery floor, 55-195 mm, put in through
+the 48 mm wing hatch and strapped through the slots at 125 mm. Servos: three MG90S (SG90 body).
+Print time on the MK4: PLA 16 parts, 28h 59m, 391 g; PETG 3 parts, 0h 38m, 11 g.
 
 ## Balance minis (PLA, one print each)
 
@@ -125,8 +129,8 @@ it. It turns each part to its print orientation, centred on the bed, and stops i
   section with its coupler is at most 212 mm tall.
 - Tail surfaces stand on their hinge face. Only the fin uses supports (build plate only).
 
-LW-PLA uses Generic PLA with foaming settings: 245 C, flow 0.50, no retraction, slow fan. These
-are a starting point; calibrate temperature and flow on your spool first. The grams figure is
-filament fed into the printer.
+The airframe is regular PLA on PrusaSlicer's Generic PLA profile, with light infill: 8 % gyroid
+in the thick parts, one wall and no infill in the thin ones. The grams figure is filament fed
+into the printer.
 
 `twx/build_twx.py` is the first Blender block-out, kept for renders only.
