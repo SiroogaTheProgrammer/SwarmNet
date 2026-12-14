@@ -5,8 +5,11 @@ details are the constants below; bought-part sizes (SG90, 2204 motor, inserts) a
 datasheets and listings: check them with calipers before printing.
 
 How it goes together:
-- Fuselage: three LW-PLA sections; each 10 mm coupler slides into the one ahead and takes two
-  M3 heat-set inserts (sides), so any section can be swapped.
+- Fuselage: three LW-PLA sections printed in spiral vase mode (one wall, one continuous line,
+  no travel moves, so no strings). Each has a 10 mm coupler at the back that is glued into the
+  next one. Nothing is moulded inside the tube: the battery floor, servo trays, firewall and
+  saddle rails are separate parts glued in, and the hatches, slots and rod holes are moulded
+  as cut lines and drill marks (BOM.md, Build steps).
 - Wing: four segments slid onto one 6 mm carbon tube and glued, with a 3 mm rear rod. It sits on
   saddle rails and is held by rubber bands over two 3 mm carbon dowels, so it knocks off in a
   crash instead of breaking.
@@ -14,7 +17,7 @@ How it goes together:
   fuselage under the wing: the wires run along the hinge line in an open groove, drop into the
   hatch at the root, and short links join them to the servo arm.
 - Elevator and rudder: two SG90s in tandem on a tray in FUS_2, pushrods in tunnels.
-- Motor: a 2204 on a PETG plate screwed to four inserts in the nose.
+- Motor: a 2204 on a PETG plate screwed to four inserts in the glued-in firewall.
 
 Run with the CAD environment (build123d is not a project dependency):
     cad/.venv/bin/python cad/stx/parts.py --check
@@ -29,7 +32,7 @@ import math
 import sys
 from pathlib import Path
 
-from build123d import Axis, Edge, Face, Pos, Vector, Wire, revolve
+from build123d import Axis, Box, Compound, Edge, Face, Plane, Pos, Solid, Vector, Wire, revolve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from airframe import (  # noqa: E402  (cad/airframe.py)
@@ -40,6 +43,7 @@ from airframe import (  # noqa: E402  (cad/airframe.py)
     M3_HEAD,
     ROD_FIT,
     SERVO_TAB_H0,
+    VASE_W,
     Build,
     P,
     Section,
@@ -51,7 +55,6 @@ from airframe import (  # noqa: E402  (cad/airframe.py)
     load,
     loft,
     prop,
-    radial,
     revolve_profile,
     servo_body,
     servo_pocket,
@@ -81,13 +84,15 @@ NOSE_LEN = 30.0
 TAPER_FROM = 230.0
 FUS_LEN = 420.0
 TAIL_R = 5.0
-FUS_WALL = 1.0
+FUS_WALL = VASE_W  # one spiral-vase line
 FUS_CUTS = [0.0, 120.0, 290.0, FUS_LEN]
-SPIGOT, SPIGOT_T, FIT = 10.0, 1.0, 0.15
-JOINT_SCREWS = (90, 270)  # sides
+SPIGOT, FIT = 10.0, 0.15  # glued coupler: length, gap
+FITTING_GAP = 0.2  # glued-in trays and firewall
+MARK_W, MARK_D = 1.0, 0.6  # moulded cut lines on the skin: width, depth
 
 PLATE_T = 4.0  # PETG motor plate in front of the firewall (station 0)
-PLATE_SCREW_R = 13.5  # 4 x M3 at 45 deg into inserts in the nose
+PLATE_SCREW_R = 13.5  # 4 x M3 at 45 deg into inserts in the firewall
+FIREWALL = (2.0, 10.0, 1.2)  # PETG cup in the nose: face, length, sleeve wall
 BATTERY_FLOOR = (12.0, 106.0, -10.0, 1.5)  # stations, top z, thickness
 STRAP_X = 60.0
 HATCH = (100.0, 185.0, 13.0)  # top opening under the wing: stations, half width
@@ -156,21 +161,62 @@ def fus_inner(wall=FUS_WALL):
     return revolve_profile(pts + [(end, fus_r(end) - wall)])
 
 
-def spigot(cut):
-    def ro(s):
-        return fus_in(s) - FIT
-
-    pts = [
-        (cut - SPIGOT, ro(cut - SPIGOT)),
-        (cut, ro(cut)),
-        (cut, fus_in(cut) + 0.3),
-        (cut + 3, fus_in(cut + 3) + 0.3),
-        (cut + 3, ro(cut + 3) - SPIGOT_T),
-        (cut - SPIGOT, ro(cut - SPIGOT) - SPIGOT_T),
-    ]
+def ring(pts):
+    """Solid of revolution about X from a closed (station, radius) polygon."""
     pts3 = [(-s, 0.0, r) for s, r in pts]
     edges = [Edge.make_line(p, q) for p, q in zip(pts3, pts3[1:] + pts3[:1], strict=False)]
     return revolve(Face(Wire(edges)), Axis.X, 360)
+
+
+def coupler_r(s):
+    return fus_in(s) - FIT
+
+
+def coupler_step(cut):
+    return fus_r(cut) - coupler_r(cut)  # the 45 degree step, as long as it is deep
+
+
+def coupler(cut, wall=None):
+    """The aft end of a section: a 45 degree step and a SPIGOT long sleeve that slides into the
+    next section. Solid (the vase body) or, with wall, just the printed wall."""
+    st = coupler_step(cut)
+    out = [(cut - st, fus_r(cut - st)), (cut, coupler_r(cut)), (cut + SPIGOT, coupler_r(cut + SPIGOT))]
+    if wall is None:
+        return ring([(cut - st, 0.0)] + out + [(cut + SPIGOT, 0.0)])
+    return ring(out + [(s, r - wall) for s, r in reversed(out)])
+
+
+def outline(box):
+    """A MARK_W wide frame round where a box meets the skin, to cut along."""
+    bb = box.bounding_box()
+    lo, hi = tuple(bb.min), tuple(bb.max)
+    mid_y, mid_z = (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2
+    through = 1 if abs(mid_y) > abs(mid_z) else 2  # the axis that crosses the skin
+    inner = [[lo[k] + MARK_W, hi[k] - MARK_W] for k in range(3)]
+    inner[through] = [lo[through] - 1, hi[through] + 1]
+    return box - Pos(*[(a + b) / 2 for a, b in inner]) * Box(*[b - a for a, b in inner])
+
+
+def dimples(p0, p1):
+    """A drill mark (shallow cone) wherever the line p0-p1 crosses the fuselage skin."""
+    p0, p1 = Vector(p0), Vector(p1)
+    d = (p1 - p0).normalized()
+
+    def f(t):
+        q = p0 + (p1 - p0) * t
+        return math.hypot(q.Y, q.Z) - fus_r(min(max(-q.X, 0.0), FUS_LEN))
+
+    out, n = [], 400
+    for k in range(n):
+        t0, t1 = k / n, (k + 1) / n
+        if (f(t0) > 0) != (f(t1) > 0):
+            for _ in range(30):
+                tm = (t0 + t1) / 2
+                t0, t1 = (tm, t1) if (f(tm) > 0) == (f(t0) > 0) else (t0, tm)
+            q = p0 + (p1 - p0) * t0
+            into = d if f(k / n) > 0 else -d
+            out.append(Solid.make_cone(1.6, 0.0, 2.2, Plane(origin=q - into * 0.9, z_dir=into)))
+    return out
 
 
 # ------------------------------------------------------------------ build
@@ -249,52 +295,65 @@ def build(data, only=None) -> Build:
                 B.hw["CA hinge 12x20 mm"] += 2
     B.hw["CA glue (wing segments on the spar)"] = 1
 
-    # ---------------- fuselage shell and internals
+    # ---------------- fuselage: spiral-vase sections and glued-in fittings
+    # Each section prints as one continuous line (PrusaSlicer spiral vase): the STL is the solid
+    # outer body and the printer traces its outline, so nothing may sit inside the tube or go
+    # through the wall. The trays, firewall and saddle rails are separate parts glued in; the
+    # hatches, slots and rod holes are moulded in as shallow cut lines and drill marks.
     outer = fus_outer()
-    shell = outer - fus_inner()
     clear = fus_outer(CTRL_CLEAR)
-    mid = fus_inner(FUS_WALL / 2)
+    inside = fus_inner()  # inner face of the printed wall
+    fit = fus_inner(FUS_WALL + FITTING_GAP)  # glued-in fittings
+    grooves, drill = [], []  # cut lines (boxes) and drill lines (p0, p1, hole) on the skin
 
     s0, s1, zt, t = BATTERY_FLOOR
-    shell = shell + (slab(s0, s1, -30, 30, zt - t, zt) & mid)
+    floor = slab(s0, s1, -30, 30, zt - t, zt) & fit
     # aileron servo tray: tabs rest on it, shaft up and aft
     a_s, a_zb = AIL_SERVO
     tray_top = a_zb + SERVO_TAB_H0
-    shell = shell + (slab(a_s - 21, a_s + 21, -30, 30, tray_top - 2.5, tray_top) & mid)
+    ail_front = max(a_s - 21, FUS_CUTS[1] + SPIGOT + 1)  # clear of FUS_1's coupler
+    ail_tray = slab(ail_front, a_s + 21, -30, 30, tray_top - 2.5, tray_top) & fit
     s0, s1, zt, t = TAIL_TRAY
-    shell = shell + (slab(s0, s1, -30, 30, zt - t, zt) & mid)
-    # firewall bosses for the motor plate inserts
+    tail_tray = slab(s0, s1, -30, 30, zt - t, zt) & fit
+    # firewall: a cup glued into the open nose, four insert bosses for the motor plate
     plate_pts = [
         (PLATE_SCREW_R * math.cos(math.radians(a)), PLATE_SCREW_R * math.sin(math.radians(a)))
         for a in (45, 135, 225, 315)
     ]
-    shell = shell + (fuse([cyl(P(0, y, z), P(9, y, z), 7.0) for y, z in plate_pts]) & mid)
-    # saddle rails: 4 mm walls from the tube up to just under the wing
+    fw_t, fw_l, fw_wall = FIREWALL
+    firewall = (fit & slab(-1, fw_l, -30, 30, -30, 30)) - (
+        fus_inner(FUS_WALL + FITTING_GAP + fw_wall) & slab(fw_t, fw_l + 1, -30, 30, -30, 30)
+    )
+    firewall = firewall + (fuse([cyl(P(0, y, z), P(9, y, z), 7.0) for y, z in plate_pts]) & fit)
+    firewall = firewall & slab(0, fw_l, -30, 30, -30, 30)
+    # saddle rails: 4 mm walls glued on the tube, up to just under the wing
     r0, r1, yb = xle + RAILS[0], xle + RAILS[1], RAILS[2]
     seat = Pos(0, 0, -0.05) * wing_env
-    walls = fuse([slab(r0, r1, sy * (yb - 4), sy * yb, 0, 40) for sy in (1, -1)]) - mid - seat
+    walls = fuse([slab(r0, r1, sy * (yb - 4), sy * yb, 0, 40) for sy in (1, -1)]) - outer - seat
     above = [r for r in walls.solids() if r.bounding_box().min.Z >= 22]
     walls = walls - fuse(above) if above else walls
-    shell = shell + walls
-    if shell.volume > 0.3 * outer.volume:
-        sys.exit("fuselage boolean filled the tube (OCC); change the order of the additions")
+    B.hw["CA glue (fuselage joints and fittings)"] = 1
 
-    # cutters for every section
+    # cutters: what the finished parts lose (the as-built skin, the fittings); on the printed
+    # skin they are only marked
     cut = wing_env
-    cut += B.f("equipment", slab(HATCH[0], HATCH[1], -HATCH[2], HATCH[2], 8, 60))
-    cut += B.f("equipment", slab(HATCH2[0], HATCH2[1], -HATCH2[2], HATCH2[2], 10, 60))
-    cut += B.f(
-        "equipment",
-        slab(STRAP_X - 10, STRAP_X + 10, 13, 15.5, -16, -8)
-        + slab(STRAP_X - 10, STRAP_X + 10, -15.5, -13, -16, -8),
-    )
+    for box in (
+        slab(HATCH[0], HATCH[1], -HATCH[2], HATCH[2], 8, 60),
+        slab(HATCH2[0], HATCH2[1], -HATCH2[2], HATCH2[2], 10, 60),
+        slab(STRAP_X - 10, STRAP_X + 10, 13, 15.5, -16, -8),
+        slab(STRAP_X - 10, STRAP_X + 10, -15.5, -13, -16, -8),
+    ):
+        cut += B.f("equipment", box)
+        grooves.append(box)
     d0, d1, dz, dd, dl = DOWELS
     dowel_cut = fuse([B.f("carbon", cyl(P(s, -30, dz), P(s, 30, dz), dd + ROD_FIT)) for s in (d0, d1)])
     for s in (d0, d1):
         B.carbon.append((f"wing band dowel at {s:.0f}", f"rod {dd:.0f}", dl))
+        drill.append((P(s, -30, dz), P(s, 30, dz), dd + ROD_FIT))
     B.hw["rubber bands, 2 mm x 80 mm (wing hold-down)"] += 4
     plate_inserts = fuse([cyl(P(-0.1, y, z), P(INSERT_DEPTH + 0.5, y, z), INSERT_HOLE) for y, z in plate_pts])
-    cut += B.f("insert", plate_inserts)
+    firewall = firewall - B.f("insert", plate_inserts)
+    firewall = firewall - B.f("wiring", cyl(P(-1, 0, 0), P(fw_t + 1, 0, 0), 10.0))
     B.hw["M3 heat-set insert"] += 4
 
     # aileron servo: upright, shaft aft, double arm along y; links to the dropped wire ends
@@ -398,30 +457,59 @@ def build(data, only=None) -> Build:
     if want("HORN_RUD"):
         B.add("HORN_RUD", rh_solid, "petg")
 
-    # fuselage sections, couplers, joint screws
+    # fuselage sections: one wall, glued 10 mm couplers
+    for a_, b_, h_ in ((P(ej_s, -25, ej_z), P(ej_s, 25, ej_z), ELEV_JOINER[0] + 0.6),):
+        drill.append((a_, b_, h_))
+    for sy in (1, -1):
+        drill.append(((sp[0], 0, sp[2]), (sp[0], sy * STAB_SPAR[2], sp[2]), STAB_SPAR[1] + ROD_FIT))
+        drill.append(((rodp[0], 0, rodp[2]), (rodp[0], sy * STAB_ROD[2], rodp[2]), STAB_ROD[1] + ROD_FIT))
+    grooves.append(slab(ft0 - 0.3, ft1 + 0.3, -ftk / 2 - 0.3, ftk / 2 + 0.3, fz0 - 0.3, 30))
+    skin_layer = outer - fus_inner(MARK_D)
+    marks = fuse([outline(g) & skin_layer for g in grooves])
+    marks = marks + fuse([m for p0, p1, _ in drill for m in dimples(p0, p1)])
     for i, (a, b) in enumerate(zip(FUS_CUTS, FUS_CUTS[1:], strict=False)):
         name = f"FUS_{i + 1}"
-        sec = shell & slab(a - 5 if i == 0 else a, b, -40, 40, -40, 40)
-        if i > 0:
-            sec = sec + spigot(a)
-            sb = a - SPIGOT / 2
-            r_sp_in = fus_in(sb) - FIT - SPIGOT_T
-            for th in JOINT_SCREWS:
-                sec = sec + cyl(radial(sb, th, r_sp_in + 0.5), radial(sb, th, r_sp_in - 5), 7.0)
-                sec = sec - B.f(
-                    "insert",
-                    cyl(radial(sb, th, fus_in(sb) - FIT + 0.01), radial(sb, th, r_sp_in - 5.5), INSERT_HOLE),
-                )
-                B.hw["M3 heat-set insert"] += 1
-                B.hw["M3x6 button head (fuselage joints)"] += 1
-        if b < FUS_LEN:
-            sb = b - SPIGOT / 2
-            for th in JOINT_SCREWS:
-                sec = sec - B.f(
-                    "screw", cyl(radial(sb, th, fus_r(sb) + 1), radial(sb, th, fus_in(sb) - 0.05), M3_CLEAR)
-                )
+        lo = a - 5 if i == 0 else a
+        if b < FUS_LEN:  # a 45 degree step down to the coupler that slides into the next section
+            body = (outer & slab(lo, b - coupler_step(b), -40, 40, -40, 40)) + coupler(b)
+            walls_ = [
+                (outer & slab(lo, b - coupler_step(b), -40, 40, -40, 40)) - inside,
+                coupler(b, FUS_WALL),
+            ]
+        else:
+            body = outer & slab(lo, b, -40, 40, -40, 40)
+            walls_ = [body - inside]
+        body = body - wing_env - marks
+        if want(name):  # the as-built wall, cut piece by piece (OCC fails on the fused one)
+            skin = Compound(children=[(w - dowel_cut) - cut for w in walls_])  # dowels first (OCC)
+            B.add(name, body, "vase", skin=skin)
+            if i > 0:
+                B.orient[name] = {"rotate-y": 90}  # stand on the wide front end
+    for name, part in (("BATTERY_FLOOR", floor), ("TRAY_AIL", ail_tray), ("TRAY_TAIL", tail_tray)):
         if want(name):
-            B.add(name, (sec - dowel_cut) - cut, "shell")  # dowels first: the other order is invalid
+            B.add(name, (part - dowel_cut) - cut, "shell")
+    if want("FIREWALL"):
+        B.add("FIREWALL", firewall, "petg")
+        B.orient["FIREWALL"] = {"rotate-y": 90}  # front face down
+    for sy, tag in ((1, "R"), (-1, "L")):
+        name = f"RAIL_{tag}"
+        if want(name):
+            B.add(name, ((walls & slab(r0 - 1, r1 + 1, 0, sy * 40, 0, 40)) - dowel_cut) - cut, "shell")
+            B.orient[name] = {"rotate-x": 90}  # lie flat
+    B.notes += [
+        "FUS_1..3 print in spiral vase mode: one wall, one continuous line, no travel moves. "
+        "Glue the 10 mm couplers; the sections do not come apart.",
+        "Cut the hatches, battery-strap slots and fin slot out along the moulded grooves with a "
+        "sharp blade; drill the dimples through: dowels and stab spar 3.2 mm, stab rod 2.2 mm, "
+        "elevator joiner 2.1 mm, pushrod exits 4 mm.",
+        f"BATTERY_FLOOR slides in from the back of FUS_1 (lift it past the coupler, then lower it); "
+        f"its front edge sits {BATTERY_FLOOR[0]:.0f} mm behind the nose face.",
+        f"TRAY_AIL and TRAY_TAIL slide in from the front of FUS_2: TRAY_AIL's front edge "
+        f"{ail_front - FUS_CUTS[1]:.0f} mm behind that edge, TRAY_TAIL until it wedges in the taper "
+        f"({TAIL_TRAY[0] - FUS_CUTS[1]:.0f} mm).",
+        "FIREWALL glues into the open nose, flush with the front; RAIL_R and RAIL_L glue on top "
+        "either side of the wing hatch.",
+    ]
 
     # ---------------- stab, elevators, fin, rudder
     for sy, tag in ((1, "R"), (-1, "L")):
@@ -475,7 +563,7 @@ def build(data, only=None) -> Build:
             plate -= B.f("screw", cyl(P(-PLATE_T - 1, y, z), P(-2.0, y, z), M3_HEAD))  # under the motor
         B.add("MOTOR_MOUNT", plate, "petg")
     B.hw["M3x6 socket head (motor to plate, fit the plate first)"] += 4
-    B.hw["M3x8 socket head (plate to nose)"] += 4
+    B.hw["M3x8 socket head (plate to firewall)"] += 4
     hub = -PLATE_T - MOTOR_L
     if want("REF_MOTOR"):
         B.add(

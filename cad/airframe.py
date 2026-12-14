@@ -43,6 +43,7 @@ LWPLA_DENSITY = 0.60  # g/cm3, foamed LW-PLA (unfoamed ~1.24)
 PETG_DENSITY = 1.27  # horns and motor mounts, printed solid
 PLA_DENSITY = 1.24  # plain PLA at 100 % infill (the balance minis)
 SKIN = 0.6  # effective skin of solid-modelled LW-PLA parts, mm
+VASE_W = 0.5  # spiral-vase wall: one extrusion line, mm
 CARBON_MAX = 1000.0  # longest carbon piece you can buy, mm
 
 # ------------------------------------------------------------------ hardware
@@ -78,9 +79,15 @@ class Build:
         self.carbon: list[tuple[str, str, float]] = []  # (name, stock, length)
         self.pushrods: list[tuple[str, float]] = []
         self.features: dict[str, list] = {}  # hole purpose -> cutter solids (for the colour view)
+        self.orient: dict[str, dict] = {}  # print rotation when it differs from slice_mk4.ORIENT
+        self.skin: dict[str, object] = {}  # vase parts: the single printed wall (mass, overlaps)
+        self.notes: list[str] = []  # build steps the BOM lists (cut lines, drill marks)
 
-    def add(self, name, solid, kind):
+    def add(self, name, solid, kind, skin=None):
+        """kind 'vase': solid is the outer body the slicer spirals around; skin the wall it prints."""
         self.parts[name] = (solid, kind)
+        if skin is not None:
+            self.skin[name] = skin
 
     def f(self, purpose, solid):
         """Record a cutter under its purpose (a FEATURES key) and return it unchanged."""
@@ -435,7 +442,7 @@ def hinge_slots(points, along, across, length=16.0):
 
 # ------------------------------------------------------------------ output
 def grams(solid, kind):
-    if kind == "shell":
+    if kind in ("shell", "vase"):  # vase: pass the skin
         return solid.volume / 1000 * LWPLA_DENSITY
     if kind == "solid":
         return solid.area * SKIN / 1000 * LWPLA_DENSITY
@@ -446,7 +453,7 @@ def grams(solid, kind):
     return 0.0
 
 
-MATERIAL = {"petg": "PETG", "pla": "PLA", "shell": "LW-PLA", "solid": "LW-PLA"}
+MATERIAL = {"petg": "PETG", "pla": "PLA", "shell": "LW-PLA", "solid": "LW-PLA", "vase": "LW-PLA"}
 
 
 def report(B: Build) -> list[str]:
@@ -456,7 +463,7 @@ def report(B: Build) -> list[str]:
         if kind == "ref":
             continue
         size = sorted(solid.bounding_box().size, reverse=True)
-        g = grams(solid, kind)
+        g = grams(B.skin.get(name, solid), kind)
         total += g
         fit = "ok" if size[0] <= PRINT_BED else "TOO LONG"
         nsol = len(solid.solids())
@@ -484,7 +491,9 @@ def bom(B: Build, code: str, rev: int, script: str, pushrod_note: str) -> str:
             continue
         sz = sorted(solid.bounding_box().size, reverse=True)
         size = f"{sz[0]:.0f} x {sz[1]:.0f} x {sz[2]:.0f}"
-        out.append(f"| {name} | {MATERIAL[kind]} | {size} | {grams(solid, kind):.1f} |")
+        how = " (spiral vase)" if kind == "vase" else ""
+        g = grams(B.skin.get(name, solid), kind)
+        out.append(f"| {name} | {MATERIAL[kind]}{how} | {size} | {g:.1f} |")
     out += [
         "",
         "## Carbon (every piece <= 1000 mm)",
@@ -497,6 +506,8 @@ def bom(B: Build, code: str, rev: int, script: str, pushrod_note: str) -> str:
         out.append(f"| {name} | {stock} | {length:.0f}{flag} |")
     out += ["", "## Hardware and electronics", "", "| Item | Qty |", "|---|---|"]
     out += [f"| {k} | {v} |" for k, v in sorted(B.hw.items())]
+    if B.notes:
+        out += ["", "## Build steps", ""] + [f"- {n}" for n in B.notes]
     out += ["", f"## Pushrods ({pushrod_note})", "", "| Surface | Length (mm) |", "|---|---|"]
     out += [f"| {n} | {length:.0f} |" for n, length in B.pushrods]
     return "\n".join(out) + "\n"
@@ -518,7 +529,8 @@ def write_stl(solid, path: Path, deflection=0.02, angle=0.1) -> None:
 def check(B: Build) -> list[str]:
     """Every pair of parts whose boxes touch: report any shared volume over 1 mm3."""
     names = sorted(B.parts)
-    boxes = {n: B.parts[n][0].bounding_box() for n in names}
+    body = {n: B.skin.get(n, B.parts[n][0]) for n in names}
+    boxes = {n: body[n].bounding_box() for n in names}
     out = []
     for i, a in enumerate(names):
         for b in names[i + 1 :]:
@@ -529,7 +541,7 @@ def check(B: Build) -> list[str]:
                 tuple(ba.max)[k] < tuple(bb.min)[k] or tuple(bb.max)[k] < tuple(ba.min)[k] for k in range(3)
             ):
                 continue
-            v = (B.parts[a][0] & B.parts[b][0]).volume
+            v = (body[a] & body[b]).volume
             if v > 1.0:
                 out.append(f"OVERLAP {a} x {b}: {v:.1f} mm3")
     return out
@@ -554,6 +566,10 @@ def finish(B: Build, code: str, rev: int, out: Path, args, script: str, pushrod_
         (out / sub).mkdir(parents=True, exist_ok=True)
     for name, (solid, kind) in B.parts.items():
         write_stl(solid, out / ("ref" if kind == "ref" else "print") / f"{name}.stl")
+    kinds = out / "print" / "kinds.json"  # cad/slice_mk4.py reads it (vase parts, orientation)
+    old = json.loads(kinds.read_text()) if kinds.exists() else {}
+    old.update({n: {"kind": k, "orient": B.orient.get(n)} for n, (_, k) in B.parts.items() if k != "ref"})
+    kinds.write_text(json.dumps(old, indent=1))
     if args.only is None:  # every hole by purpose, for the colour-coded view (load_parts.py)
         for purpose, solids in B.features.items():
             write_stl(Compound(children=solids), out / "features" / f"{purpose}.stl")

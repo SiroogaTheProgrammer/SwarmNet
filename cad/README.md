@@ -74,15 +74,17 @@ blender --python cad/load_parts.py -- STX
 
 | Parts | Material | Notes |
 |---|---|---|
-| `FUS_1..3` | LW-PLA, 1 mm wall | 10 mm couplers, 2 M3 inserts per joint (sides). Battery floor with strap slots (2S 650 mAh) in `FUS_1`; aileron servo tray under the wing and the tail servo tray in `FUS_2`; fin slot in `FUS_3`. Hatches on top under the wing and over the tail servos. |
-| `WING_L1/L2`, `WING_R1/R2` | LW-PLA | Four 125 mm segments glued onto one 6 mm carbon tube (500 mm) at 25 % chord, 3 mm rear rod at 55 %. The wing sits on saddle rails and is held by rubber bands over two 3 mm carbon dowels through the fuselage, so it knocks off in a crash. |
+| `FUS_1..3` | LW-PLA, **spiral vase** (one 0.5 mm line) | Each layer is one closed loop, so the printer never travels or retracts: no strings, nothing to snag. The STL is the solid outer body; slice it with spiral vase on (`slice_mk4.py` does, from `print/kinds.json`). 10 mm couplers at the back of `FUS_1` and `FUS_2`, glued into the next section. Hatches (wing, tail servos), battery-strap slots and the fin slot are moulded as cut lines; dowel, stab-rod and pushrod holes as drill marks. `FUS_1` prints on its coupler, `FUS_2` and `FUS_3` on their wide front end. |
+| `BATTERY_FLOOR`, `TRAY_AIL`, `TRAY_TAIL`, `RAIL_R/L` | LW-PLA | Glued in after printing (BOM.md, Build steps): the floor from the back of `FUS_1`, both trays from the front of `FUS_2`, the saddle rails on top either side of the wing hatch. |
+| `FIREWALL` | **PETG** | Cup glued into the open nose; carries the 4 inserts for the motor plate. |
+| `WING_L1/L2`, `WING_R1/R2` | LW-PLA | Four 125 mm segments glued onto one 6 mm carbon tube (500 mm) at 25 % chord, 3 mm rear rod at 55 %. The wing sits on the saddle rails and is held by rubber bands over two 3 mm carbon dowels through the fuselage (drilled at the marks), so it knocks off in a crash. |
 | `AILERON_L/R` | LW-PLA | On the outer segments, CA hinges. Each is driven by a 1.5 mm steel torque wire along the hinge line that drops into the hatch at the root; short links join both wires to the one SG90. |
 | `STAB_L/R`, `ELEVATOR_L/R`, `FIN`, `RUDDER` | LW-PLA | 3 mm stab spar, 2 mm rods, 1.5 mm elevator joiner; fin tongue glued in the `FUS_3` slot. |
-| `MOTOR_MOUNT` | **PETG** | 2204 2300 kV (16/19 mm pattern) on a plate screwed to 4 inserts in the nose. Fixed 6x4 prop. |
+| `MOTOR_MOUNT` | **PETG** | 2204 2300 kV (16/19 mm pattern) on a plate screwed to 4 inserts in the firewall. Fixed 6x4 prop. |
 | `HORN_ELEV`, `HORN_RUD` | **PETG** | Pushrods in tunnels from the two tail SG90s. |
 
-Servos: three SG90 (same body as the MG90S). Print time on the MK4: LW-PLA 15 parts,
-15h 34m, 80 g; PETG 3 parts, 24 min, 5 g.
+Servos: three SG90 (same body as the MG90S). Print time on the MK4: LW-PLA 20 parts,
+15h 04m, 68 g; PETG 4 parts, 43 min, 10 g.
 
 ## Balance minis (PLA, one print each)
 
