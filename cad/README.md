@@ -64,7 +64,7 @@ tab sitting in the yoke cheeks.
 The wing and tail are solid models: print them with 1-2 walls and 0-5 % infill, and the
 slicer turns the spar holes into sleeves. Mass estimates assume regular PLA at 1.24 g/cm³ and
 PETG at 1.27 g/cm³. Weigh the parts and update the fleet file.
-Print time on the MK4: PLA 26 parts, 76h 45m, 1115 g; PETG 6 parts, 1h 14m, 18 g.
+Print time on the MK4: PLA 26 parts, 76h 53m, 1117 g; PETG 6 parts, 1h 14m, 18 g.
 
 ## STX: 80 cm single-motor test aircraft (PLA)
 
@@ -92,7 +92,7 @@ Print time on the MK4: PLA 16 parts, 28h 59m, 391 g; PETG 3 parts, 0h 38m, 11 g.
 
 ## Balance minis (PLA, one print each)
 
-Non-flying shape and CG models of TWX (1:8) and STX (1:2.5), both 200 mm span:
+Non-flying shape and CG models of TWX (1:8) and STX (1:4), both 200 mm span:
 
 ```bash
 cad/.venv/bin/python cad/minis.py                 # minis/out/<CODE>_mini.stl + MINIS.md
@@ -106,8 +106,8 @@ an open nose bay ahead of it. `minis.py` computes how much ballast in the bay br
 balance to the design CG (`design analyse`), and whether steel BBs, lead shot or tungsten putty
 fits. Balance the mini on two pencil points in the dimples under the wing; a groove round the
 belly marks the same station. Print upright in PLA at 100 % infill on organic supports from the
-bed: TWX about 1h 27m and 25 g, STX about 2h 42m and 53 g. TWX needs about 18 g of tungsten
-putty, STX about 31 g of lead shot.
+bed: TWX about 1h 27m and 25 g, STX about 2h 37m and 52 g. TWX needs about 13 g of lead
+shot, STX about 36 g of tungsten putty (lead shot does not fit its bay).
 
 ## Print time and filament (Prusa MK4)
 
