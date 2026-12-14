@@ -11,11 +11,11 @@ Needs PrusaSlicer (flatpak install --user flathub com.prusa3d.PrusaSlicer) and a
 Every part is placed in the orientation it should print in (see ORIENT): wing panels standing
 on their root rib, fuselage sections on their cut face, tail surfaces on their flat hinge face.
 A build may override the family and orientation per part in print/kinds.json (written by
-airframe.finish): spiral-vase sections, glued-in fittings.
+airframe.finish).
 Supports are off except where SUPPORT says. The minis print upright in PLA at 100 % infill
-on organic supports from the bed (none inside the closed fuselage void). The LW-PLA settings
-are a starting point taken from published LW-PLA guidance: run a temperature and flow
-calibration on your spool first.
+on organic supports from the bed (none inside the closed fuselage void). The airframe is
+regular PLA (PrusaSlicer's Generic PLA) with light infill: 8 % gyroid in the thick parts, one
+wall and no infill in the thin ones. Several fuselage sections fit on one plate.
 Times are PrusaSlicer's estimates; the MK4 is usually within a few percent of them.
 """
 
@@ -34,21 +34,8 @@ HERE = Path(__file__).resolve().parent  # cad/
 PRINTER = "Original Prusa MK4 Input Shaper 0.4 nozzle"
 BED = (250.0, 210.0, 220.0)  # MK4 build volume, mm
 
-# Generic PLA profile, changed for foaming LW-PLA (colorFabb LW-PLA / PolyLight style).
-LWPLA = {
-    "temperature": 245,
-    "first-layer-temperature": 235,
-    "extrusion-multiplier": 0.50,  # foams ~2x at 245 C: calibrate on your spool
-    "filament-density": 1.24,  # raw (unfoamed) granulate density: grams = filament fed
-    "filament-max-volumetric-speed": 8,
-    "max-fan-speed": 30,
-    "min-fan-speed": 10,
-    "perimeter-speed": 45,
-    "external-perimeter-speed": 35,
-    "infill-speed": 60,
-    "top-solid-infill-speed": 40,
-    "retract-length": 0,  # foaming material: retraction makes gaps, wipe instead
-}
+# The airframe is regular PLA with light infill: PrusaSlicer's Generic PLA as it is.
+PLA = {}
 PETG = {}
 
 # Part families: (print profile, filament profile, filament overrides, slicing overrides)
@@ -73,14 +60,6 @@ STRONG = {
     "top-solid-layers": 5,
     "bottom-solid-layers": 4,
 }
-VASE = {  # one continuous line per layer: no travel, so no strings and nothing to snag
-    "spiral-vase": True,
-    "perimeters": 1,
-    "fill-density": "0%",
-    "top-solid-layers": 0,
-    "bottom-solid-layers": 0,  # open ends: the sections are tubes
-    "external-perimeter-extrusion-width": 0.5,  # airframe.VASE_W
-}
 MINI = {
     "perimeters": 2,
     "fill-density": "100%",
@@ -90,13 +69,12 @@ MINI = {
     "support-material-buildplate-only": True,
 }
 FAMILIES = {
-    "shell": ("0.20mm STRUCTURAL @MK4IS 0.4", "Generic PLA @PGIS", LWPLA, SHELL),
-    "surface": ("0.20mm STRUCTURAL @MK4IS 0.4", "Generic PLA @PGIS", LWPLA, SURFACE),
+    "shell": ("0.20mm STRUCTURAL @MK4IS 0.4", "Generic PLA @PGIS", PLA, SHELL),
+    "surface": ("0.20mm STRUCTURAL @MK4IS 0.4", "Generic PLA @PGIS", PLA, SURFACE),
     "petg": ("0.20mm STRUCTURAL @MK4IS 0.4", "Prusament PETG @PGIS", PETG, STRONG),
     "mini": ("0.15mm SPEED @MK4IS 0.4", "Generic PLA @PGIS", {}, MINI),
-    "vase": ("0.20mm STRUCTURAL @MK4IS 0.4", "Generic PLA @PGIS", LWPLA, VASE),
 }
-KIND_FAMILY = {"vase": "vase", "shell": "shell", "solid": "surface", "petg": "petg", "pla": "mini"}
+KIND_FAMILY = {"shell": "shell", "solid": "surface", "petg": "petg", "pla": "mini"}
 
 
 def family(name: str, kinds: dict | None = None) -> str:
@@ -286,7 +264,7 @@ def slice_part(stl: Path, gdir: Path, dd: Path, keep: bool = False, kinds: dict 
         opts["support-material"] = name in SUPPORT
         if name in SUPPORT:
             opts["support-material-buildplate-only"] = True
-    opts["brim-width"] = {"surface": 5, "mini": 3, "vase": 8}.get(
+    opts["brim-width"] = {"surface": 5, "mini": 3, "shell": 5}.get(
         fam, 0
     )  # tall thin parts on a small footprint
     for k, v in opts.items():
@@ -364,18 +342,17 @@ def main(argv=None) -> int:
         "|---|---|---|---|---|---|",
     ]
     label = {
-        "shell": ("LW-PLA", "2 walls, 8 % gyroid"),
-        "surface": ("LW-PLA", "1 wall, 0 % infill"),
+        "shell": ("PLA", "2 walls, 8 % gyroid"),
+        "surface": ("PLA", "1 wall, 0 % infill"),
         "petg": ("PETG", "4 walls, 40 % gyroid"),
         "mini": ("PLA", "0.15 mm, 100 % infill, organic supports"),
-        "vase": ("LW-PLA", "spiral vase: one continuous line"),
     }
     for r in ok:
         mat, how = label[r["family"]]
         lines.append(
             f"| {r['name']} | {mat} | {how} | {fmt(r['seconds'])} | {r['grams']:.1f} | {r['metres']:.1f} |"
         )
-    for mat in ("LW-PLA", "PETG", "PLA"):
+    for mat in ("PLA", "PETG"):
         sel = [r for r in ok if label[r["family"]][0] == mat]
         if sel:
             lines.append(
@@ -383,7 +360,7 @@ def main(argv=None) -> int:
                 f"**{sum(r['grams'] for r in sel):.0f}** | **{sum(r['metres'] for r in sel):.0f}** |"
             )
     (rev / "PRINT.md").write_text("\n".join(lines) + "\n")
-    for mat in ("LW-PLA", "PETG", "PLA"):
+    for mat in ("PLA", "PETG"):
         sel = [r for r in ok if label[r["family"]][0] == mat]
         if not sel:
             continue

@@ -125,15 +125,15 @@ RUDDER_ROD = (0.72, 3.0)
 
 # ------------------------------------------------------------------ nacelles
 MOTOR_Y, MOTOR_Z = 300.0, 65.0
-MOUNT_FACE = 180.0  # front of the PETG motor plate
+MOUNT_AHEAD = 100.0  # front of the PETG motor plate, ahead of the wing LE (moves with the wing)
 MOUNT_T = 6.0
 NAC = (
-    MOUNT_FACE + MOUNT_T,
+    -MOUNT_AHEAD + MOUNT_T,
     100.0,
     22.0,
     50.0,
     10.0,
-)  # front, end and taper start (behind the LE), radius, end r
+)  # front, end and taper start (from the LE), radius, end r
 NAC_WALL = 1.2
 MOUNT_SCREW_R = 18.0
 NAC_BOLTS = [15.0, 92.0]  # behind the LE: nacelle to wing, M3 from below into inserts
@@ -605,7 +605,8 @@ def build(data, only=None) -> Build:
         B.add("RUDDER", loft(fsecs, TAIL_HINGE + g / 2, 1.0) - clear - rud_rod - fslots - rh_slot, "solid")
 
     # ---------------- nacelles, motor mounts, motors, props
-    n0, n1, rn, taper, r_end = NAC[0], xle + NAC[1], NAC[2], xle + NAC[3], NAC[4]
+    mount_face = xle - MOUNT_AHEAD
+    n0, n1, rn, taper, r_end = xle + NAC[0], xle + NAC[1], NAC[2], xle + NAC[3], NAC[4]
     for sy, tag in ((1, "R"), (-1, "L")):
         y = sy * MOTOR_Y
 
@@ -645,24 +646,24 @@ def build(data, only=None) -> Build:
             B.add(f"NACELLE_{tag}", nac, "shell")
         B.hw["M3 heat-set insert"] += 4
         if want(f"MOTOR_MOUNT_{tag}"):
-            plate = cyl(P(MOUNT_FACE, y, MOTOR_Z), P(MOUNT_FACE + MOUNT_T, y, MOTOR_Z), 2 * rn)
+            plate = cyl(P(mount_face, y, MOTOR_Z), P(mount_face + MOUNT_T, y, MOTOR_Z), 2 * rn)
             plate -= B.f(
-                "wiring", cyl(P(MOUNT_FACE - 1, y, MOTOR_Z), P(MOUNT_FACE + MOUNT_T + 1, y, MOTOR_Z), 10.0)
+                "wiring", cyl(P(mount_face - 1, y, MOTOR_Z), P(mount_face + MOUNT_T + 1, y, MOTOR_Z), 10.0)
             )
             for dy, dz in MOTOR_HOLES:
                 plate -= B.f(
                     "screw",
                     cyl(
-                        P(MOUNT_FACE - 1, y + dy, MOTOR_Z + dz),
-                        P(MOUNT_FACE + MOUNT_T + 1, y + dy, MOTOR_Z + dz),
+                        P(mount_face - 1, y + dy, MOTOR_Z + dz),
+                        P(mount_face + MOUNT_T + 1, y + dy, MOTOR_Z + dz),
                         M3_CLEAR,
                     ),
                 )
                 plate -= B.f(
                     "screw",
                     cyl(
-                        P(MOUNT_FACE + 3, y + dy, MOTOR_Z + dz),
-                        P(MOUNT_FACE + MOUNT_T + 1, y + dy, MOTOR_Z + dz),
+                        P(mount_face + 3, y + dy, MOTOR_Z + dz),
+                        P(mount_face + MOUNT_T + 1, y + dy, MOTOR_Z + dz),
                         M3_HEAD,
                     ),
                 )
@@ -670,31 +671,31 @@ def build(data, only=None) -> Build:
                 plate -= B.f(
                     "screw",
                     cyl(
-                        P(MOUNT_FACE - 1, y + dy, MOTOR_Z + dz),
-                        P(MOUNT_FACE + MOUNT_T + 1, y + dy, MOTOR_Z + dz),
+                        P(mount_face - 1, y + dy, MOTOR_Z + dz),
+                        P(mount_face + MOUNT_T + 1, y + dy, MOTOR_Z + dz),
                         M3_CLEAR,
                     ),
                 )
                 plate -= B.f(
                     "screw",
                     cyl(
-                        P(MOUNT_FACE - 1, y + dy, MOTOR_Z + dz),
-                        P(MOUNT_FACE + 2.5, y + dy, MOTOR_Z + dz),
+                        P(mount_face - 1, y + dy, MOTOR_Z + dz),
+                        P(mount_face + 2.5, y + dy, MOTOR_Z + dz),
                         M3_HEAD,
                     ),
                 )
             plate -= B.f(
                 "wiring",
-                slab(MOUNT_FACE - 1, MOUNT_FACE + MOUNT_T + 1, y - 4, y + 4, MOTOR_Z - 23, MOTOR_Z - 13),
+                slab(mount_face - 1, mount_face + MOUNT_T + 1, y - 4, y + 4, MOTOR_Z - 23, MOTOR_Z - 13),
             )
             B.add(f"MOTOR_MOUNT_{tag}", plate, "petg")
         B.hw["M3x6 socket head (motor to plate)"] += 4
         B.hw["M3x10 socket head (plate to nacelle)"] += 4
-        hub = MOUNT_FACE - MOTOR_L
+        hub = mount_face - MOTOR_L
         if want(f"REF_MOTOR_{tag}"):
             B.add(
                 f"REF_MOTOR_{tag}",
-                cyl(P(MOUNT_FACE, y, MOTOR_Z), P(hub, y, MOTOR_Z), MOTOR_D)
+                cyl(P(mount_face, y, MOTOR_Z), P(hub, y, MOTOR_Z), MOTOR_D)
                 + cyl(P(hub, y, MOTOR_Z), P(hub - 14, y, MOTOR_Z), 3.17),
                 "ref",
             )
@@ -757,19 +758,20 @@ def shape(data) -> dict:
         return Section(W["airfoil"], y, xle, c, W.get("z", 0.0), W.get("incidence_deg", 0.0))
 
     stab, fin = tail_sections(S, F)
-    n0, n1, rn, taper, r_end = NAC[0], xle + NAC[1], NAC[2], xle + NAC[3], NAC[4]
+    mount_face = xle - MOUNT_AHEAD
+    n0, n1, rn, taper, r_end = xle + NAC[0], xle + NAC[1], NAC[2], xle + NAC[3], NAC[4]
     prof = []
     for i in range(25):
         s = n0 + (n1 - n0) * i / 24
         r = rn if s <= taper else rn - (rn - r_end) * ((s - taper) / (n1 - taper)) ** 1.5
         prof.append((s, r))
-    hub = MOUNT_FACE - MOTOR_L
+    hub = mount_face - MOTOR_L
     nacelles, motors, spinners, props = [], [], [], []
     for sy in (1, -1):
         y = sy * MOTOR_Y
         nacelles.append(revolve_profile(prof, y=y, z=MOTOR_Z))
-        nacelles.append(cyl(P(MOUNT_FACE, y, MOTOR_Z), P(n0 + 0.5, y, MOTOR_Z), 2 * rn))
-        motors.append(cyl(P(MOUNT_FACE + 0.5, y, MOTOR_Z), P(hub, y, MOTOR_Z), MOTOR_D))
+        nacelles.append(cyl(P(mount_face, y, MOTOR_Z), P(n0 + 0.5, y, MOTOR_Z), 2 * rn))
+        motors.append(cyl(P(mount_face + 0.5, y, MOTOR_Z), P(hub, y, MOTOR_Z), MOTOR_D))
         spinners.append(
             spinner(hub - 4, SPINNER_D, SPINNER_L, y=y, z=MOTOR_Z)
             + cyl(P(hub - 4.5, y, MOTOR_Z), P(hub + 0.5, y, MOTOR_Z), 10.0)

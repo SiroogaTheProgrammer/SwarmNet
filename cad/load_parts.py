@@ -4,7 +4,7 @@ Blender. Run inside Blender:
 or from the Python console / MCP: exec(open(p).read(), {"__file__": p, "CODE": "STX"}).
 
 Collections (prefixed with the code):
-- <CODE>_parts: printed parts, see-through (LW-PLA off-white, PETG orange).
+- <CODE>_parts: printed parts, see-through (PLA off-white, PETG orange).
 - <CODE>_bought: carbon (black), servos (blue), motors (grey), props (dark grey).
 - <CODE>_holes: every hole, slot and pocket, coloured by purpose (features/legend.json).
 - <CODE>_legend: what each hole colour means, as text beside the plane.
