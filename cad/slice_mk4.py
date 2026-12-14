@@ -10,6 +10,8 @@ Needs PrusaSlicer (flatpak install --user flathub com.prusa3d.PrusaSlicer) and a
 
 Every part is placed in the orientation it should print in (see ORIENT): wing panels standing
 on their root rib, fuselage sections on their cut face, tail surfaces on their flat hinge face.
+A build may override the family and orientation per part in print/kinds.json (written by
+airframe.finish): spiral-vase sections, glued-in fittings.
 Supports are off except where SUPPORT says. The minis print upright in PLA at 100 % infill
 on organic supports from the bed (none inside the closed fuselage void). The LW-PLA settings
 are a starting point taken from published LW-PLA guidance: run a temperature and flow
@@ -20,6 +22,7 @@ Times are PrusaSlicer's estimates; the MK4 is usually within a few percent of th
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import re
 import struct
@@ -70,6 +73,14 @@ STRONG = {
     "top-solid-layers": 5,
     "bottom-solid-layers": 4,
 }
+VASE = {  # one continuous line per layer: no travel, so no strings and nothing to snag
+    "spiral-vase": True,
+    "perimeters": 1,
+    "fill-density": "0%",
+    "top-solid-layers": 0,
+    "bottom-solid-layers": 0,  # open ends: the sections are tubes
+    "external-perimeter-extrusion-width": 0.5,  # airframe.VASE_W
+}
 MINI = {
     "perimeters": 2,
     "fill-density": "100%",
@@ -83,10 +94,15 @@ FAMILIES = {
     "surface": ("0.20mm STRUCTURAL @MK4IS 0.4", "Generic PLA @PGIS", LWPLA, SURFACE),
     "petg": ("0.20mm STRUCTURAL @MK4IS 0.4", "Prusament PETG @PGIS", PETG, STRONG),
     "mini": ("0.15mm SPEED @MK4IS 0.4", "Generic PLA @PGIS", {}, MINI),
+    "vase": ("0.20mm STRUCTURAL @MK4IS 0.4", "Generic PLA @PGIS", LWPLA, VASE),
 }
+KIND_FAMILY = {"vase": "vase", "shell": "shell", "solid": "surface", "petg": "petg", "pla": "mini"}
 
 
-def family(name: str) -> str:
+def family(name: str, kinds: dict | None = None) -> str:
+    """From the build's print/kinds.json when it lists the part, else from the name."""
+    if kinds and name in kinds:
+        return KIND_FAMILY[kinds[name]["kind"]]
     if name.endswith("_mini"):
         return "mini"
     if name.startswith(("HORN", "MOTOR_MOUNT")):
@@ -115,7 +131,9 @@ ORIENT = {
 SUPPORT = {"FIN"}  # parts that need supports from the bed
 
 
-def orient(name: str) -> dict:
+def orient(name: str, kinds: dict | None = None) -> dict:
+    if kinds and (kinds.get(name) or {}).get("orient") is not None:
+        return kinds[name]["orient"]
     return next((v for k, v in ORIENT.items() if name.startswith(k)), {})
 
 
@@ -241,9 +259,9 @@ def fmt(sec: int) -> str:
     return f"{h}h {m:02d}m"
 
 
-def slice_part(stl: Path, gdir: Path, dd: Path, keep: bool = False) -> dict:
+def slice_part(stl: Path, gdir: Path, dd: Path, keep: bool = False, kinds: dict | None = None) -> dict:
     name = stl.stem
-    fam = family(name)
+    fam = family(name, kinds)
     print_p, fil_p, fil_over, over = FAMILIES[fam]
     out = gdir / f"{name}.gcode"
     args = slicer() + [
@@ -257,7 +275,7 @@ def slice_part(stl: Path, gdir: Path, dd: Path, keep: bool = False) -> dict:
         str(out),
     ]
     placed = gdir / f"{name}.placed.stl"
-    size = place(stl, placed, orient(name))
+    size = place(stl, placed, orient(name, kinds))
     if any(size[k] > BED[k] for k in range(3)):
         return {
             "name": name,
@@ -268,7 +286,9 @@ def slice_part(stl: Path, gdir: Path, dd: Path, keep: bool = False) -> dict:
         opts["support-material"] = name in SUPPORT
         if name in SUPPORT:
             opts["support-material-buildplate-only"] = True
-    opts["brim-width"] = {"surface": 5, "mini": 3}.get(fam, 0)  # tall thin parts on a small footprint
+    opts["brim-width"] = {"surface": 5, "mini": 3, "vase": 8}.get(
+        fam, 0
+    )  # tall thin parts on a small footprint
     for k, v in opts.items():
         if isinstance(v, bool):  # PrusaSlicer booleans are --name / --no-name
             args.append(f"--{k}" if v else f"--no-{k}")
@@ -316,6 +336,8 @@ def main(argv=None) -> int:
         rev = HERE / code.lower() / "out" / args.rev if args.rev else revs[-1]
         stls = sorted((rev / "print").glob("*.stl"))
         title, script = f"{code} {rev.name}", f"cad/{code.lower()}/parts.py"
+    kinds_file = rev / "print" / "kinds.json"
+    kinds = json.loads(kinds_file.read_text()) if kinds_file.exists() else {}
     gdir = rev / "gcode"
     gdir.mkdir(exist_ok=True)
     dd = datadir(rev)
@@ -323,7 +345,7 @@ def main(argv=None) -> int:
         stls = [s for s in stls if s.stem in args.only]
     rows = []
     for stl in stls:
-        r = slice_part(stl, gdir, dd, args.keep_gcode)
+        r = slice_part(stl, gdir, dd, args.keep_gcode, kinds)
         rows.append(r)
         if "error" in r:
             print(f"{r['name']:15s} FAILED: {r['error']}")
@@ -346,6 +368,7 @@ def main(argv=None) -> int:
         "surface": ("LW-PLA", "1 wall, 0 % infill"),
         "petg": ("PETG", "4 walls, 40 % gyroid"),
         "mini": ("PLA", "0.15 mm, 100 % infill, organic supports"),
+        "vase": ("LW-PLA", "spiral vase: one continuous line"),
     }
     for r in ok:
         mat, how = label[r["family"]]
