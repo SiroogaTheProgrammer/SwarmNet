@@ -34,8 +34,8 @@ int main(int argc, char *argv[]) {
     pal.setColor(QPalette::Text, theme::kBone);
     pal.setColor(QPalette::Button, theme::kPanel);
     pal.setColor(QPalette::ButtonText, theme::kBone);
-    pal.setColor(QPalette::Highlight, theme::kAcid);
-    pal.setColor(QPalette::HighlightedText, theme::kVoid);
+    pal.setColor(QPalette::Highlight, QColor(255, 255, 255, 32));
+    pal.setColor(QPalette::HighlightedText, theme::kBone);
     pal.setColor(QPalette::ToolTipBase, theme::kPanel);
     pal.setColor(QPalette::ToolTipText, theme::kBone);
     pal.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(0x4A, 0x50, 0x56));
@@ -52,26 +52,31 @@ int main(int argc, char *argv[]) {
     QCommandLineOption demoOpt(QStringLiteral("demo-login"), QStringLiteral("Log in from a demo-users file"), QStringLiteral("file"));
     QCommandLineOption roleOpt(QStringLiteral("role"), QStringLiteral("Demo role (commander, operator, viewer)"),
                                QStringLiteral("role"), QStringLiteral("commander"));
-    QCommandLineOption tabOpt(QStringLiteral("tab"), QStringLiteral("Open this area: 0 home, 1 operations, 2 simulator, 3 testing, 4 code, 5 field, 6 design"), QStringLiteral("n"), QStringLiteral("0"));
+    QCommandLineOption tabOpt(QStringLiteral("tab"), QStringLiteral("Open this area: 0 home, 1 design, 2 code, 3 simulate & test, 4 operations, 5 field"), QStringLiteral("n"), QStringLiteral("0"));
     QCommandLineOption shotOpt(QStringLiteral("screenshot"), QStringLiteral("Save a screenshot and quit"), QStringLiteral("png"));
     QCommandLineOption afterOpt(QStringLiteral("after"), QStringLiteral("Seconds before the screenshot"), QStringLiteral("s"), QStringLiteral("6"));
     QCommandLineOption truthOpt(QStringLiteral("truth"), QStringLiteral("Start in the simulation-truth view"));
     QCommandLineOption selectOpt(QStringLiteral("select"), QStringLiteral("Select these drones (comma-separated ids)"), QStringLiteral("ids"));
     QCommandLineOption imageryOpt(QStringLiteral("imagery"), QStringLiteral("Map imagery: none, sim or satellite"), QStringLiteral("layer"));
     QCommandLineOption analyseOpt(QStringLiteral("analyse"), QStringLiteral("Open Design → Aerodynamics and analyse this model"), QStringLiteral("code"));
-    QCommandLineOption designTabOpt(QStringLiteral("design-tab"), QStringLiteral("Open Design on this tab: 0 models, 1 units, 2 aerodynamics, 3 history"), QStringLiteral("n"));
+    QCommandLineOption synthOpt(QStringLiteral("synth"), QStringLiteral("Open Design → Synthesize and run with these CLI args"), QStringLiteral("args"));
+    QCommandLineOption cadOpt(QStringLiteral("cad"), QStringLiteral("Open Design → 3D · CAD for this model"), QStringLiteral("code"));
+    QCommandLineOption designTabOpt(QStringLiteral("design-tab"), QStringLiteral("Open Design on this tab: 0 models, 1 units, 2 aerodynamics, 3 history, 4 synthesize, 5 cad, 6 balance, 7 electronics"), QStringLiteral("n"));
+    QCommandLineOption reduceMotionOpt(QStringLiteral("reduce-motion"), QStringLiteral("Disable background liquid and UI transition animations"));
     QCommandLineOption sizeOpt(QStringLiteral("size"), QStringLiteral("Window size, e.g. 1280x720 (also prints the minimum size)"), QStringLiteral("WxH"));
     QCommandLineOption termOpt(QStringLiteral("terminal"), QStringLiteral("Run these terminal commands at start (; separates)"), QStringLiteral("commands"));
     QCommandLineOption agentUrlOpt(QStringLiteral("agent-url"), QStringLiteral("Local model server (OpenAI-compatible), e.g. http://127.0.0.1:11434"), QStringLiteral("url"));
     QCommandLineOption agentModelOpt(QStringLiteral("agent-model"), QStringLiteral("Model name on that server"), QStringLiteral("name"));
     QCommandLineOption askOpt(QStringLiteral("ask"), QStringLiteral("Switch the terminal to agent mode and ask this"), QStringLiteral("text"));
     QCommandLineOption typeOpt(QStringLiteral("type"), QStringLiteral("Put this in the console's input line (not run)"), QStringLiteral("text"));
-    cli.addOptions({connectOpt, demoOpt, roleOpt, tabOpt, shotOpt, afterOpt, truthOpt, selectOpt, imageryOpt, analyseOpt, designTabOpt, sizeOpt,
-                    termOpt, agentUrlOpt, agentModelOpt, askOpt, typeOpt});
+    cli.addOptions({connectOpt, demoOpt, roleOpt, tabOpt, shotOpt, afterOpt, truthOpt, selectOpt, imageryOpt, analyseOpt, synthOpt, cadOpt,
+                    designTabOpt, reduceMotionOpt, sizeOpt, termOpt, agentUrlOpt, agentModelOpt, askOpt, typeOpt});
     cli.process(app);
 
+    if (cli.isSet(reduceMotionOpt)) theme::setReducedMotion(true);
     MainWindow w;
     w.show();
+    if (cli.isSet(reduceMotionOpt)) w.setReducedMotion(true, false);
     if (cli.isSet(demoOpt))
         w.autoDemoLogin(QUrl(cli.value(connectOpt).isEmpty() ? QStringLiteral("http://127.0.0.1:8766/") : cli.value(connectOpt)),
                         cli.value(demoOpt), cli.value(roleOpt));
@@ -95,6 +100,8 @@ int main(int argc, char *argv[]) {
     if (cli.isSet(termOpt) || cli.isSet(askOpt) || cli.isSet(agentUrlOpt) || cli.isSet(agentModelOpt) || cli.isSet(typeOpt))
         w.runStartup(cli.value(termOpt), QUrl(cli.value(agentUrlOpt)), cli.value(agentModelOpt), cli.value(askOpt), cli.value(typeOpt));
     if (cli.isSet(analyseOpt)) w.analyse(cli.value(analyseOpt));
+    if (cli.isSet(synthOpt)) w.synthesize(cli.value(synthOpt));
+    if (cli.isSet(cadOpt)) w.openCad(cli.value(cadOpt));
     if (cli.isSet(shotOpt)) w.screenshotLater(cli.value(shotOpt), int(cli.value(afterOpt).toDouble() * 1000));
     return app.exec();
 }

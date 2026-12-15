@@ -237,9 +237,14 @@ def _build(cls, raw: dict, where: str, **fixed):
 
 
 def load_model(path: Path) -> Model:
-    raw = tomllib.loads(path.read_text())
+    return model_from_toml(path.read_text(), str(path))
+
+
+def model_from_toml(text: str, where: str = "<model>") -> Model:
+    """A model from the text of a revision file (what ``load_model`` reads from disk): the app
+    sends edited text this way to re-mesh and re-analyse it before anything is saved."""
+    raw = tomllib.loads(text)
     head = dict(raw.get("model", {}))
-    where = str(path)
     surfaces = tuple(_build(Surface, s, f"{where} [[surface]]") for s in raw.get("surface", []))
     masses = tuple(_build(MassItem, m, f"{where} [[mass]]") for m in raw.get("mass", []))
     comps = tuple(_build(Component, c, f"{where} [[component]]") for c in raw.get("component", []))
@@ -260,7 +265,7 @@ def load_model(path: Path) -> Model:
         lift_rotors=lift,
         fuselage=fus,
         extensions=exts,
-        path=where,
+        path=where if where != "<model>" else "",
     )
 
 

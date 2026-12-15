@@ -4,9 +4,11 @@
 // by `python -m swarmnet.design` (the same code the simulator and tests use); files live in fleet/.
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
+#include <QTimer>
 #include <QWidget>
 
 class QComboBox;
@@ -22,6 +24,9 @@ class QTabWidget;
 class QTableWidget;
 class QTextBrowser;
 class ChartView;
+class CadStudio;
+class BalanceBench;
+class ElectronicsBench;
 class PlanformView;
 class Plate;
 class TimelineView;
@@ -34,8 +39,13 @@ public:
     void refresh();  // re-read fleet/
     void showTab(int index);
     void analyseModel(const QString &codename, int revision = 0);
+    void runSynthArgs(const QString &cliArgs);
     int modelCount() const;
     int unitCount() const;
+    // DESIGN → 3D · CAD on a fleet model (the `--cad CODE` start option and "open in 3D").
+    void openCad(const QString &codename, int revision = 0);
+    void openBalance(const QString &codename);
+    void openElectronics(const QString &codename);
 
 signals:
     void editFile(const QString &path);  // open a fleet file in the code editor
@@ -53,7 +63,9 @@ private:
     void runAnalysis();
     void fillAeroRevisions(const QString &codename);
     void runSynth();
+    void startSynthProcess(const QStringList &args, const QString &label);
     void stopSynth();
+    void updateSynthElapsed();
     void handleSynthStderr();
     void showSynthResults(const QJsonObject &root);
     void showSynthDetail(int row);
@@ -68,6 +80,13 @@ private:
     QJsonObject list_;  // `list --json`
     QJsonObject shownModel_;
     QTabWidget *tabs_;
+    CadStudio *cad_ = nullptr;
+    int cadTab_ = -1;
+    BalanceBench *balance_ = nullptr;
+    int balanceTab_ = -1;
+    ElectronicsBench *electronics_ = nullptr;
+    int electronicsTab_ = -1;
+    QPushButton *synthCadBtn_ = nullptr;
     // models
     QListWidget *models_;
     QComboBox *modelRev_;
@@ -108,6 +127,7 @@ private:
     QPushButton *synthRunBtn_ = nullptr;
     QPushButton *synthStopBtn_ = nullptr;
     QProgressBar *synthProgress_ = nullptr;
+    QLabel *synthMeta_ = nullptr;
     QLabel *synthStatus_ = nullptr;
     Plate *synthPlate_ = nullptr;
     QLabel *synthHead_ = nullptr;
@@ -121,8 +141,12 @@ private:
     QByteArray synthOutBuf_;
     QByteArray synthErrBuf_;
     QStringList synthErrTail_;
+    QElapsedTimer synthClock_;
+    QTimer synthTick_;
     int synthTotalTicks_ = 0;
     int synthDoneTicks_ = 0;
+    int synthFamiliesTotal_ = 0;
+    int synthFamiliesDone_ = 0;
     QJsonArray synthRanking_;
     QString synthWrittenCode_;
     int synthWrittenRev_ = 0;

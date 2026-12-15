@@ -82,8 +82,28 @@ private slots:
         QCOMPARE(Agent::toCommand(QStringLiteral("decide_task"), QJsonObject{{"task", 3}, {"approve", false}}), QStringLiteral("reject 3"));
         QCOMPARE(Agent::toCommand(QStringLiteral("show"), QJsonObject{{"area", "ops"}, {"layer", "satellite"}}), QStringLiteral("area ops; layer satellite"));
         QCOMPARE(Agent::toCommand(QStringLiteral("analyse_model"), QJsonObject{{"codename", "FWX"}, {"revision", 1}}), QStringLiteral("analyse FWX rev 1"));
+        QCOMPARE(Agent::toCommand(QStringLiteral("balance_model"), QJsonObject{{"target", "TWX"}, {"target_margin_pct", 12}}),
+                 QStringLiteral("balance TWX target 12"));
+        QVERIFY(Agent::toCommand(QStringLiteral("balance_model"), QJsonObject{{"target", "TWX; lost D11"}}).isEmpty());  // reject injection
+        QCOMPARE(Agent::toCommand(QStringLiteral("open_cad"), QJsonObject{{"codename", "flx"}}), QStringLiteral("cad FLX"));
+        QVERIFY(Agent::toCommand(QStringLiteral("open_cad"), QJsonObject{{"codename", "bad;code"}}).isEmpty());
+        const QJsonObject synth{{"family", "flying_wing"}, {"payload_kg", 0.5}, {"endurance_min", 60}, {"max_span_m", 1.8}, {"write_code", "fws"}};
+        QCOMPARE(Agent::toCommand(QStringLiteral("synthesize_aircraft"), synth),
+                 QStringLiteral("synth family flying_wing payload 0.5 endurance 60 span 1.8 write FWS"));
+        QVERIFY(Agent::toCommand(QStringLiteral("synthesize_aircraft"), QJsonObject{{"family", "flying_wing"}, {"payload_kg", 0.5}}).isEmpty());  // no endurance/range
+        const QJsonObject bld{{"config", "v_tail"}, {"codename", "vtl"}, {"span_m", 2.2}, {"payload_kg", 0.6}, {"material", "composite"}};
+        QCOMPARE(Agent::toCommand(QStringLiteral("build_aircraft"), bld),
+                 QStringLiteral("build config v_tail code VTL span 2.2 payload 0.6 material composite"));
+        QVERIFY(Agent::toCommand(QStringLiteral("build_aircraft"), QJsonObject{{"config", "ufo"}, {"codename", "VTL"}, {"span_m", 2.0}}).isEmpty());
+        QCOMPARE(Agent::toCommand(QStringLiteral("flight_test"), QJsonObject{{"target", "TWX"}, {"alt_m", 500}}),
+                 QStringLiteral("flighttest TWX alt 500"));
+        QVERIFY(Agent::toCommand(QStringLiteral("flight_test"), QJsonObject{{"target", "TWX; lost D11"}}).isEmpty());
+        const QJsonObject elec{{"target", "QPX"}, {"autopilot", "ardupilot"}, {"redundancy", "dual"}, {"export", true}};
+        QCOMPARE(Agent::toCommand(QStringLiteral("generate_electronics"), elec),
+                 QStringLiteral("electronics QPX autopilot ardupilot redundancy dual export"));
+        QVERIFY(Agent::toCommand(QStringLiteral("generate_electronics"), QJsonObject{{"target", "QPX; lost D11"}}).isEmpty());
         QVERIFY(Agent::toCommand(QStringLiteral("format_disk"), {}).isEmpty());  // unknown tools do nothing
-        QCOMPARE(Agent::tools().size(), 10);
+        QCOMPARE(Agent::tools().size(), 16);
     }
 };
 
