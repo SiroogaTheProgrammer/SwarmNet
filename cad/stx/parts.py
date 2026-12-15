@@ -212,7 +212,7 @@ def build(data, only=None) -> Build:
     main_hole = B.f("carbon", cyl((mp[0], -half, mp[2]), (mp[0], half, mp[2]), MAIN_SPAR[1] + ROD_FIT))
     rear_hole = B.f("carbon", cyl((rp[0], -half + 5, rp[2]), (rp[0], half - 5, rp[2]), REAR_ROD[1] + ROD_FIT))
     B.carbon += [
-        ("wing main spar (one piece)", f"tube {MAIN_SPAR[1]:.0f}x4", W["span"]),
+        ("wing main spar (one piece)", f"tube {MAIN_SPAR[1]:.0f}x{MAIN_SPAR[1] - 2:.0f}", W["span"]),
         ("wing rear rod", f"rod {REAR_ROD[1]:.0f}", W["span"] - 10),
     ]
     wing_env = loft([wsec(-half), wsec(half)])
@@ -524,7 +524,8 @@ def build(data, only=None) -> Build:
         spin = spinner(hub - 4, SPINNER_D, SPINNER_L)
         B.add("REF_PROP", spin + prop(P(hub - 8, 0, 0), 1, PROP_D, PROP_PITCH, shaft=5.0), "ref")
     B.hw["2212 1400 kV motor + 30 A ESC (3S)"] += 1
-    B.hw["6x4 prop + 25 mm spinner (spares: it takes the landings)"] += 1
+    prop_name = f"{PROP_D / 25.4:.0f}x{PROP_PITCH / 25.4:.0f}"
+    B.hw[f"{prop_name} prop + {SPINNER_D:.0f} mm spinner (spares: it takes the landings)"] += 1
 
     # ---------------- carbon as reference solids (clearance check)
     def refrod(name, p0, p1, d):
