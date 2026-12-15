@@ -6,6 +6,8 @@
     python -m swarmnet.design history KST        # revisions and what changed
     python -m swarmnet.design unit KST-01        # a unit and its logbook
     python -m swarmnet.design analyse KST        # vortex-lattice + performance report
+    python -m swarmnet.design mesh KST --json     # full 3-D model: parts, edges, markers
+    python -m swarmnet.design mesh KST --stl kst.stl   (or --obj / --gltf PATH)
     python -m swarmnet.design synth --family flying_wing --payload 0.5 --endurance 60
                                                  # optimal airframe for a mission (synth --help)
 
@@ -18,11 +20,12 @@ import argparse
 import dataclasses
 import json
 import sys
+import tomllib
 from pathlib import Path
 
 from . import airfoils
 from .checks import CORE_NEEDS, check_fleet, check_model, diff_models, extension_requirements
-from .model import Fleet, Model
+from .model import Fleet, Model, model_from_toml
 from .performance import analyse, summary_lines
 
 DEFAULT_FLEET = Path(__file__).resolve().parents[3] / "fleet"
@@ -53,18 +56,75 @@ def _model_json(m: Model) -> dict:
     return d
 
 
+def _mesh(m: Model, a: argparse.Namespace) -> int:
+    from . import geometry
+
+    parts = geometry.build(m)
+    wrote = []
+    for path, data in (
+        (a.obj, lambda: geometry.to_obj(parts)),
+        (a.gltf, lambda: geometry.to_gltf(parts, m.codename)),
+    ):
+        if path:
+            path.write_text(data())
+            wrote.append(str(path))
+    if a.stl:
+        a.stl.write_bytes(geometry.to_stl(parts))
+        wrote.append(str(a.stl))
+    if a.json:
+        d = geometry.mesh(m)
+        if a.analyse:
+            try:
+                r = analyse(m, a.alt)
+                st, p = r["stability"], r["performance"]
+                d["markers"]["np"] = [round(st["x_np"], 5), 0.0, 0.0]
+                d["analysis"] = {
+                    "static_margin": st["static_margin"],
+                    "x_np": st["x_np"],
+                    "cg_range": st["cg_range"],
+                    "v_stall": p["v_stall"],
+                    "ld_max": p["ld_max"],
+                    "endurance_min": p["endurance_min"],
+                    "range_km": p["range_km"],
+                    "trim_v": r["trim"]["v"],
+                    "warnings": r["warnings"],
+                }
+            except (ValueError, ZeroDivisionError) as e:
+                d["analysis"] = {"error": str(e)}
+        d["mass_kg"] = m.mass_kg
+        d["findings"] = [dataclasses.asdict(f) for f in check_model(m) if f.level == "error"]
+        print(json.dumps(d))
+    else:
+        st = geometry.mesh(m)["stats"]
+        print(
+            f"{m.codename} rev {m.revision}: {st['parts']} parts, {st['triangles']} triangles, "
+            f"{'closed' if st['closed'] else 'NOT closed'}, wetted {st['wetted_area_m2']:.3f} m2, "
+            f"overall {' x '.join(f'{v:.3f}' for v in st['overall_m'])} m"
+        )
+        for w in wrote:
+            print(f"wrote {w}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="python -m swarmnet.design",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("command", choices=("list", "check", "show", "history", "unit", "analyse", "airfoils"))
+    ap.add_argument(
+        "command", choices=("list", "check", "show", "history", "unit", "analyse", "airfoils", "mesh")
+    )
     ap.add_argument("name", nargs="?", help="model code name or unit tail number")
     ap.add_argument("--rev", type=int, help="model revision (default: latest)")
     ap.add_argument("--alt", type=float, default=0.0, help="altitude for the analysis, m")
     ap.add_argument("--fleet", type=Path, default=DEFAULT_FLEET)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--stdin", action="store_true", help="read the model (revision-file TOML) from stdin")
+    ap.add_argument("--obj", type=Path, help="mesh: write a Wavefront OBJ")
+    ap.add_argument("--stl", type=Path, help="mesh: write a binary STL (millimetres)")
+    ap.add_argument("--gltf", type=Path, help="mesh: write a glTF 2.0 file (.gltf, buffer embedded)")
+    ap.add_argument("--analyse", action="store_true", help="mesh: add the neutral point and key numbers")
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "synth":
         from .synth.cli import main as synth_main
@@ -77,6 +137,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(obj, default=str) if a.json else "\n".join(text_lines))
 
     def pick() -> Model:
+        if a.stdin:
+            try:
+                return model_from_toml(sys.stdin.read())
+            except (ValueError, tomllib.TOMLDecodeError) as e:
+                raise SystemExit(f"model: {e}") from None
         if not a.name or a.name not in fleet.models:
             raise SystemExit(f"unknown model {a.name!r}; known: {', '.join(sorted(fleet.models)) or 'none'}")
         m = fleet.revision(a.name, a.rev) if a.rev else fleet.latest(a.name)
@@ -141,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
             [f"{f.level.upper():8} {f.where:14} {f.text}" for f in findings] or ["fleet OK"],
         )
         return 1 if any(f.level == "error" for f in findings) else 0
+    if a.command == "mesh":
+        return _mesh(pick(), a)
     if a.command == "show":
         m = pick()
         d = _model_json(m)

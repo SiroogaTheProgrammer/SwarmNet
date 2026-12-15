@@ -47,6 +47,7 @@ public:
     void autoDemoLogin(const QUrl &server, const QString &demoFile, const QString &role);
     void showTab(int index);  // 0 home, 1 operations, 2 simulator, 3 testing, 4 code, 5 field, 6 design
     void analyse(const QString &codename);  // Design → Aerodynamics for this model
+    void openCad(const QString &codename);  // Design → 3D · CAD for this model
     void showDesignTab(int index);           // 0 models, 1 units, 2 aerodynamics, 3 history
     QString layoutReport() const;            // minimum sizes of the strip and every area (sizing diagnostics)
     // Runs one terminal command line (`;` separates several); `done` gets its output text.

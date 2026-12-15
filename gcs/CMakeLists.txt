@@ -11,7 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network Test)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network Test OpenGL OpenGLWidgets)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 
 set(CORE_SOURCES
@@ -46,9 +46,11 @@ add_executable(swarmnet-gcs
     src/Workspace.cpp src/Workspace.h
     src/DesignArea.cpp src/DesignArea.h
     src/Terminal.cpp src/Terminal.h
+    src/Viewer3D.cpp src/Viewer3D.h
+    src/CadStudio.cpp src/CadStudio.h
     resources/resources.qrc
 )
-target_link_libraries(swarmnet-gcs PRIVATE gcs_core Qt6::Widgets)
+target_link_libraries(swarmnet-gcs PRIVATE gcs_core Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
 target_compile_options(swarmnet-gcs PRIVATE -Wall -Wextra)
 
 enable_testing()

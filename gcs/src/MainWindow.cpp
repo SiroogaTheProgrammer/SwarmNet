@@ -1046,6 +1046,11 @@ void MainWindow::analyse(const QString &codename) {
     design_->analyseModel(codename);
 }
 
+void MainWindow::openCad(const QString &codename) {
+    showTab(6);
+    design_->openCad(codename);
+}
+
 void MainWindow::screenshotLater(const QString &file, int afterMs) {
     QTimer::singleShot(afterMs, this, [this, file]() {
         grab().save(file);

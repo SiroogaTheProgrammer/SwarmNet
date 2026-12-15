@@ -1,5 +1,7 @@
 #include "DesignArea.h"
 
+#include "CadStudio.h"
+
 #include "Figures.h"
 #include "Paths.h"
 #include "Plate.h"
@@ -94,6 +96,10 @@ DesignArea::DesignArea(QWidget *parent) : QWidget(parent) {
     tabs_->addTab(buildAero(), tr("AERODYNAMICS"));
     tabs_->addTab(buildHistory(), tr("DESIGN HISTORY"));
     tabs_->addTab(buildSynth(), tr("SYNTHESIZE"));
+    cad_ = new CadStudio;
+    cad_->setFleetDir(fleetDir());
+    cadTab_ = tabs_->addTab(cad_, tr("3D · CAD"));
+    connect(cad_, &CadStudio::savedRevision, this, [this] { refresh(); });
     theme::sizeToCurrentPage(tabs_->findChild<QStackedWidget *>());
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
@@ -110,6 +116,11 @@ DesignArea::~DesignArea() {
 }
 
 void DesignArea::showTab(int index) { tabs_->setCurrentIndex(index); }
+
+void DesignArea::openCad(const QString &codename, int revision) {
+    tabs_->setCurrentIndex(cadTab_);
+    cad_->open(codename.trimmed().toUpper(), revision);
+}
 QString DesignArea::fleetDir() const { return paths::repoRoot() + QStringLiteral("/fleet"); }
 int DesignArea::modelCount() const { return int(list_.value(QStringLiteral("models")).toArray().size()); }
 int DesignArea::unitCount() const { return int(list_.value(QStringLiteral("units")).toArray().size()); }
@@ -137,6 +148,11 @@ void DesignArea::refresh() {
             historyModel_->addItem(code);
         }
         for (QComboBox *c : {aeroModel_, historyModel_}) c->blockSignals(false);
+        {
+            QStringList codes;
+            for (const QJsonValue &v : list_.value(QStringLiteral("models")).toArray()) codes << v.toObject().value(QStringLiteral("codename")).toString();
+            cad_->setModels(codes);
+        }
         units_->clear();
         for (const QJsonValue &v : list_.value(QStringLiteral("units")).toArray()) {
             const QJsonObject u = v.toObject();
@@ -896,6 +912,19 @@ QWidget *DesignArea::buildSynth() {
         if (!synthWrittenCode_.isEmpty()) analyseModel(synthWrittenCode_, synthWrittenRev_);
     });
 
+    synthCadBtn_ = cmdButton(tr("OPEN IN 3D"), "primary");
+    synthCadBtn_->setEnabled(false);
+    synthCadBtn_->setToolTip(tr("See the selected result as a full 3-D model, edit it live and save it"));
+    connect(synthCadBtn_, &QPushButton::clicked, this, [this]() {
+        const int row = synthRank_->currentRow();
+        if (row < 0 || row >= synthRanking_.size()) return;
+        const QJsonObject item = synthRanking_[row].toObject();
+        const QString toml = item.value(QStringLiteral("model_toml")).toString();
+        if (toml.isEmpty()) return;
+        tabs_->setCurrentIndex(cadTab_);
+        cad_->openText(toml, tr("synthesis #%1 (%2)").arg(row + 1).arg(item.value(QStringLiteral("family")).toString()));
+    });
+
     synthRank_ = new QTableWidget(0, 7);
     synthRank_->setHorizontalHeaderLabels({tr("#"), tr("FAMILY"), tr("AIRFOIL"), tr("MASS"), tr("ENDURANCE"), tr("CERTIFICATE"), tr("VLM CHECK")});
     synthRank_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -915,6 +944,7 @@ QWidget *DesignArea::buildSynth() {
     connect(synthRank_, &QTableWidget::itemSelectionChanged, this, [this]() {
         const int row = synthRank_->currentRow();
         if (row >= 0 && row < synthRanking_.size()) showSynthDetail(row);
+        synthCadBtn_->setEnabled(row >= 0 && row < synthRanking_.size() && !synthRanking_[row].toObject().value(QStringLiteral("model_toml")).toString().isEmpty());
     });
 
     synthPlan_ = new PlanformView;
@@ -937,6 +967,7 @@ QWidget *DesignArea::buildSynth() {
     top->addWidget(synthCode_);
     top->addWidget(synthWriteBtn_);
     top->addWidget(synthAeroBtn_);
+    top->addWidget(synthCadBtn_);
     synthPlate_->body()->addLayout(top);
     synthPlate_->body()->addWidget(rightSplit, 1);
 

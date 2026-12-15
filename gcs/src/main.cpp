@@ -59,6 +59,7 @@ int main(int argc, char *argv[]) {
     QCommandLineOption selectOpt(QStringLiteral("select"), QStringLiteral("Select these drones (comma-separated ids)"), QStringLiteral("ids"));
     QCommandLineOption imageryOpt(QStringLiteral("imagery"), QStringLiteral("Map imagery: none, sim or satellite"), QStringLiteral("layer"));
     QCommandLineOption analyseOpt(QStringLiteral("analyse"), QStringLiteral("Open Design → Aerodynamics and analyse this model"), QStringLiteral("code"));
+    QCommandLineOption cadOpt(QStringLiteral("cad"), QStringLiteral("Open Design → 3D · CAD on this model"), QStringLiteral("code"));
     QCommandLineOption designTabOpt(QStringLiteral("design-tab"), QStringLiteral("Open Design on this tab: 0 models, 1 units, 2 aerodynamics, 3 history"), QStringLiteral("n"));
     QCommandLineOption sizeOpt(QStringLiteral("size"), QStringLiteral("Window size, e.g. 1280x720 (also prints the minimum size)"), QStringLiteral("WxH"));
     QCommandLineOption termOpt(QStringLiteral("terminal"), QStringLiteral("Run these terminal commands at start (; separates)"), QStringLiteral("commands"));
@@ -66,7 +67,7 @@ int main(int argc, char *argv[]) {
     QCommandLineOption agentModelOpt(QStringLiteral("agent-model"), QStringLiteral("Model name on that server"), QStringLiteral("name"));
     QCommandLineOption askOpt(QStringLiteral("ask"), QStringLiteral("Switch the terminal to agent mode and ask this"), QStringLiteral("text"));
     QCommandLineOption typeOpt(QStringLiteral("type"), QStringLiteral("Put this in the console's input line (not run)"), QStringLiteral("text"));
-    cli.addOptions({connectOpt, demoOpt, roleOpt, tabOpt, shotOpt, afterOpt, truthOpt, selectOpt, imageryOpt, analyseOpt, designTabOpt, sizeOpt,
+    cli.addOptions({connectOpt, demoOpt, roleOpt, tabOpt, shotOpt, afterOpt, truthOpt, selectOpt, imageryOpt, analyseOpt, cadOpt, designTabOpt, sizeOpt,
                     termOpt, agentUrlOpt, agentModelOpt, askOpt, typeOpt});
     cli.process(app);
 
@@ -95,6 +96,7 @@ int main(int argc, char *argv[]) {
     if (cli.isSet(termOpt) || cli.isSet(askOpt) || cli.isSet(agentUrlOpt) || cli.isSet(agentModelOpt) || cli.isSet(typeOpt))
         w.runStartup(cli.value(termOpt), QUrl(cli.value(agentUrlOpt)), cli.value(agentModelOpt), cli.value(askOpt), cli.value(typeOpt));
     if (cli.isSet(analyseOpt)) w.analyse(cli.value(analyseOpt));
+    if (cli.isSet(cadOpt)) w.openCad(cli.value(cadOpt));
     if (cli.isSet(shotOpt)) w.screenshotLater(cli.value(shotOpt), int(cli.value(afterOpt).toDouble() * 1000));
     return app.exec();
 }

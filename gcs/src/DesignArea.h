@@ -22,6 +22,7 @@ class QTabWidget;
 class QTableWidget;
 class QTextBrowser;
 class ChartView;
+class CadStudio;
 class PlanformView;
 class Plate;
 class TimelineView;
@@ -36,6 +37,8 @@ public:
     void analyseModel(const QString &codename, int revision = 0);
     int modelCount() const;
     int unitCount() const;
+    // DESIGN → 3D · CAD on a fleet model (the `--cad CODE` start option and "open in 3D").
+    void openCad(const QString &codename, int revision = 0);
 
 signals:
     void editFile(const QString &path);  // open a fleet file in the code editor
@@ -68,6 +71,9 @@ private:
     QJsonObject list_;  // `list --json`
     QJsonObject shownModel_;
     QTabWidget *tabs_;
+    CadStudio *cad_ = nullptr;
+    int cadTab_ = -1;
+    QPushButton *synthCadBtn_ = nullptr;
     // models
     QListWidget *models_;
     QComboBox *modelRev_;

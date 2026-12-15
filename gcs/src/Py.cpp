@@ -4,11 +4,17 @@
 
 #include <QPointer>
 #include <QProcess>
+#include <utility>
 
 namespace py {
 
 void json(QObject *owner, const QString &module, const QStringList &args,
           std::function<void(const QJsonDocument &, const QString &)> done) {
+    jsonInput(owner, module, args, QByteArray(), std::move(done));
+}
+
+QObject *jsonInput(QObject *owner, const QString &module, const QStringList &args, const QByteArray &input,
+                   std::function<void(const QJsonDocument &, const QString &)> done) {
     auto *proc = new QProcess(owner);
     proc->setWorkingDirectory(paths::repoRoot());
     QPointer<QObject> guard(owner);
@@ -33,6 +39,9 @@ void json(QObject *owner, const QString &module, const QStringList &args,
         done({}, QStringLiteral("cannot start %1").arg(paths::python()));
     });
     proc->start(paths::python(), QStringList{QStringLiteral("-m"), module} + args + QStringList{QStringLiteral("--json")});
+    if (!input.isEmpty()) proc->write(input);
+    proc->closeWriteChannel();
+    return proc;
 }
 
 }  // namespace py
