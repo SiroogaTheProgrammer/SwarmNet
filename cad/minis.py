@@ -34,7 +34,7 @@ from airframe import PLA_DENSITY, Section, cyl, fuse, load, revolve_profile, sla
 ROOT = Path(__file__).resolve().parents[1]
 HERE = Path(__file__).resolve().parent
 
-SCALE = {"TWX": 8.0, "STX": 2.5}  # full size / mini: both come out at 200 mm span
+SCALE = {"TWX": 8.0, "STX": 4.0}  # full size / mini: both come out at 200 mm span
 MIN_T = 1.6  # mm in the mini: prop blades
 SHOT_DENSITY = 4.5  # g/cm3: 4.5 mm steel BBs poured in (7.8 g/cm3 at ~58 % packing)
 LEAD_DENSITY = 6.6  # g/cm3: lead fishing shot poured in (11.3 at ~58 %)
