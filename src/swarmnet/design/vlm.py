@@ -28,6 +28,8 @@ from .model import Model, Surface
 
 Vec = tuple[float, float, float]
 FOUR_PI = 4.0 * math.pi
+VORTEX_CORE = 0.01  # core radius between different surfaces, fraction of the reference chord: just
+# enough to bound a wake leg passing through another surface, too small to weaken a junction (winglets)
 
 
 def _add(a: Vec, b: Vec) -> Vec:
@@ -55,8 +57,9 @@ def _unit(a: Vec) -> Vec:
     return (a[0] / n, a[1] / n, a[2] / n)
 
 
-def _segment(p: Vec, p1: Vec, p2: Vec) -> Vec:
-    """Velocity at ``p`` induced by a straight vortex segment p1 -> p2 of unit strength."""
+def _segment(p: Vec, p1: Vec, p2: Vec, core: float = 0.0) -> Vec:
+    """Velocity at ``p`` induced by a straight vortex segment p1 -> p2 of unit strength. With a
+    ``core`` radius the 1/d singularity is smoothed to d / (d^2 + core^2) (a Lamb-like core)."""
     r1x, r1y, r1z = p[0] - p1[0], p[1] - p1[1], p[2] - p1[2]
     r2x, r2y, r2z = p[0] - p2[0], p[1] - p2[1], p[2] - p2[2]
     cx, cy, cz = r1y * r2z - r1z * r2y, r1z * r2x - r1x * r2z, r1x * r2y - r1y * r2x
@@ -66,6 +69,8 @@ def _segment(p: Vec, p1: Vec, p2: Vec) -> Vec:
     if c2 < 1e-12 or r1 < 1e-9 or r2 < 1e-9:  # on the segment's line: no self-induction
         return (0.0, 0.0, 0.0)
     r0x, r0y, r0z = p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]
+    if core:
+        c2 += core * core * (r0x * r0x + r0y * r0y + r0z * r0z)
     k = (r0x * (r1x / r1 - r2x / r2) + r0y * (r1y / r1 - r2y / r2) + r0z * (r1z / r1 - r2z / r2)) / (
         FOUR_PI * c2
     )
@@ -107,7 +112,7 @@ class Lattice:
     piv: list[int] = field(default_factory=list)
     unit_solutions: dict[str, list[float]] = field(default_factory=dict)  # free stream along x, y, z
     w_mid: list[list[Vec]] = field(default_factory=list)  # induced velocity at bound midpoints
-    w_wake: list[list[Vec]] = field(default_factory=list)  # same, trailing legs only (induced drag)
+    trefftz: list[list[float]] = field(default_factory=list)  # strip normal wash per unit strip circulation
 
 
 def _sides(s: Surface) -> list[tuple[int, Vec, Vec]]:
@@ -184,14 +189,25 @@ def build(model: Model, n_span: int = 12, n_chord: int = 4) -> Lattice:
     return lat
 
 
-def _legs(p: Vec, pan: Panel, far: float) -> Vec:
+def _legs(p: Vec, pan: Panel, far: float, core: float = 0.0) -> Vec:
     a_far = (pan.a[0] + far, pan.a[1], pan.a[2])
     b_far = (pan.b[0] + far, pan.b[1], pan.b[2])
-    return _add(_segment(p, a_far, pan.a), _segment(p, pan.b, b_far))
+    return _add(_segment(p, a_far, pan.a, core), _segment(p, pan.b, b_far, core))
 
 
-def _horseshoe(p: Vec, pan: Panel, far: float) -> Vec:
-    return _add(_legs(p, pan, far), _segment(p, pan.a, pan.b))
+def _horseshoe(p: Vec, pan: Panel, far: float, core: float = 0.0) -> Vec:
+    return _add(_legs(p, pan, far, core), _segment(p, pan.a, pan.b, core))
+
+
+def _cores(lat: Lattice) -> list[list[float]]:
+    """Vortex core radius between every pair of panels: none within a surface (the lattice is
+    exact there), ``VORTEX_CORE x MAC`` between surfaces. Without it a trailing leg of one
+    surface that happens to pass next to a control point of another (a wing's wake through a
+    boom-mounted fin, a canard's wake through the wing) induces an unbounded velocity, and the
+    answer then depends on where the mesh lines fall (AVL smooths the same way)."""
+    rc = VORTEX_CORE * lat.c_ref
+    names = [lat.strips[p.strip].surface for p in lat.panels]
+    return [[0.0 if a == b else rc for b in names] for a in names]
 
 
 def _lu(a: list[list[float]]) -> tuple[list[list[float]], list[int]]:
@@ -230,13 +246,65 @@ def _lu_solve(lu: list[list[float]], piv: list[int], rhs: list[float]) -> list[f
 def _solve(lat: Lattice) -> None:
     far = 1000.0 * max(lat.b_ref, 1.0)
     pans = lat.panels
-    aic = [[_dot(_horseshoe(pi.cp, pj, far), pi.n) for pj in pans] for pi in pans]
+    cores = _cores(lat)
+    aic = [
+        [_dot(_horseshoe(pi.cp, pj, far, cores[i][j]), pi.n) for j, pj in enumerate(pans)]
+        for i, pi in enumerate(pans)
+    ]
     lat.lu, lat.piv = _lu(aic)
     for name, k in (("x", 0), ("y", 1), ("z", 2)):
         lat.unit_solutions[name] = _lu_solve(lat.lu, lat.piv, [-p.n[k] for p in pans])
     mids = [_mul(_add(p.a, p.b), 0.5) for p in pans]
-    lat.w_mid = [[_horseshoe(m, pj, far) for pj in pans] for m in mids]
-    lat.w_wake = [[_legs(m, pj, far) for pj in pans] for m in mids]
+    lat.w_mid = [
+        [_horseshoe(m, pj, far, cores[i][j]) for j, pj in enumerate(pans)] for i, m in enumerate(mids)
+    ]
+    lat.trefftz = _trefftz(lat)
+
+
+def _strip_edges(lat: Lattice, st: Strip) -> tuple[Vec, Vec]:
+    """The strip's bound-vortex end points (its leading panel's), where its wake legs start."""
+    p = lat.panels[st.panels[0]]
+    return p.a, p.b
+
+
+def _trefftz(lat: Lattice) -> list[list[float]]:
+    """Trefftz-plane influence: far downstream every strip leaves two straight trailing
+    vortices along x (+Gamma from its ``b`` end, -Gamma from its ``a`` end), which there look
+    like 2-D point vortices in the y-z plane. Entry [i][j] is the wash normal to strip i, at its
+    midpoint, from strip j at unit circulation. Induced drag from these is exact for the
+    lattice's wake (Katz & Plotkin 12.3), whatever the sweep; the near-field sum is not."""
+    pts = [_strip_edges(lat, st) for st in lat.strips]
+    rc2 = (VORTEX_CORE * lat.c_ref) ** 2
+    out = []
+    for si, (a, b) in zip(lat.strips, pts, strict=True):
+        my, mz = (a[1] + b[1]) / 2, (a[2] + b[2]) / 2
+        ty, tz = b[1] - a[1], b[2] - a[2]
+        ln = math.hypot(ty, tz)
+        ny, nz = -tz / ln, ty / ln  # x_hat x t: up for a right-running bound vortex
+        row = []
+        for sj, (qa, qb) in zip(lat.strips, pts, strict=True):
+            w = 0.0
+            for q, sign in ((qb, 1.0), (qa, -1.0)):
+                ry, rz = my - q[1], mz - q[2]
+                r2 = ry * ry + rz * rz + (rc2 if si.surface != sj.surface else 0.0)
+                if r2 < 1e-14:
+                    continue
+                w += sign * (-rz * ny + ry * nz) / (2 * math.pi * r2)
+            row.append(w)
+        out.append(row)
+    return out
+
+
+def induced_drag(lat: Lattice, gamma: list[float]) -> float:
+    """Trefftz-plane induced drag at unit speed and density (divide by q S for CDi)."""
+    g = [sum(gamma[i] for i in st.panels) for st in lat.strips]
+    d = 0.0
+    for i, (st, row) in enumerate(zip(lat.strips, lat.trefftz, strict=True)):
+        a, b = _strip_edges(lat, st)
+        ln = math.hypot(b[1] - a[1], b[2] - a[2])
+        w = sum(row[j] * g[j] for j in range(len(g)))
+        d -= 0.5 * g[i] * w * ln
+    return d
 
 
 def freestream(alpha_deg: float, beta_deg: float = 0.0) -> Vec:
@@ -260,7 +328,7 @@ class Coefficients:
     alpha_deg: float
     beta_deg: float
     cl: float  # lift (wind axes)
-    cdi: float  # induced drag (near field)
+    cdi: float  # induced drag (Trefftz plane)
     cy: float  # side force
     cm: float  # pitch, about the reference point, positive nose up (no airfoil cm0)
     croll: float  # roll, positive right wing down
@@ -282,14 +350,10 @@ def coefficients(lat: Lattice, alpha_deg: float, beta_deg: float, ref: Vec) -> C
     v = freestream(alpha_deg, beta_deg)
     gamma = circulation(lat, v)
     fx = fy = fz = mx = my = mz = 0.0
-    drag = 0.0
     for i, pan in enumerate(lat.panels):
-        u, w = _induced(lat.w_mid[i], gamma), _induced(lat.w_wake[i], gamma)
+        u = _induced(lat.w_mid[i], gamma)
         bound = _sub(pan.b, pan.a)
         f = _mul(_cross(_add(v, u), bound), gamma[i])
-        # induced drag from the trailing wake alone (Trefftz-plane equivalent): bound-to-bound
-        # interactions between chordwise panels cancel in reality but not in the near field
-        drag += _dot(_mul(_cross(_add(v, w), bound), gamma[i]), v)
         r = _sub(_mul(_add(pan.a, pan.b), 0.5), ref)
         m = _cross(r, f)
         fx, fy, fz = fx + f[0], fy + f[1], fz + f[2]
@@ -305,7 +369,7 @@ def coefficients(lat: Lattice, alpha_deg: float, beta_deg: float, ref: Vec) -> C
         alpha_deg,
         beta_deg,
         _dot(f, lift_dir) / q_s,
-        drag / q_s,
+        induced_drag(lat, gamma) / q_s,
         fy / q_s,
         my / (q_s * lat.c_ref),
         -mx / (q_s * lat.b_ref),
