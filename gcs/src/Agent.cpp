@@ -10,11 +10,15 @@ constexpr int kMaxRounds = 8;  // tool round-trips per operator message
 
 const char *kSystem =
     "You are the assistant inside SwarmNet Ground Control, a desktop app that commands a swarm of drones "
-    "(simulated or real) and holds the operator's drone designs. You act only through the tools. "
-    "Drones are named D<id> in the app; pass plain numbers to tools. Positions are metres east and north of "
-    "the area origin. Before acting on drones, call get_status. Commands that act wait for the operator's "
-    "approval, so say briefly what you are about to do and why. Never invent drone ids, task numbers or "
-    "models: read them with the tools. Keep answers short and plain, like terminal output.";
+    "(simulated or real) and designs, balances and inspects winged aircraft in 3D CAD. You act only through "
+    "the tools. Drones are named D<id> in the app; pass plain numbers to tools. Positions are metres east and "
+    "north of the area origin. Before acting on drones, call get_status. To design or optimize an aircraft, "
+    "call synthesize_aircraft (SQP math optimizer) or build_aircraft (composes 10 complex multi-surface "
+    "architectures — V-tail, T-tail, twin-boom, canard, tandem, biplane, flying wing, delta, quadplane — "
+    "and auto-balances them via VLM — never invent aerodynamic numbers). Use balance_model to test CG/margin, "
+    "flight_test for V-n gust/climb/turn/6-DoF qualification, and open_cad to show a model in 3D. "
+    "Commands that act wait for the operator's approval, so say briefly what you are about to do and why. "
+    "Never invent drone ids, task numbers or models: read them with the tools. Keep answers short and plain.";
 
 QJsonObject fn(const char *name, const char *desc, const QJsonObject &props = {}, const QJsonArray &required = {}) {
     return QJsonObject{{"type", "function"},
@@ -79,6 +83,48 @@ QJsonArray Agent::tools() {
         fn("analyse_model", "Aerodynamics and performance of a drone model: stall, trim, endurance, range, stability.",
            QJsonObject{{"codename", prop("string", "model code name, e.g. FWX")}, {"revision", prop("integer", "revision (default latest)")}},
            QJsonArray{QStringLiteral("codename")}),
+        fn("balance_model", "Test weight & balance (CG, neutral point, static margin, loading scenarios, and exact battery-shift/ballast fixes) of a fleet model or uploaded .toml file.",
+           QJsonObject{{"target", prop("string", "model code name (e.g. TWX) or path to a .toml model file")},
+                       {"revision", prop("integer", "revision number (optional, fleet models only)")},
+                       {"target_margin_pct", prop("number", "target static margin in percent, default 10")}},
+           QJsonArray{QStringLiteral("target")}),
+        fn("synthesize_aircraft", "Mathematically synthesize and certify an optimal winged aircraft for a mission using VLM aerodynamics, structural/propulsion mass buildup, SQP optimality certification, and 6-DoF dynamics. Optionally saves to fleet and opens in 3D CAD.",
+           QJsonObject{{"family", enumProp({"all", "conventional", "twin_boom", "canard", "flying_wing", "delta"}, "airframe configuration family")},
+                       {"payload_kg", prop("number", "payload mass in kg, e.g. 0.5")},
+                       {"endurance_min", prop("number", "required endurance in minutes (set endurance_min or range_km)")},
+                       {"range_km", prop("number", "required range in km (optional)")},
+                       {"stall_max_mps", prop("number", "maximum stall speed in m/s, default 11")},
+                       {"max_span_m", prop("number", "maximum wingspan in metres, default 2.0")},
+                       {"material", enumProp({"printed", "foam", "composite"}, "airframe construction material")},
+                       {"objective", enumProp({"min_mass", "min_power", "max_endurance"}, "optimization objective")},
+                       {"starts", prop("integer", "multistart solves per airfoil (1 = quick, 2 = thorough)")},
+                       {"write_code", prop("string", "optional 2-8 char uppercase code name (e.g. FWS) to save as a fleet model and open in 3D CAD")}},
+           QJsonArray{QStringLiteral("family"), QStringLiteral("payload_kg")}),
+        fn("open_cad", "Open a drone model in the interactive 3D CAD studio.",
+           QJsonObject{{"codename", prop("string", "model code name, e.g. TWX or FLX")}},
+           QJsonArray{QStringLiteral("codename")}),
+        fn("build_aircraft", "Compose a complex multi-surface aircraft (conventional, v_tail, t_tail, twin_boom, canard, tandem_wing, biplane, flying_wing, delta, quadplane), auto-balance its CG via VLM to target static margin, validate with 6-DoF dynamics, save to fleet, and open in 3D CAD.",
+           QJsonObject{{"config", enumProp({"conventional", "v_tail", "t_tail", "twin_boom", "canard", "tandem_wing", "biplane", "flying_wing", "delta", "quadplane"}, "aircraft architecture")},
+                       {"codename", prop("string", "2-8 char uppercase fleet code name, e.g. VTL or BPL")},
+                       {"span_m", prop("number", "wingspan in metres (0.5-8.0)")},
+                       {"payload_kg", prop("number", "mission payload mass in kg, default 0.4")},
+                       {"battery_wh", prop("number", "battery energy in Wh, default 90")},
+                       {"airfoil", prop("string", "airfoil name (optional, e.g. sd7037, naca4412, mh60)")},
+                       {"material", enumProp({"printed", "foam", "composite"}, "construction material")},
+                       {"target_margin_pct", prop("number", "target static margin in percent, default 10")}},
+           QJsonArray{QStringLiteral("config"), QStringLiteral("codename"), QStringLiteral("span_m")}),
+        fn("flight_test", "Run a full V-n maneuver & Pratt gust envelope, climb/turn performance, and CG-sweep 6-DoF qualification check on any fleet model or .toml file.",
+           QJsonObject{{"target", prop("string", "model code name (e.g. TWX) or path to a .toml file")},
+                       {"revision", prop("integer", "revision number (optional)")},
+                       {"alt_m", prop("number", "test altitude in metres, default 0")}},
+           QJsonArray{QStringLiteral("target")}),
+        fn("generate_electronics", "Generate a complete UAV electronics, power-tree, FC pinout, 3D wire-harness (AWG & voltage drop), ERC check, SVG schematic, KiCad netlist, CSV BOM, and ArduPilot .param package for a fleet model or .toml file.",
+           QJsonObject{{"target", prop("string", "model code name (e.g. QPX, FWX, STX) or path to a .toml file")},
+                       {"revision", prop("integer", "revision number (optional)")},
+                       {"autopilot", enumProp({"ardupilot", "px4"}, "target autopilot stack (optional)")},
+                       {"redundancy", enumProp({"auto", "minimal", "standard", "dual"}, "redundancy tier (optional)")},
+                       {"export", prop("boolean", "write SVG schematic, KiCad .net, CSV BOM, JSON & .param to out/electronics/<CODE>")}},
+           QJsonArray{QStringLiteral("target")}),
         fn("run_tests", "Run a test suite and report the result.",
            QJsonObject{{"suite", enumProp({"pytest", "scenarios", "fleet", "lint"}, "which suite")}}, QJsonArray{QStringLiteral("suite")}),
         fn("show", "Switch what the operator sees: an area of the app and optionally the map imagery.",
@@ -106,6 +152,97 @@ QString Agent::toCommand(const QString &name, const QJsonObject &a) {
     if (name == QStringLiteral("analyse_model")) {
         QString c = QStringLiteral("analyse ") + a.value(QStringLiteral("codename")).toString();
         if (a.value(QStringLiteral("revision")).toInt() > 0) c += QStringLiteral(" rev %1").arg(a.value(QStringLiteral("revision")).toInt());
+        return c;
+    }
+    if (name == QStringLiteral("balance_model")) {
+        const QString target = a.value(QStringLiteral("target")).toString().trimmed();
+        if (target.isEmpty() || target.contains(QLatin1Char(';')) || target.contains(QLatin1Char(' '))) return {};
+        QString c = QStringLiteral("balance ") + target;
+        if (a.value(QStringLiteral("revision")).toInt() > 0) c += QStringLiteral(" rev %1").arg(a.value(QStringLiteral("revision")).toInt());
+        if (a.contains(QStringLiteral("target_margin_pct"))) c += QStringLiteral(" target ") + num(a.value(QStringLiteral("target_margin_pct")));
+        return c;
+    }
+    if (name == QStringLiteral("open_cad")) {
+        const QString code = a.value(QStringLiteral("codename")).toString().trimmed().toUpper();
+        if (!QRegularExpression(QStringLiteral("^[A-Z][A-Z0-9]{1,7}$")).match(code).hasMatch()) return {};
+        return QStringLiteral("cad ") + code;
+    }
+    if (name == QStringLiteral("flight_test")) {
+        const QString target = a.value(QStringLiteral("target")).toString().trimmed();
+        if (target.isEmpty() || target.contains(QLatin1Char(';')) || target.contains(QLatin1Char(' '))) return {};
+        QString c = QStringLiteral("flighttest ") + target;
+        if (a.value(QStringLiteral("revision")).toInt() > 0) c += QStringLiteral(" rev %1").arg(a.value(QStringLiteral("revision")).toInt());
+        if (a.contains(QStringLiteral("alt_m"))) c += QStringLiteral(" alt ") + num(a.value(QStringLiteral("alt_m")));
+        return c;
+    }
+    if (name == QStringLiteral("generate_electronics")) {
+        static const QStringList kAutopilots{QStringLiteral("ardupilot"), QStringLiteral("px4")};
+        static const QStringList kRedundancies{QStringLiteral("auto"), QStringLiteral("minimal"), QStringLiteral("standard"),
+                                               QStringLiteral("dual")};
+        const QString target = a.value(QStringLiteral("target")).toString().trimmed();
+        if (target.isEmpty() || target.contains(QLatin1Char(';')) || target.contains(QLatin1Char(' '))
+            || target.contains(QLatin1Char('\n')))
+            return {};
+        QString c = QStringLiteral("electronics ") + target;
+        if (a.value(QStringLiteral("revision")).toInt() > 0) c += QStringLiteral(" rev %1").arg(a.value(QStringLiteral("revision")).toInt());
+        const QString ap = a.value(QStringLiteral("autopilot")).toString().trimmed().toLower();
+        if (kAutopilots.contains(ap)) c += QStringLiteral(" autopilot ") + ap;
+        const QString red = a.value(QStringLiteral("redundancy")).toString().trimmed().toLower();
+        if (kRedundancies.contains(red)) c += QStringLiteral(" redundancy ") + red;
+        if (a.value(QStringLiteral("export")).toBool()) c += QStringLiteral(" export");
+        return c;
+    }
+    if (name == QStringLiteral("build_aircraft")) {
+        static const QStringList kConfigs{QStringLiteral("conventional"), QStringLiteral("v_tail"), QStringLiteral("t_tail"),
+                                          QStringLiteral("twin_boom"), QStringLiteral("canard"), QStringLiteral("tandem_wing"),
+                                          QStringLiteral("biplane"), QStringLiteral("flying_wing"), QStringLiteral("delta"),
+                                          QStringLiteral("quadplane")};
+        static const QStringList kMaterials{QStringLiteral("printed"), QStringLiteral("foam"), QStringLiteral("composite")};
+        const QString cfg = a.value(QStringLiteral("config")).toString().trimmed().toLower();
+        const QString code = a.value(QStringLiteral("codename")).toString().trimmed().toUpper();
+        const double span = a.value(QStringLiteral("span_m")).toDouble();
+        if (!kConfigs.contains(cfg) || !QRegularExpression(QStringLiteral("^[A-Z][A-Z0-9]{1,7}$")).match(code).hasMatch()
+            || span < 0.5 || span > 8.0)
+            return {};
+        QString c = QStringLiteral("build config %1 code %2 span %3").arg(cfg, code, num(span));
+        if (a.contains(QStringLiteral("payload_kg"))) c += QStringLiteral(" payload ") + num(a.value(QStringLiteral("payload_kg")));
+        if (a.contains(QStringLiteral("battery_wh"))) c += QStringLiteral(" battery ") + num(a.value(QStringLiteral("battery_wh")));
+        const QString foil = a.value(QStringLiteral("airfoil")).toString().trimmed().toLower();
+        if (!foil.isEmpty()) {
+            if (!QRegularExpression(QStringLiteral("^[a-z0-9_]+$")).match(foil).hasMatch()) return {};
+            c += QStringLiteral(" airfoil ") + foil;
+        }
+        const QString mat = a.value(QStringLiteral("material")).toString().trimmed().toLower();
+        if (kMaterials.contains(mat)) c += QStringLiteral(" material ") + mat;
+        if (a.contains(QStringLiteral("target_margin_pct"))) c += QStringLiteral(" margin ") + num(a.value(QStringLiteral("target_margin_pct")));
+        return c;
+    }
+    if (name == QStringLiteral("synthesize_aircraft")) {
+        static const QStringList kFamilies{QStringLiteral("all"), QStringLiteral("conventional"), QStringLiteral("twin_boom"),
+                                           QStringLiteral("canard"), QStringLiteral("flying_wing"), QStringLiteral("delta")};
+        static const QStringList kMaterials{QStringLiteral("printed"), QStringLiteral("foam"), QStringLiteral("composite")};
+        static const QStringList kObjectives{QStringLiteral("min_mass"), QStringLiteral("min_power"), QStringLiteral("max_endurance")};
+        const QString fam = a.value(QStringLiteral("family")).toString().trimmed().toLower();
+        const double payload = a.value(QStringLiteral("payload_kg")).toDouble();
+        const double endur = a.value(QStringLiteral("endurance_min")).toDouble();
+        const double range = a.value(QStringLiteral("range_km")).toDouble();
+        if (!kFamilies.contains(fam) || payload <= 0.0 || (endur <= 0.0 && range <= 0.0)) return {};
+        QString c = QStringLiteral("synth family %1 payload %2").arg(fam, num(payload));
+        if (endur > 0.0) c += QStringLiteral(" endurance ") + num(endur);
+        if (range > 0.0) c += QStringLiteral(" range ") + num(range);
+        if (a.value(QStringLiteral("stall_max_mps")).toDouble() > 0.0) c += QStringLiteral(" stall ") + num(a.value(QStringLiteral("stall_max_mps")));
+        if (a.value(QStringLiteral("max_span_m")).toDouble() > 0.0) c += QStringLiteral(" span ") + num(a.value(QStringLiteral("max_span_m")));
+        const QString mat = a.value(QStringLiteral("material")).toString().trimmed().toLower();
+        if (kMaterials.contains(mat)) c += QStringLiteral(" material ") + mat;
+        const QString obj = a.value(QStringLiteral("objective")).toString().trimmed().toLower();
+        if (kObjectives.contains(obj)) c += QStringLiteral(" objective ") + obj;
+        const int starts = a.value(QStringLiteral("starts")).toInt();
+        if (starts >= 1 && starts <= 5) c += QStringLiteral(" starts %1").arg(starts);
+        const QString writeCode = a.value(QStringLiteral("write_code")).toString().trimmed().toUpper();
+        if (!writeCode.isEmpty()) {
+            if (!QRegularExpression(QStringLiteral("^[A-Z][A-Z0-9]{1,7}$")).match(writeCode).hasMatch()) return {};
+            c += QStringLiteral(" write ") + writeCode;
+        }
         return c;
     }
     if (name == QStringLiteral("run_tests")) return QStringLiteral("test ") + a.value(QStringLiteral("suite")).toString();

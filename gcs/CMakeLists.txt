@@ -11,7 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network Test)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network Test OpenGL OpenGLWidgets)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 
 set(CORE_SOURCES
@@ -38,17 +38,23 @@ add_executable(swarmnet-gcs
     src/SelfUpdatePanel.cpp src/SelfUpdatePanel.h
     src/Paths.cpp src/Paths.h
     src/Theme.cpp src/Theme.h
+    src/LiquidGlass.cpp src/LiquidGlass.h
     src/Plate.cpp src/Plate.h
     src/Chrome.cpp src/Chrome.h
+    src/WindowFrame.cpp src/WindowFrame.h
     src/Imagery.cpp src/Imagery.h
     src/Py.cpp src/Py.h
     src/Figures.cpp src/Figures.h
     src/Workspace.cpp src/Workspace.h
     src/DesignArea.cpp src/DesignArea.h
     src/Terminal.cpp src/Terminal.h
+    src/Viewer3D.cpp src/Viewer3D.h
+    src/CadStudio.cpp src/CadStudio.h
+    src/BalanceBench.cpp src/BalanceBench.h
+    src/ElectronicsBench.cpp src/ElectronicsBench.h
     resources/resources.qrc
 )
-target_link_libraries(swarmnet-gcs PRIVATE gcs_core Qt6::Widgets)
+target_link_libraries(swarmnet-gcs PRIVATE gcs_core Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
 target_compile_options(swarmnet-gcs PRIVATE -Wall -Wextra)
 
 enable_testing()

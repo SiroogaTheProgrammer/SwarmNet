@@ -6,6 +6,10 @@
     python -m swarmnet.design history KST        # revisions and what changed
     python -m swarmnet.design unit KST-01        # a unit and its logbook
     python -m swarmnet.design analyse KST        # vortex-lattice + performance report
+    python -m swarmnet.design mesh KST --json     # full 3-D model: parts, edges, markers
+    python -m swarmnet.design mesh KST --stl kst.stl   (or --obj / --gltf PATH)
+    python -m swarmnet.design synth --family flying_wing --payload 0.5 --endurance 60
+                                                 # optimal airframe for a mission (synth --help)
 
 Add ``--json`` for machine-readable output. ``--fleet DIR`` points at another fleet folder.
 """
@@ -16,11 +20,12 @@ import argparse
 import dataclasses
 import json
 import sys
+import tomllib
 from pathlib import Path
 
 from . import airfoils
 from .checks import CORE_NEEDS, check_fleet, check_model, diff_models, extension_requirements
-from .model import Fleet, Model
+from .model import Fleet, Model, model_from_toml
 from .performance import analyse, summary_lines
 
 DEFAULT_FLEET = Path(__file__).resolve().parents[3] / "fleet"
@@ -51,18 +56,163 @@ def _model_json(m: Model) -> dict:
     return d
 
 
+def _mesh(m: Model, a: argparse.Namespace) -> int:
+    from . import geometry
+
+    parts = geometry.build(m)
+    harness = None
+    if a.harness:
+        from . import harness3d
+
+        try:
+            extra, harness = harness3d.harness_parts(m)
+        except Exception as e:  # the airframe must still mesh when the electrical design cannot be made
+            extra, harness = [], {"error": f"{type(e).__name__}: {e}"}
+        parts = parts + extra
+    wrote = []
+    for path, data in (
+        (a.obj, lambda: geometry.to_obj(parts)),
+        (a.gltf, lambda: geometry.to_gltf(parts, m.codename)),
+    ):
+        if path:
+            path.write_text(data())
+            wrote.append(str(path))
+    if a.stl:
+        a.stl.write_bytes(geometry.to_stl(parts))
+        wrote.append(str(a.stl))
+    if a.json:
+        from . import actuate
+
+        d = geometry.mesh(m)
+        d["actions"] = actuate.actions(m, [p for p in parts if p.group != "harness"])
+        if harness is not None:
+            d["parts"] += [p.to_json() for p in extra]
+            d["harness"] = harness
+        if a.analyse:
+            try:
+                r = analyse(m, a.alt)
+                st, p = r["stability"], r["performance"]
+                d["markers"]["np"] = [round(st["x_np"], 5), 0.0, 0.0]
+                d["analysis"] = {
+                    "static_margin": st["static_margin"],
+                    "x_np": st["x_np"],
+                    "cg_range": st["cg_range"],
+                    "v_stall": p["v_stall"],
+                    "ld_max": p["ld_max"],
+                    "endurance_min": p["endurance_min"],
+                    "range_km": p["range_km"],
+                    "trim_v": r["trim"]["v"],
+                    "warnings": r["warnings"],
+                }
+            except (ValueError, ZeroDivisionError) as e:
+                d["analysis"] = {"error": str(e)}
+        d["mass_kg"] = m.mass_kg
+        d["findings"] = [dataclasses.asdict(f) for f in check_model(m) if f.level == "error"]
+        print(json.dumps(d))
+    else:
+        st = geometry.mesh(m)["stats"]
+        print(
+            f"{m.codename} rev {m.revision}: {st['parts']} parts, {st['triangles']} triangles, "
+            f"{'closed' if st['closed'] else 'NOT closed'}, wetted {st['wetted_area_m2']:.3f} m2, "
+            f"overall {' x '.join(f'{v:.3f}' for v in st['overall_m'])} m"
+        )
+        for w in wrote:
+            print(f"wrote {w}")
+    return 0
+
+
+def _balance_mesh(a: argparse.Namespace) -> int:
+    """Balance an uploaded STL/OBJ: printed shell (or solid) plus point masses."""
+    from . import mesh_balance as mb
+
+    points = []
+    for spec in a.point:
+        name, _, rest = spec.rpartition("=")
+        kg, _, where = rest.partition("@")
+        xyz = [float(v) for v in where.split(",")] if where else [0.0]
+        xyz += [0.0] * (3 - len(xyz))
+        points.append(mb.PointMass(name, float(kg), xyz[0], xyz[1], xyz[2], movable=True))
+    d = mb.balance_mesh(
+        a.mesh,
+        shell_mm=a.shell_mm,
+        infill=a.infill,
+        material=a.material,
+        mode="solid" if a.solid else "shell",
+        points=points,
+        target_x_m=a.target_x,
+    )
+    if a.json:
+        # the triangles too, in the shape `mesh --json` gives parts, so the app can draw the silhouette
+        tris = mb.load_mesh(a.mesh).triangles
+        step = max(1, len(tris) // 40000)
+        verts = [round(c, 5) for t in tris[::step] for p in t for c in p]
+        d["parts"] = [
+            {
+                "name": a.mesh.name,
+                "group": "body",
+                "kind": "mesh",
+                "vertices": verts,
+                "indices": list(range(len(verts) // 3)),
+            }
+        ]
+        print(json.dumps(d, default=str))
+    else:
+        cg = d["cg_m"]
+        where = ", ".join(f"{c * 1000:.1f}" for c in cg)
+        print(f"{a.mesh.name}: {d['mass_kg']:.3f} kg, CG ({where}) mm")
+        for f in d.get("fixes", []):
+            print(f"  fix: {f.get('text', f)}")
+        for w in d.get("warnings", []):
+            print(f"  warning: {w}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="python -m swarmnet.design",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("command", choices=("list", "check", "show", "history", "unit", "analyse", "airfoils"))
+    ap.add_argument(
+        "command",
+        choices=(
+            "list", "check", "show", "history", "unit", "analyse", "airfoils", "mesh", "balance", "actuate"
+        ),
+    )
     ap.add_argument("name", nargs="?", help="model code name or unit tail number")
     ap.add_argument("--rev", type=int, help="model revision (default: latest)")
     ap.add_argument("--alt", type=float, default=0.0, help="altitude for the analysis, m")
     ap.add_argument("--fleet", type=Path, default=DEFAULT_FLEET)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--stdin", action="store_true", help="read the model (revision-file TOML) from stdin")
+    ap.add_argument("--obj", type=Path, help="mesh: write a Wavefront OBJ")
+    ap.add_argument("--stl", type=Path, help="mesh: write a binary STL (millimetres)")
+    ap.add_argument("--gltf", type=Path, help="mesh: write a glTF 2.0 file (.gltf, buffer embedded)")
+    ap.add_argument("--analyse", action="store_true", help="mesh: add the neutral point and key numbers")
+    ap.add_argument("--target", type=float, default=0.10, help="balance: static margin to aim for")
+    ap.add_argument("--mesh", type=Path, help="balance: an uploaded STL or OBJ instead of a model")
+    ap.add_argument("--harness", action="store_true", help="mesh: add the wiring harness and boards")
+    ap.add_argument("--material", default="pla", help="balance --mesh: airframe material")
+    ap.add_argument("--shell-mm", type=float, default=0.8, help="balance --mesh: wall thickness, mm")
+    ap.add_argument("--infill", type=float, default=0.08, help="balance --mesh: infill fraction")
+    ap.add_argument("--solid", action="store_true", help="balance --mesh: solid body, not a printed shell")
+    ap.add_argument(
+        "--point",
+        action="append",
+        default=[],
+        metavar="NAME=KG@X[,Y,Z]",
+        help="balance --mesh: a point mass, m",
+    )
+    ap.add_argument("--action", help="actuate: one action (default: all)")
+    ap.add_argument("--target-x", type=float, help="balance --mesh: CG to aim for, m from the datum")
+    ap.add_argument(
+        "--move", action="append", default=[], metavar="ITEM=X", help="balance: what-if position, m"
+    )
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "synth":
+        from .synth.cli import main as synth_main
+
+        return synth_main(argv[1:], DEFAULT_FLEET)
     a = ap.parse_args(argv)
     fleet = Fleet.load(a.fleet)
 
@@ -70,6 +220,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(obj, default=str) if a.json else "\n".join(text_lines))
 
     def pick() -> Model:
+        if a.stdin:
+            try:
+                return model_from_toml(sys.stdin.read())
+            except (ValueError, tomllib.TOMLDecodeError) as e:
+                raise SystemExit(f"model: {e}") from None
         if not a.name or a.name not in fleet.models:
             raise SystemExit(f"unknown model {a.name!r}; known: {', '.join(sorted(fleet.models)) or 'none'}")
         m = fleet.revision(a.name, a.rev) if a.rev else fleet.latest(a.name)
@@ -134,6 +289,38 @@ def main(argv: list[str] | None = None) -> int:
             [f"{f.level.upper():8} {f.where:14} {f.text}" for f in findings] or ["fleet OK"],
         )
         return 1 if any(f.level == "error" for f in findings) else 0
+    if a.command == "mesh":
+        return _mesh(pick(), a)
+    if a.command == "actuate":
+        from . import actuate
+
+        acts = actuate.actions(pick())
+        if a.action:
+            if a.action not in acts:
+                raise SystemExit(f"unknown action {a.action!r}; known: {', '.join(acts)}")
+            acts = {a.action: acts[a.action]}
+        lines = []
+        for name, act in acts.items():
+            moving = [f"{k} {v:+.0f} deg" for k, v in act["surfaces"].items() if v]
+            moving += [f"{k} {v:.0%}" for k, v in act["motors"].items() if v]
+            lines.append(f"{name:<11} {', '.join(moving) or 'everything neutral'}")
+        out(acts, lines)
+        return 0
+    if a.command == "balance" and a.mesh:
+        return _balance_mesh(a)
+    if a.command == "balance":
+        from . import balance as bal
+
+        m = pick()
+        moves = {}
+        for mv in a.move:
+            name, _, x = mv.rpartition("=")
+            moves[name] = float(x)
+        if moves:
+            m = bal.with_positions(m, moves)
+        b = bal.balance(m, a.target)
+        out(b, bal.summary_lines(b))
+        return 0
     if a.command == "show":
         m = pick()
         d = _model_json(m)
