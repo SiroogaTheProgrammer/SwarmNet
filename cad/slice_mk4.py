@@ -93,6 +93,8 @@ def family(name: str, kinds: dict | None = None) -> str:
 # Rotations (degrees) applied in PrusaSlicer, in the order x, y, z. Model frame: X forward
 # (nose at 0, tail at -X), Y right, Z up.
 ORIENT = {
+    "WING_L": {"rotate-x": -90},  # left side: root rib down too (+90 stands it on its tip)
+    "AILERON_L": {"rotate-x": -90},
     "WING": {"rotate-x": 90},  # stand on the root rib, span up
     "AILERON": {"rotate-x": 90},
     "FUS": {"rotate-y": -90},  # stand on the aft cut face, coupler up
