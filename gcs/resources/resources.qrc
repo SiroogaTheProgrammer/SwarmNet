@@ -1,10 +1,17 @@
 <RCC>
     <qresource prefix="/">
         <file>theme.qss</file>
+        <file>check.png</file>
         <file alias="fonts/IBMPlexMono-Regular.ttf">fonts/IBMPlexMono-Regular.ttf</file>
         <file alias="fonts/IBMPlexMono-Medium.ttf">fonts/IBMPlexMono-Medium.ttf</file>
-        <file alias="fonts/ChakraPetch-Regular.ttf">fonts/ChakraPetch-Regular.ttf</file>
-        <file alias="fonts/ChakraPetch-Medium.ttf">fonts/ChakraPetch-Medium.ttf</file>
-        <file alias="fonts/ChakraPetch-SemiBold.ttf">fonts/ChakraPetch-SemiBold.ttf</file>
+        <file alias="fonts/Onest-Regular.ttf">fonts/Onest-Regular.ttf</file>
+        <file alias="fonts/Onest-Medium.ttf">fonts/Onest-Medium.ttf</file>
+        <file alias="fonts/Onest-SemiBold.ttf">fonts/Onest-SemiBold.ttf</file>
+        <file>images/card_design.jpg</file>
+        <file>images/card_electronics.jpg</file>
+        <file>images/card_firmware.jpg</file>
+        <file>images/card_sim.jpg</file>
+        <file>images/card_swarm.jpg</file>
+        <file>images/card_field.jpg</file>
     </qresource>
 </RCC>

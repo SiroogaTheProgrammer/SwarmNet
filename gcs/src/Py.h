@@ -12,4 +12,8 @@ namespace py {
 // with an error text (stderr) when the tool fails or prints something that is not JSON.
 void json(QObject *owner, const QString &module, const QStringList &args,
           std::function<void(const QJsonDocument &doc, const QString &error)> done);
+// The same, writing `input` to the tool's stdin first (edited model text for `mesh --stdin`).
+// Returns the process so a caller can kill a request that a newer one replaces.
+QObject *jsonInput(QObject *owner, const QString &module, const QStringList &args, const QByteArray &input,
+                   std::function<void(const QJsonDocument &doc, const QString &error)> done);
 }  // namespace py

@@ -4,7 +4,9 @@
 
 #include <QElapsedTimer>
 #include <QJsonObject>
+#include <QPixmap>
 #include <QProcess>
+#include <QTimer>
 #include <QWidget>
 
 class QLabel;
@@ -12,6 +14,8 @@ class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
 class QDoubleSpinBox;
+class QTabWidget;
+class QTextBrowser;
 class QTreeWidget;
 class QComboBox;
 class CodeEditor;
@@ -34,14 +38,18 @@ protected:
     void mouseMoveEvent(QMouseEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
-    void leaveEvent(QEvent *) override { hover_ = -1; update(); }
+    void leaveEvent(QEvent *) override;
 
 private:
+    void stepAnim();
     QRectF tileRect(int i) const;
     QStringList status_;
     QList<bool> live_;
     QString footer_;
+    QPixmap cardArt_[6];
     int hover_ = -1;
+    double hoverFrac_[6] = {};
+    QTimer animTimer_;
 };
 
 // ---------------------------------------------------------------- a runner for one tool at a time
@@ -74,6 +82,7 @@ public:
     explicit SimulatorArea(QWidget *parent = nullptr);
     QString scenario() const;  // repo-relative path of the selected scenario
     double speed() const;
+    void showTestSuite();
 
 signals:
     void startLive(const QString &scenario, double speed);
@@ -81,8 +90,10 @@ signals:
 
 private:
     void load();
+    QTabWidget *tabs_ = nullptr;
     QListWidget *list_;
     QLabel *title_, *desc_;
+    QTextBrowser *briefing_ = nullptr;
     QDoubleSpinBox *speed_;
     RunPanel *runner_;
 };
@@ -107,7 +118,6 @@ public:
     void refresh();  // reads the installed extensions and what each needs
 
 private:
-    QTreeWidget *map_;
     CodeEditor *editor_;
 };
 

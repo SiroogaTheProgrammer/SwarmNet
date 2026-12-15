@@ -1,6 +1,7 @@
 #include "Workspace.h"
 
 #include "CodeEditor.h"
+#include "LiquidGlass.h"
 #include "Paths.h"
 #include "Plate.h"
 #include "Py.h"
@@ -18,6 +19,7 @@
 #include <QJsonArray>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLinearGradient>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
@@ -27,8 +29,13 @@
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QSplitter>
+#include <QStackedWidget>
+#include <QTabWidget>
+#include <QTextBrowser>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <cmath>
 
 using namespace theme;
 
@@ -44,28 +51,135 @@ QPushButton *cmdButton(const QString &text, const char *kind = "command") {
     b->setProperty("kind", kind);
     return b;
 }
+
+QString friendlyScenarioName(const QString &stem) {
+    QStringList parts = stem.split(QLatin1Char('_'), Qt::SkipEmptyParts);
+    if (parts.isEmpty()) return stem;
+    auto fmtWord = [](const QString &w) {
+        const QString low = w.toLower();
+        if (low == QStringLiteral("gnss") || low == QStringLiteral("rf") || low == QStringLiteral("uav"))
+            return low.toUpper();
+        return low.left(1).toUpper() + low.mid(1);
+    };
+    QString prefix;
+    if (parts.first().compare(QStringLiteral("swarm"), Qt::CaseInsensitive) == 0) {
+        prefix = QStringLiteral("Swarm");
+        parts.removeFirst();
+    } else if (parts.first().compare(QStringLiteral("p0"), Qt::CaseInsensitive) == 0) {
+        prefix = QStringLiteral("Single");
+        parts.removeFirst();
+    }
+    QStringList tail;
+    for (const QString &w : parts) tail << fmtWord(w);
+    if (tail.isEmpty()) return prefix;
+    const QString rest = tail.join(QLatin1Char(' '));
+    return prefix.isEmpty() ? rest : QStringLiteral("%1 · %2").arg(prefix, rest);
+}
+
+QString parseScenarioBriefing(const QString &toml) {
+    auto match1 = [&](const QString &pat) -> QString {
+        const QRegularExpression re(pat, QRegularExpression::MultilineOption);
+        const auto m = re.match(toml);
+        return m.hasMatch() ? m.captured(1).trimmed() : QString();
+    };
+    auto countBlocks = [&](const QString &hdr) -> int {
+        const QRegularExpression re(QStringLiteral("^\\[\\[%1\\]\\]").arg(hdr), QRegularExpression::MultilineOption);
+        int n = 0;
+        auto it = re.globalMatch(toml);
+        while (it.hasNext()) {
+            it.next();
+            ++n;
+        }
+        return n;
+    };
+
+    const QString type = match1(QStringLiteral("^type\\s*=\\s*\"([^\"]+)\""));
+    const QString dur = match1(QStringLiteral("^duration\\s*=\\s*([0-9.]+)"));
+    const QString range = match1(QStringLiteral("^range_m\\s*=\\s*([0-9.]+)"));
+    const int nDrones = std::max(1, countBlocks(QStringLiteral("drones")));
+    const int nJammers = countBlocks(QStringLiteral("jammers"));
+    const int nSpoofers = countBlocks(QStringLiteral("spoofers"));
+    const int nIntruders = countBlocks(QStringLiteral("intruders"));
+    const int nFailures = countBlocks(QStringLiteral("failures"));
+
+    QStringList exts;
+    const QRegularExpression extRe(QStringLiteral("^spec\\s*=\\s*\"([^\"]+)\""), QRegularExpression::MultilineOption);
+    auto eit = extRe.globalMatch(toml);
+    while (eit.hasNext()) exts << eit.next().captured(1);
+
+    QStringList checks;
+    const int ckPos = int(toml.indexOf(QStringLiteral("[checks]")));
+    if (ckPos >= 0) {
+        const QString tail = toml.mid(ckPos + 8);
+        for (const QString &rawLine : tail.split(QLatin1Char('\n'))) {
+            const QString line = rawLine.section(QLatin1Char('#'), 0, 0).trimmed();
+            if (line.isEmpty()) continue;
+            if (line.startsWith(QLatin1Char('['))) break;
+            if (line.contains(QLatin1Char('='))) {
+                const QString k = line.section(QLatin1Char('='), 0, 0).trimmed().replace(QLatin1Char('_'), QLatin1Char(' '));
+                const QString v = line.section(QLatin1Char('='), 1).trimmed();
+                checks << QStringLiteral("%1: <b>%2</b>").arg(k.toHtmlEscaped(), v.toHtmlEscaped());
+            }
+        }
+    }
+
+    QStringList pills;
+    if (!type.isEmpty()) pills << QStringLiteral("%1 · %2 drone(s)").arg(type == QStringLiteral("swarm") ? QStringLiteral("Swarm") : QStringLiteral("Single")).arg(nDrones);
+    if (!dur.isEmpty()) pills << QStringLiteral("Duration %1 s").arg(dur);
+    if (!range.isEmpty()) pills << QStringLiteral("Radio %1 m").arg(range);
+    if (nJammers > 0) pills << QStringLiteral("%1 jammer(s)").arg(nJammers);
+    if (nSpoofers > 0) pills << QStringLiteral("%1 spoofer(s)").arg(nSpoofers);
+    if (nIntruders > 0) pills << QStringLiteral("%1 intruder(s)").arg(nIntruders);
+    if (nFailures > 0) pills << QStringLiteral("%1 node failure(s)").arg(nFailures);
+
+    QString html = QStringLiteral("<style>body{color:%1;font-size:9.5pt} .dim{color:%2} .tag{color:%3;font-weight:500}</style>")
+                       .arg(kBone.name(), kDim.name(), kAcid.name());
+    if (!pills.isEmpty()) html += QStringLiteral("<div class='tag'>%1</div>").arg(pills.join(QStringLiteral("  ·  ")).toHtmlEscaped());
+    if (!exts.isEmpty())
+        html += QStringLiteral("<div class='dim' style='margin-top:4px'>Extensions: %1</div>").arg(exts.join(QStringLiteral(", ")).toHtmlEscaped());
+    if (!checks.isEmpty()) {
+        html += QStringLiteral("<div class='dim' style='margin-top:8px;font-weight:600'>Acceptance checks (%1)</div>").arg(checks.size());
+        html += QStringLiteral("<div style='margin-top:3px;line-height:1.45'>");
+        for (const QString &c : checks) html += QStringLiteral("• %1&nbsp;&nbsp;&nbsp;").arg(c);
+        html += QStringLiteral("</div>");
+    }
+    return html;
+}
 }  // namespace
 
 // ================================================================ home
 QList<HomeView::Area> HomeView::areas() {
     return {
-        {QStringLiteral("operations"), QObject::tr("OPERATIONS"), QObject::tr("Command a running swarm: map, fleet, requests, software rollout")},
-        {QStringLiteral("simulator"), QObject::tr("SIMULATOR"), QObject::tr("Pick a scenario, fly it live, record and replay")},
-        {QStringLiteral("testing"), QObject::tr("TESTING"), QObject::tr("Python tests, scenario battery, fleet check, app tests")},
-        {QStringLiteral("code"), QObject::tr("CODE"), QObject::tr("Onboard core, extensions, ground, design: edit and run")},
-        {QStringLiteral("field"), QObject::tr("FIELD"), QObject::tr("Real drones: link, preflight checklist, logbook")},
-        {QStringLiteral("design"), QObject::tr("DESIGN"), QObject::tr("Your drone models and units, aerodynamics, history")},
+        {QStringLiteral("design"), QObject::tr("DESIGN & CAD"), QObject::tr("Airframe geometry, aerodynamics, synthesis, balance and 3D CAD")},
+        {QStringLiteral("electronics"), QObject::tr("ELECTRONICS"), QObject::tr("Power tree, FC pinout, 3D harness, dynamic actions, KiCad & BOM")},
+        {QStringLiteral("code"), QObject::tr("CODE & FIRMWARE"), QObject::tr("Bare-metal pin headers, onboard core, extensions, pytest and lint")},
+        {QStringLiteral("sim"), QObject::tr("SIMULATE & TEST"), QObject::tr("Live scenarios, swarm comms, contested RF and full test battery")},
+        {QStringLiteral("ops"), QObject::tr("OPERATIONS"), QObject::tr("Command a running swarm: live map, tasks, software rollout, logs")},
+        {QStringLiteral("field"), QObject::tr("FIELD"), QObject::tr("Real drones: MAVLink link, preflight checks and flight logbook")},
     };
 }
 
 HomeView::HomeView(QWidget *parent) : QWidget(parent) {
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
+    setAttribute(Qt::WA_TranslucentBackground);
     status_ = QStringList(6, QString());
     live_ = QList<bool>(6, false);
+    static const char *kArt[6] = {
+        ":/images/card_design.jpg",
+        ":/images/card_electronics.jpg",
+        ":/images/card_firmware.jpg",
+        ":/images/card_sim.jpg",
+        ":/images/card_swarm.jpg",
+        ":/images/card_field.jpg",
+    };
+    for (int i = 0; i < 6; ++i) cardArt_[i] = QPixmap(QString::fromLatin1(kArt[i]));
+    animTimer_.setInterval(16);
+    connect(&animTimer_, &QTimer::timeout, this, &HomeView::stepAnim);
 }
 
 void HomeView::setStatus(int area, const QString &text, bool live) {
+    if (area < 0 || area >= status_.size()) return;
     status_[area] = text;
     live_[area] = live;
     update();
@@ -77,9 +191,9 @@ void HomeView::setFooter(const QString &text) {
 }
 
 QRectF HomeView::tileRect(int i) const {
-    const double top = 168, gap = 16, side = 40;
+    const double top = 144, gap = 16, side = 36;
     const double w = (width() - 2 * side - 2 * gap) / 3.0;
-    const double h = std::clamp((height() - top - 76 - gap) / 2.0, 150.0, 250.0);
+    const double h = std::clamp((height() - top - 62 - gap) / 2.0, 176.0, 290.0);
     return QRectF(side + (i % 3) * (w + gap), top + (i / 3) * (h + gap), w, h);
 }
 
@@ -167,70 +281,112 @@ void drawAreaGlyph(QPainter &p, int area, const QRectF &b, const QColor &c, cons
 void HomeView::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.fillRect(rect(), kVoid);
-    p.setPen(Qt::NoPen);
-    p.setBrush(kGridDot);
-    for (int x = 24; x < width(); x += 32)
-        for (int y = 24; y < height(); y += 32) p.drawEllipse(QPointF(x, y), 0.9, 0.9);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
 
-    // brand: a mint tile with the mark, then the name
-    drawMark(p, QRectF(40, 40, 52, 52));
-    drawDisplay(p, QPointF(110, 44), QStringLiteral("SwarmNet"), 22.0, kBone);
+    drawMark(p, QRectF(38, 34, 52, 52));
+    drawDisplay(p, QPointF(108, 38), QStringLiteral("SwarmNet"), 22.0, kBone);
     p.setFont(ui(10.5));
     p.setPen(kDim);
-    p.drawText(QPointF(111, 90), tr("Ground control. Choose an area, or press its number."));
+    p.drawText(QPointF(109, 84), tr("Design · Electronics · Firmware · Simulate & Test · Swarm Operations. Press 1–6 or click a stage."));
 
     const QList<Area> list = areas();
     for (int i = 0; i < list.size(); ++i) {
         const QRectF r = tileRect(i);
-        const bool hot = i == hover_;
-        const QPainterPath shape = panelPath(r.adjusted(0.5, 0.5, -0.5, -0.5), 4, 22);
-        if (hot) {  // the one lit surface: a mint wash rising from the bottom edge
-            QLinearGradient g(r.bottomLeft(), r.topLeft());
-            g.setColorAt(0, QColor(0x87, 0xFA, 0x9C, 70));
-            g.setColorAt(1, QColor(0x87, 0xFA, 0x9C, 14));
-            p.fillPath(shape, kPanelRaised);
-            p.fillPath(shape, g);
+        const double hf = hoverFrac_[i];
+        const bool hot = hf > 0.35;
+        const QPainterPath shape = panelPath(r.adjusted(0.5, 0.5, -0.5, -0.5), kRadiusPanel);
+        paintGlass(p, this, shape, true, hot);
+
+        // Bespoke Nano Banana dark-obsidian studio artwork, aspect-cropped with subtle hover zoom
+        if (!cardArt_[i].isNull()) {
+            p.save();
+            p.setClipPath(shape);
+            const QSizeF imgSz = cardArt_[i].size();
+            const double scale = std::max(r.width() / imgSz.width(), r.height() / imgSz.height()) * (1.0 + 0.035 * hf);
+            const double dw = imgSz.width() * scale;
+            const double dh = imgSz.height() * scale;
+            const QRectF dst(r.center().x() - dw * 0.5, r.top() + (r.height() * 0.42) - dh * 0.46, dw, dh);
+            p.setOpacity(0.84 + 0.14 * hf);
+            p.drawPixmap(dst.toRect(), cardArt_[i]);
+            p.setOpacity(1.0);
+
+            // Silky bottom-up obsidian scrim so text always reads at crisp contrast
+            QLinearGradient scrim(r.topLeft(), r.bottomLeft());
+            scrim.setColorAt(0.0, QColor(11, 13, 17, int(45 - 20 * hf)));
+            scrim.setColorAt(0.42, QColor(11, 13, 17, int(115 - 20 * hf)));
+            scrim.setColorAt(0.70, QColor(11, 13, 17, 218));
+            scrim.setColorAt(1.0, QColor(11, 13, 17, 246));
+            p.fillPath(shape, scrim);
+            p.restore();
         } else {
-            p.fillPath(shape, kPanel);
+            const double gs = std::min(56.0, r.height() * 0.3);
+            drawAreaGlyph(p, i, QRectF(r.right() - 34 - gs, r.top() + 34, gs, gs), hot ? kBone : alpha(kBone, 80),
+                          hot ? kBone : alpha(kBone, 130));
         }
-        p.setPen(QPen(hot ? kAcid : kLine, 1));
+
+        // Crisp border & subtle pearl hover rim
+        p.setPen(QPen(QColor(255, 255, 255, int(24 + 54 * hf)), 1.0));
         p.setBrush(Qt::NoBrush);
         p.drawPath(shape);
 
-        // key tag: the number that opens it
-        const QRectF tag(r.left() + 20, r.top() + 20, 30, 22);
-        p.setPen(QPen(hot ? kAcid : alpha(kAcid, 110), 1));
-        p.setBrush(hot ? kAcid : QColor(0x87, 0xFA, 0x9C, 18));
-        p.drawPath(panelPath(tag.adjusted(0.5, 0.5, -0.5, -0.5), 3));
-        p.setFont(ui(10, 600));
-        p.setPen(hot ? kVoid : kAcid);
-        p.drawText(tag, Qt::AlignCenter, QStringLiteral("%1").arg(i + 1, 2, 10, QLatin1Char('0')));
+        // Top-left frosted step badge ("01" .. "06")
+        const QRectF pill(r.left() + 16, r.top() + 14, 34, 24);
+        p.setPen(QPen(QColor(255, 255, 255, hot ? 76 : 36), 1.0));
+        p.setBrush(QColor(13, 15, 20, 175));
+        p.drawPath(panelPath(pill, 8.0));
+        p.setFont(mono(9.0, true));
+        p.setPen(hot ? Qt::white : kBone);
+        p.drawText(pill, Qt::AlignCenter, QStringLiteral("0%1").arg(i + 1));
 
-        const double gs = std::min(56.0, r.height() * 0.3);
-        drawAreaGlyph(p, i, QRectF(r.right() - 34 - gs, r.top() + 34, gs, gs), hot ? kBone : alpha(kBone, 90),
-                      hot ? kAcid : alpha(kAcid, 150));
-
-        const double cap = std::clamp(r.width() / 17.0, 15.0, 22.0);
-        drawDisplay(p, r.topLeft() + QPointF(20, r.height() * 0.42), list[i].title, cap, hot ? kAcid : kBone);
-        p.setFont(ui(10.5));
-        p.setPen(hot ? kBone : kDim);
-        p.drawText(QRectF(r.left() + 20, r.top() + r.height() * 0.42 + cap + 14, r.width() - 40, 44), Qt::TextWordWrap, list[i].line);
+        // Title, description and status anchored in the clean lower scrim band
+        const double cap = std::clamp(r.width() / 20.0, 14.0, 19.0);
+        const double titleY = r.bottom() - 96.0;
+        drawDisplay(p, QPointF(r.left() + 18, titleY), list[i].title, cap, hot ? Qt::white : kBone);
+        p.setFont(ui(9.5));
+        p.setPen(hot ? kBone : QColor(0xB4, 0xBC, 0xCA));
+        p.drawText(QRectF(r.left() + 18, titleY + cap + 8.0, r.width() - 36, 34), Qt::TextWordWrap, list[i].line);
         if (!status_[i].isEmpty()) {
-            const QRectF sr(r.left() + 20, r.bottom() - 36, r.width() - 40, 20);
-            p.setPen(QPen(kLine, 1));
-            p.drawLine(QPointF(r.left() + 1, sr.top() - 8), QPointF(r.right() - 1, sr.top() - 8));
+            const QRectF sr(r.left() + 18, r.bottom() - 28, r.width() - 36, 18);
             p.setPen(Qt::NoPen);
-            p.setBrush(live_[i] ? kAcid : kDim);
+            p.setBrush(live_[i] ? kSuccess : kDim);
             p.drawEllipse(QPointF(sr.left() + 3, sr.center().y()), 3, 3);
-            p.setFont(ui(9.5, 500));
-            p.setPen(live_[i] ? kAcid : kDim);
-            p.drawText(sr.adjusted(14, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, status_[i].toUpper());
+            p.setFont(ui(8.8, 500));
+            p.setPen(live_[i] ? kSuccess : kDim);
+            p.drawText(sr.adjusted(13, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, status_[i]);
         }
     }
     p.setFont(ui(9.5));
     p.setPen(kDim);
-    p.drawText(QRectF(40, height() - 44, width() - 80, 20), Qt::AlignLeft | Qt::AlignVCenter, footer_);
+    p.drawText(QRectF(38, height() - 38, width() - 76, 20), Qt::AlignLeft | Qt::AlignVCenter, footer_);
+}
+
+void HomeView::stepAnim() {
+    bool settled = true;
+    for (int i = 0; i < 6; ++i) {
+        const double target = (i == hover_) ? 1.0 : 0.0;
+        const double d = target - hoverFrac_[i];
+        if (std::abs(d) > 0.015) {
+            hoverFrac_[i] += d * 0.24;
+            settled = false;
+        } else {
+            hoverFrac_[i] = target;
+        }
+    }
+    if (settled) animTimer_.stop();
+    update();
+}
+
+void HomeView::leaveEvent(QEvent *) {
+    if (hover_ < 0) return;
+    hover_ = -1;
+    setCursor(Qt::ArrowCursor);
+    if (reducedMotion()) {
+        for (double &f : hoverFrac_) f = 0.0;
+        animTimer_.stop();
+        update();
+    } else if (!animTimer_.isActive()) {
+        animTimer_.start();
+    }
 }
 
 void HomeView::mouseMoveEvent(QMouseEvent *e) {
@@ -240,7 +396,13 @@ void HomeView::mouseMoveEvent(QMouseEvent *e) {
     if (h != hover_) {
         hover_ = h;
         setCursor(h >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
-        update();
+        if (reducedMotion()) {
+            for (int i = 0; i < 6; ++i) hoverFrac_[i] = (i == hover_) ? 1.0 : 0.0;
+            animTimer_.stop();
+            update();
+        } else if (!animTimer_.isActive()) {
+            animTimer_.start();
+        }
     }
 }
 
@@ -261,18 +423,19 @@ RunPanel::RunPanel(QWidget *parent) : QWidget(parent) {
     jl->setContentsMargins(0, 0, 0, 0);
     jl->setSpacing(8);
     jl->addStretch(1);
-    stop_ = new QPushButton(tr("STOP"));
+    stop_ = new QPushButton(tr("Stop"));
     stop_->setProperty("kind", "danger");
     stop_->setEnabled(false);
     connect(stop_, &QPushButton::clicked, this, [this]() { proc_.kill(); });
     jl->addWidget(stop_);
-    status_ = new QLabel(tr("IDLE"));
-    status_->setFont(ui(11, 500));
+    status_ = new QLabel(tr("Ready — select a run above to stream live output"));
+    status_->setFont(ui(9.5, 500));
     status_->setStyleSheet(QStringLiteral("color: %1;").arg(kDim.name()));
     console_ = new QPlainTextEdit;
     console_->setReadOnly(true);
     console_->setMaximumBlockCount(8000);
-    console_->setFont(mono(10));
+    console_->setFont(mono(9.8));
+    console_->setPlaceholderText(tr("Run output, check pass/fail metrics, and telemetry logs appear here…"));
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(8);
@@ -288,7 +451,7 @@ RunPanel::RunPanel(QWidget *parent) : QWidget(parent) {
     connect(&proc_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus st) {
         const bool ok = st == QProcess::NormalExit && code == 0;
         const QString secs = QString::number(clock_.elapsed() / 1000.0, 'f', 1);
-        status_->setText(ok ? tr("■ %1 PASSED  (%2 S)").arg(current_, secs) : tr("■ %1 FAILED  (EXIT %2, %3 S)").arg(current_).arg(code).arg(secs));
+        status_->setText(ok ? tr("● %1 passed (%2 s)").arg(current_, secs) : tr("● %1 failed (exit %2, %3 s)").arg(current_).arg(code).arg(secs));
         status_->setStyleSheet(QStringLiteral("color: %1;").arg((ok ? kAcid : kSignal).name()));
         stop_->setEnabled(false);
         for (QPushButton *b : jobs_->findChildren<QPushButton *>())
@@ -315,7 +478,7 @@ void RunPanel::run(const QString &label, const QString &program, const QStringLi
     current_ = label;
     console_->clear();
     console_->appendPlainText(QStringLiteral("$ %1 %2").arg(QFileInfo(prog).fileName(), args.join(QLatin1Char(' '))));
-    status_->setText(tr("▶ %1 RUNNING…").arg(label));
+    status_->setText(tr("▶ %1 running…").arg(label));
     status_->setStyleSheet(QStringLiteral("color: %1;").arg(kWarn.name()));
     for (QPushButton *b : jobs_->findChildren<QPushButton *>()) b->setEnabled(b == stop_);
     clock_.start();
@@ -325,47 +488,54 @@ void RunPanel::run(const QString &label, const QString &program, const QStringLi
 // ================================================================ simulator
 SimulatorArea::SimulatorArea(QWidget *parent) : QWidget(parent) {
     list_ = new QListWidget;
-    list_->setFont(ui(11));
+    list_->setFont(ui(10.5));
     title_ = new QLabel;
-    title_->setFont(ui(14, 500));
+    title_->setFont(ui(14, 600));
     desc_ = dim(QString());
     desc_->setStyleSheet(QStringLiteral("color: %1;").arg(kBone.name()));
+    briefing_ = new QTextBrowser;
+    briefing_->setFrameShape(QFrame::NoFrame);
+    briefing_->viewport()->setAutoFillBackground(false);
+    briefing_->setOpenLinks(false);
+    briefing_->setMaximumHeight(128);
+    briefing_->setFont(ui(9.5));
     speed_ = new QDoubleSpinBox;
     speed_->setRange(0.5, 50);
     speed_->setValue(5);
-    speed_->setPrefix(tr("SPEED "));
+    speed_->setPrefix(tr("Speed "));
     speed_->setSuffix(QStringLiteral("×"));
     speed_->setToolTip(tr("Simulated seconds per real second"));
-    auto *live = cmdButton(tr("FLY LIVE"), "primary");
+    auto *live = cmdButton(tr("Fly live"), "primary");
     live->setToolTip(tr("Start this scenario as a live backend, then command it in Operations"));
-    auto *stop = cmdButton(tr("STOP LIVE"), "danger");
+    auto *stop = cmdButton(tr("Stop live"), "danger");
     runner_ = new RunPanel;
-    auto *check = cmdButton(tr("RUN CHECKS"));
-    check->setToolTip(tr("Run the scenario headless and evaluate its [checks]"));
-    auto *record = cmdButton(tr("RECORD REPLAY"));
-    record->setToolTip(tr("Run headless and save a replay to out/<scenario>.json for the viewer"));
+    auto *check = cmdButton(tr("Run checks"));
+    check->setToolTip(tr("Run the scenario headless and evaluate its acceptance checks"));
+    auto *record = cmdButton(tr("Record replay"));
+    record->setToolTip(tr("Run headless and save a replay to out/<scenario>.json"));
     connect(live, &QPushButton::clicked, this, [this]() { emit startLive(scenario(), speed()); });
     connect(stop, &QPushButton::clicked, this, &SimulatorArea::stopLive);
     connect(check, &QPushButton::clicked, this, [this]() {
-        runner_->run(tr("CHECKS"), QStringLiteral("python"), {QStringLiteral("-m"), QStringLiteral("swarmnet.sim"), scenario(), QStringLiteral("-v")});
+        runner_->run(tr("Scenario checks"), QStringLiteral("python"), {QStringLiteral("-m"), QStringLiteral("swarmnet.sim"), scenario(), QStringLiteral("-v")});
     });
     connect(record, &QPushButton::clicked, this, [this]() {
         const QString name = QFileInfo(scenario()).completeBaseName();
-        runner_->run(tr("RECORD"), QStringLiteral("python"),
+        runner_->run(tr("Record replay"), QStringLiteral("python"),
                      {QStringLiteral("-m"), QStringLiteral("swarmnet.sim"), scenario(), QStringLiteral("--record"), QStringLiteral("out/%1.json").arg(name)});
     });
-    runner_->addJob(tr("ALL SCENARIOS"), tr("The whole battery, single-drone and swarm, with comparisons"), QStringLiteral("python"),
+    runner_->addJob(tr("Run all scenarios"), tr("Run the full single-drone and swarm battery with comparisons"), QStringLiteral("python"),
                     {QStringLiteral("-m"), QStringLiteral("swarmnet.sim"), QStringLiteral("scenarios"), QStringLiteral("--compare"), QStringLiteral("-v")});
     connect(list_, &QListWidget::currentRowChanged, this, [this](int) {
         QListWidgetItem *it = list_->currentItem();
         if (!it) return;
         title_->setText(it->text());
         desc_->setText(it->data(Qt::UserRole + 1).toString());
+        briefing_->setHtml(it->data(Qt::UserRole + 2).toString());
     });
 
     auto *scenarios = new Plate(tr("Scenarios"));
     scenarios->body()->addWidget(list_);
-    auto *detail = new Plate(tr("Scenario"));
+    auto *detail = new Plate(tr("Scenario briefing"));
     auto *buttons = new QHBoxLayout;
     buttons->setSpacing(8);
     buttons->addWidget(speed_);
@@ -376,16 +546,27 @@ SimulatorArea::SimulatorArea(QWidget *parent) : QWidget(parent) {
     buttons->addWidget(record);
     detail->body()->addWidget(title_);
     detail->body()->addWidget(desc_);
+    detail->body()->addWidget(briefing_);
     detail->body()->addLayout(buttons);
     detail->body()->addWidget(runner_, 1);
     auto *split = new QSplitter;
     split->addWidget(scenarios);
     split->addWidget(detail);
-    split->setSizes({380, 1000});
+    split->setSizes({340, 1040});
+
+    tabs_ = new LiquidTabWidget;
+    tabs_->addTab(split, tr("Scenarios & Swarm Comms"));
+    tabs_->addTab(new TestingArea, tr("Verification Suite"));
+    theme::sizeToCurrentPage(tabs_->findChild<QStackedWidget *>());
+
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
-    lay->addWidget(split);
+    lay->addWidget(tabs_);
     load();
+}
+
+void SimulatorArea::showTestSuite() {
+    if (tabs_) tabs_->setCurrentIndex(1);
 }
 
 void SimulatorArea::load() {
@@ -396,19 +577,25 @@ void SimulatorArea::load() {
     std::stable_sort(files.begin(), files.end(), [](const QString &a, const QString &b) {  // swarm ones first
         return a.startsWith(QStringLiteral("swarm_")) && !b.startsWith(QStringLiteral("swarm_"));
     });
-    for (const QString &f : files) {
+    int defaultRow = 0;
+    for (int i = 0; i < files.size(); ++i) {
+        const QString &f = files[i];
         QFile file(dir.filePath(f));
-        QString desc;
-        if (file.open(QIODevice::ReadOnly)) desc = descRe.match(QString::fromUtf8(file.readAll())).captured(1);
-        auto *it = new QListWidgetItem(f.chopped(5).toUpper());
+        QString raw, desc;
+        if (file.open(QIODevice::ReadOnly)) {
+            raw = QString::fromUtf8(file.readAll());
+            desc = descRe.match(raw).captured(1);
+        }
+        const QString stem = f.chopped(5);
+        auto *it = new QListWidgetItem(friendlyScenarioName(stem));
         it->setData(Qt::UserRole, QStringLiteral("scenarios/") + f);
         it->setData(Qt::UserRole + 1, desc);
+        it->setData(Qt::UserRole + 2, parseScenarioBriefing(raw));
         it->setToolTip(desc);
         list_->addItem(it);
+        if (stem == QStringLiteral("swarm_contested")) defaultRow = i;
     }
-    for (int i = 0; i < list_->count(); ++i)
-        if (list_->item(i)->text() == QStringLiteral("SWARM_CONTESTED")) list_->setCurrentRow(i);
-    if (list_->currentRow() < 0) list_->setCurrentRow(0);
+    if (list_->count() > 0) list_->setCurrentRow(defaultRow);
 }
 
 QString SimulatorArea::scenario() const {
@@ -420,17 +607,17 @@ double SimulatorArea::speed() const { return speed_->value(); }
 // ================================================================ testing
 TestingArea::TestingArea(QWidget *parent) : QWidget(parent) {
     runner_ = new RunPanel;
-    summary_ = new QLabel(tr("Nothing run yet in this session."));
-    summary_->setFont(ui(11));
+    summary_ = new QLabel(tr("No checks run yet in this session."));
+    summary_->setFont(ui(10.0, 500));
     const QString py = QStringLiteral("python");
-    runner_->addJob(tr("PYTHON TESTS"), tr("pytest: unit, architecture, design and scenario tests"), py, {QStringLiteral("-m"), QStringLiteral("pytest"), QStringLiteral("-q")});
-    runner_->addJob(tr("SCENARIO BATTERY"), tr("Every scenario with its checks"), py,
+    runner_->addJob(tr("Python tests"), tr("pytest: unit, architecture, design, electronics and scenario tests"), py, {QStringLiteral("-m"), QStringLiteral("pytest"), QStringLiteral("-q")});
+    runner_->addJob(tr("Scenario battery"), tr("Run every scenario and verify all acceptance checks"), py,
                     {QStringLiteral("-m"), QStringLiteral("swarmnet.sim"), QStringLiteral("scenarios"), QStringLiteral("--compare")});
-    runner_->addJob(tr("FLEET CHECK"), tr("Validate fleet/: models, units, hardware vs extensions"), py,
+    runner_->addJob(tr("Fleet check"), tr("Validate fleet/: models, units, hardware vs extensions"), py,
                     {QStringLiteral("-m"), QStringLiteral("swarmnet.design"), QStringLiteral("check")});
-    runner_->addJob(tr("LINT"), tr("ruff check"), py, {QStringLiteral("-m"), QStringLiteral("ruff"), QStringLiteral("check"), QStringLiteral(".")});
+    runner_->addJob(tr("Lint (ruff)"), tr("ruff check across repository"), py, {QStringLiteral("-m"), QStringLiteral("ruff"), QStringLiteral("check"), QStringLiteral(".")});
     const QString appTests = QCoreApplication::applicationDirPath() + QStringLiteral("/gcs_tests");
-    QPushButton *app = runner_->addJob(tr("APP TESTS"), tr("The desktop app's own tests (gcs_tests)"), appTests, {});
+    QPushButton *app = runner_->addJob(tr("App tests"), tr("Desktop app C++ test suite (gcs_tests)"), appTests, {});
     app->setEnabled(QFileInfo::exists(appTests));
     if (!app->isEnabled()) app->setToolTip(tr("gcs_tests was not built next to this app"));
     connect(runner_, &RunPanel::finished, this, [this](const QString &label, bool ok) {
@@ -441,8 +628,8 @@ TestingArea::TestingArea(QWidget *parent) : QWidget(parent) {
         parts.sort();
         summary_->setText(parts.join(QStringLiteral("     ")));
     });
-    auto *plate = new Plate(tr("Testing"));
-    plate->body()->addWidget(dim(tr("Everything here must pass before a commit. Each job runs in the repository with its own venv.")));
+    auto *plate = new Plate(tr("Verification suite"));
+    plate->body()->addWidget(dim(tr("Run unit tests, scenario verification, fleet validation, lint, and desktop C++ tests.")));
     plate->body()->addWidget(summary_);
     plate->body()->addWidget(runner_, 1);
     auto *lay = new QVBoxLayout(this);
@@ -452,79 +639,12 @@ TestingArea::TestingArea(QWidget *parent) : QWidget(parent) {
 
 // ================================================================ code map
 CodeMapArea::CodeMapArea(CodeEditor *editor, QWidget *parent) : QWidget(parent), editor_(editor) {
-    map_ = new QTreeWidget;
-    map_->setHeaderHidden(true);
-    map_->setColumnCount(1);
-    map_->setFont(ui(11));
-    map_->setIndentation(16);
-    connect(map_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *it) {
-        if (!it) return;
-        const QString path = it->data(0, Qt::UserRole).toString();
-        if (!path.isEmpty()) editor_->showFolder(paths::repoRoot() + QLatin1Char('/') + path);
-    });
-    auto *mapPlate = new Plate(tr("Code map"));
-    mapPlate->body()->addWidget(map_);
-    mapPlate->setMinimumWidth(220);
-    auto *split = new QSplitter;
-    split->addWidget(mapPlate);
-    split->addWidget(editor_);
-    split->setSizes({360, 1100});
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
-    lay->addWidget(split);
-    refresh();
+    lay->addWidget(editor_, 1);
 }
 
-void CodeMapArea::refresh() {
-    map_->clear();
-    struct Section { QString title, path, line; };
-    const QList<Section> sections = {
-        {tr("ONBOARD CORE"), QStringLiteral("src/swarmnet/backbone"), tr("Runs on every drone: navigation, swarm, comms, platform, drivers")},
-        {tr("EXTENSIONS"), QStringLiteral("src/swarmnet/extensions"), tr("Optional missions; each declares the hardware it needs")},
-        {tr("CONTRACTS"), QStringLiteral("src/swarmnet/contracts"), tr("The interface between everything: messages, topics, extension API")},
-        {tr("GROUND"), QStringLiteral("src/swarmnet/ground"), tr("Ground station, logins, audit, viewer")},
-        {tr("DESIGN"), QStringLiteral("src/swarmnet/design"), tr("Models, units, vortex lattice, performance")},
-        {tr("SIMULATOR"), QStringLiteral("src/swarmnet/sim"), tr("Swarm and single-drone simulators, PX4/Gazebo bridges")},
-        {tr("FLEET DATA"), QStringLiteral("fleet"), tr("Your drone designs and physical units (TOML)")},
-        {tr("SCENARIOS"), QStringLiteral("scenarios"), tr("Simulated missions with pass/fail checks")},
-        {tr("TESTS"), QStringLiteral("tests"), tr("pytest suites")},
-        {tr("DESKTOP APP"), QStringLiteral("gcs/src"), tr("This app (C++ / Qt 6)")},
-        {tr("DOCS"), QStringLiteral("docs"), tr("Architecture, roadmap, hardware plan, ADRs")},
-    };
-    QTreeWidgetItem *extItem = nullptr;
-    for (const Section &s : sections) {
-        auto *it = new QTreeWidgetItem(map_, {s.title});
-        it->setData(0, Qt::UserRole, s.path);
-        it->setToolTip(0, s.line + QStringLiteral("\n") + s.path);
-        it->setForeground(0, s.title == tr("ONBOARD CORE") || s.title == tr("EXTENSIONS") ? kAcid : kBone);
-        if (s.path.endsWith(QStringLiteral("/extensions"))) extItem = it;
-        if (s.path.endsWith(QStringLiteral("/backbone"))) {
-            for (const QString &sub : {QStringLiteral("navigation"), QStringLiteral("swarm"), QStringLiteral("comms"), QStringLiteral("platform"), QStringLiteral("drivers")}) {
-                auto *c = new QTreeWidgetItem(it, {sub.toUpper()});
-                c->setData(0, Qt::UserRole, s.path + QLatin1Char('/') + sub);
-            }
-        }
-    }
-    map_->expandAll();
-    py::json(this, QStringLiteral("swarmnet.design"), {QStringLiteral("list")}, [this, extItem](const QJsonDocument &doc, const QString &) {
-        if (!extItem || doc.isNull()) return;
-        const QJsonObject exts = doc.object().value(QStringLiteral("extensions")).toObject();
-        for (auto it = exts.begin(); it != exts.end(); ++it) {
-            QStringList needs;
-            for (const QJsonValue &v : it.value().toArray()) needs << v.toString();
-            // entry point "small_uav_detector" lives in the package that registers it: find by name
-            QString pkg;
-            for (const QString &d : QDir(paths::repoRoot() + QStringLiteral("/src/swarmnet/extensions")).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-                QFile f(paths::repoRoot() + QStringLiteral("/src/swarmnet/extensions/") + d + QStringLiteral("/__init__.py"));
-                if (f.open(QIODevice::ReadOnly) && f.readAll().contains(QStringLiteral("name=\"%1\"").arg(it.key()).toUtf8())) pkg = d;
-            }
-            auto *c = new QTreeWidgetItem(extItem, {it.key().toUpper() + (needs.isEmpty() ? QString() : QStringLiteral("  ← ") + needs.join(QStringLiteral(", ")).toUpper())});
-            c->setToolTip(0, needs.isEmpty() ? tr("needs no special hardware") : tr("needs: %1").arg(needs.join(QStringLiteral(", "))));
-            if (!pkg.isEmpty()) c->setData(0, Qt::UserRole, QStringLiteral("src/swarmnet/extensions/") + pkg);
-        }
-        extItem->setExpanded(true);
-    });
-}
+void CodeMapArea::refresh() {}
 
 // ================================================================ field
 FieldArea::FieldArea(QWidget *parent) : QWidget(parent) {
@@ -535,7 +655,7 @@ FieldArea::FieldArea(QWidget *parent) : QWidget(parent) {
     checklist_->setFont(ui(11));
     checklist_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     checklist_->setTextFormat(Qt::RichText);
-    auto *connectBtn = cmdButton(tr("CONNECT (MAVLINK)"));
+    auto *connectBtn = cmdButton(tr("Connect (MAVLink)"));
     connectBtn->setEnabled(false);
     connectBtn->setToolTip(tr("Phase W6: an autopilot-neutral MAVLink link"));
 
@@ -545,7 +665,7 @@ FieldArea::FieldArea(QWidget *parent) : QWidget(parent) {
                                      "aircraft) or PX4, telemetry, arming checks from the unit's model, mode changes, mission upload, and logbook "
                                      "entries written by each flight. Until then, the PX4 bridge can be tried against its built-in stand-in below.")));
     auto *runner = new RunPanel;
-    runner->addJob(tr("PX4 STAND-IN FLIGHT"), tr("One drone through the MAVLink bridge against the built-in PX4 stand-in"), QStringLiteral("python"),
+    runner->addJob(tr("PX4 stand-in flight"), tr("One drone through the MAVLink bridge against the built-in PX4 stand-in"), QStringLiteral("python"),
                    {QStringLiteral("-m"), QStringLiteral("swarmnet.sim.px4_run"), QStringLiteral("--fake"), QStringLiteral("--duration"), QStringLiteral("40")});
     auto *row = new QHBoxLayout;
     row->addWidget(connectBtn);

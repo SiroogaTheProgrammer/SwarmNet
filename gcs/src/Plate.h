@@ -1,10 +1,12 @@
 #pragma once
-// A "plate": the panel of the theme. Rounded frame with a cut top-right corner, a header with an
-// optional index tag (mint outline) and the title in caps, a status at the right that turns into a
-// filled mint badge, with a mint edge bar, while the plate needs the operator's action.
+// A "plate": the minimalist liquid-glass card of the theme. Smooth rounded corners, translucent
+// frosted backdrop sampling the ambient liquid (or map), subtle specular rim illumination, a
+// calm header with an optional pill index tag, title, and status pill that lights up in mint
+// while the plate needs the operator's attention.
 
 #include <QFrame>
 
+class QEnterEvent;
 class QLabel;
 class QVBoxLayout;
 
@@ -16,14 +18,17 @@ public:
     QVBoxLayout *body() const { return body_; }
     void setStatus(const QString &text);
     void setTitle(const QString &text);
-    void setAttention(bool on);  // mint badge + edge bar in the header
+    void setAttention(bool on);  // luminous mint pill badge + edge glow in the header
     void setAccent(const QColor &) {}  // kept for callers of the previous theme
 
 protected:
     void paintEvent(QPaintEvent *e) override;
+    void enterEvent(QEnterEvent *e) override;
+    void leaveEvent(QEvent *e) override;
 
 private:
     QLabel *index_, *title_, *status_;
     QVBoxLayout *body_;
     bool attention_ = false;
+    bool hovered_ = false;
 };

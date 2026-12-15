@@ -23,7 +23,10 @@ QString num(double v) {
 }  // namespace
 
 // ---------------------------------------------------------------- chart
-ChartView::ChartView(QWidget *parent) : QWidget(parent) { setMinimumSize(220, 130); }
+ChartView::ChartView(QWidget *parent) : QWidget(parent) {
+    setMinimumSize(220, 130);
+    setAttribute(Qt::WA_TranslucentBackground);
+}
 
 void ChartView::setLabels(const QString &title, const QString &xLabel, const QString &yLabel) {
     title_ = title, xLabel_ = xLabel, yLabel_ = yLabel;
@@ -49,13 +52,11 @@ void ChartView::addMarker(double x, const QString &label, const QColor &color) {
 void ChartView::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.fillRect(rect(), kVoid);
-    p.setPen(QPen(kLine, 1));
-    p.setBrush(kPanel);
-    p.drawPath(panelPath(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5, 12));
-    p.setFont(ui(10, 600));
+    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    paintGlass(p, this, panelPath(r, kRadiusCard));
+    p.setFont(ui(10.5, 600));
     p.setPen(kBone);
-    p.drawText(QRectF(12, 6, width() - 24, 20), Qt::AlignLeft | Qt::AlignVCenter, title_.toUpper());
+    p.drawText(QRectF(16, 10, width() - 32, 20), Qt::AlignLeft | Qt::AlignVCenter, humanizeLabel(title_));
     double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
     for (const Series &s : series_)
         for (const QPointF &pt : s.pts) {
@@ -115,11 +116,11 @@ void ChartView::paintEvent(QPaintEvent *) {
         p.drawText(QRectF(a.x() - 30, plot.bottom() + 7, 60, 14), Qt::AlignCenter, num(x));
     }
     p.setPen(kDim);
-    p.drawText(QRectF(plot.left(), height() - 22, plot.width(), 16), Qt::AlignCenter, xLabel_.toUpper());
+    p.drawText(QRectF(plot.left(), height() - 22, plot.width(), 16), Qt::AlignCenter, humanizeLabel(xLabel_));
     p.save();
     p.translate(14, plot.center().y());
     p.rotate(-90);
-    p.drawText(QRectF(-plot.height() / 2, -8, plot.height(), 16), Qt::AlignCenter, yLabel_.toUpper());
+    p.drawText(QRectF(-plot.height() / 2, -8, plot.height(), 16), Qt::AlignCenter, humanizeLabel(yLabel_));
     p.restore();
     p.setClipRect(plot.adjusted(-2, -2, 2, 2));
     if (y0 < 0 && y1 > 0) {  // zero line
@@ -160,7 +161,7 @@ void ChartView::paintEvent(QPaintEvent *) {
     double lx = plot.right();
     p.setFont(ui(8.5));
     for (int i = int(series_.size()) - 1; i >= 0; --i) {  // legend, right-aligned on the title row
-        const QString name = series_[i].name.toUpper();
+        const QString name = humanizeLabel(series_[i].name);
         const double w = QFontMetrics(p.font()).horizontalAdvance(name);
         lx -= w;
         p.setPen(series_[i].color);
@@ -217,7 +218,16 @@ void fillAeroCharts(const QJsonObject &r, ChartView *power, ChartView *ld, Chart
 }
 
 // ---------------------------------------------------------------- planform
-PlanformView::PlanformView(QWidget *parent) : QWidget(parent) { setMinimumSize(200, 160); }
+PlanformView::PlanformView(QWidget *parent)
+    : QWidget(parent), emptyText_(tr("Select a model to view planform")) {
+    setMinimumSize(200, 160);
+    setAttribute(Qt::WA_TranslucentBackground);
+}
+
+void PlanformView::setEmptyText(const QString &text) {
+    emptyText_ = text;
+    update();
+}
 
 void PlanformView::setModel(const QJsonArray &surfaces, double cgX) {
     surfaces_ = surfaces;
@@ -234,16 +244,23 @@ void PlanformView::setReport(const QJsonObject &report) {
 void PlanformView::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.fillRect(rect(), kVoid);
-    p.setPen(QPen(kLine, 1));
-    p.setBrush(kPanel);
-    p.drawPath(panelPath(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5, 12));
-    // dot field
+    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    const QPainterPath card = panelPath(r, kRadiusCard);
+    paintGlass(p, this, card);
+    p.save();
+    p.setClipPath(card);
+    // subtle minimalist dot grid
     p.setPen(Qt::NoPen);
-    p.setBrush(kGridDot);
-    for (int x = 12; x < width(); x += 24)
-        for (int y = 12; y < height(); y += 24) p.drawRect(QRectF(x, y, 1.3, 1.3));
-    if (surfaces_.isEmpty()) return;
+    p.setBrush(alpha(kBone, 24));
+    for (int x = 16; x < width() - 8; x += 26)
+        for (int y = 16; y < height() - 8; y += 26) p.drawEllipse(QPointF(x, y), 0.9, 0.9);
+    if (surfaces_.isEmpty()) {
+        p.setPen(kDim);
+        p.setFont(ui(10));
+        p.drawText(rect().adjusted(24, 24, -24, -24), Qt::AlignCenter | Qt::TextWordWrap, emptyText_);
+        p.restore();
+        return;
+    }
 
     // each horizontal surface as the four corners of its right half (y, x); top view: nose up
     struct Quad { QPointF le0, le1, te1, te0; bool vertical; QString role; double y; };
@@ -297,8 +314,8 @@ void PlanformView::paintEvent(QPaintEvent *) {
             poly << map(pt[1].toDouble(), pt[0].toDouble());
         }
         const double ratio = std::clamp(st.value(QStringLiteral("cl")).toDouble() / std::max(0.05, st.value(QStringLiteral("cl_max")).toDouble()), 0.0, 1.0);
-        // dim green when lightly loaded, amber, then signal red at the stall
-        const QColor col = ratio < 0.6 ? kAcid : ratio < 0.85 ? kWarn : kSignal;
+        // calm emerald when lightly loaded, amber, then coral at the stall
+        const QColor col = ratio < 0.6 ? kSuccess : ratio < 0.85 ? kWarn : kSignal;
         p.setPen(QPen(alpha(col, 70), 0.5));
         p.setBrush(alpha(col, int(70 + 150 * ratio)));
         p.drawPolygon(poly);
@@ -349,12 +366,15 @@ void PlanformView::paintEvent(QPaintEvent *) {
     p.setPen(QPen(kDim, 1.2));
     p.drawLine(b0, b0 + QPointF(barM * sc, 0));
     p.setFont(ui(8.5));
-    p.drawText(QRectF(b0.x(), b0.y() - 16, barM * sc, 14), Qt::AlignCenter, QStringLiteral("%1 M").arg(barM));
-    p.drawText(QRectF(10, height() - 24, 200, 16), Qt::AlignLeft, tr("NOSE UP · TOP VIEW"));
+    p.drawText(QRectF(b0.x(), b0.y() - 16, barM * sc, 14), Qt::AlignCenter, QStringLiteral("%1 m").arg(barM));
+    p.drawText(QRectF(14, height() - 24, 200, 16), Qt::AlignLeft, tr("Nose up · Top view"));
+    p.restore();
 }
 
 // ---------------------------------------------------------------- timeline
-TimelineView::TimelineView(QWidget *parent) : QWidget(parent) {}
+TimelineView::TimelineView(QWidget *parent) : QWidget(parent) {
+    setAttribute(Qt::WA_TranslucentBackground);
+}
 
 void TimelineView::setEntries(const QList<Entry> &entries, const QString &emptyText) {
     entries_ = entries;
@@ -380,7 +400,6 @@ QSize TimelineView::sizeHint() const {
 void TimelineView::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.fillRect(rect(), kPanel);
     if (entries_.isEmpty()) {
         p.setPen(kDim);
         p.setFont(ui(10));
@@ -388,7 +407,7 @@ void TimelineView::paintEvent(QPaintEvent *) {
         return;
     }
     const double rail = 132;
-    p.setPen(QPen(kLine, 2));
+    p.setPen(QPen(QColor(255, 255, 255, 26), 1.5));
     p.drawLine(QPointF(rail, 12), QPointF(rail, height() - 12));
     double y = 16;
     const int textW = std::max(120, width() - 190);
@@ -399,7 +418,7 @@ void TimelineView::paintEvent(QPaintEvent *) {
         p.drawText(QRectF(8, y, rail - 22, 18), Qt::AlignRight | Qt::AlignVCenter, e.date);
         p.setPen(QPen(kVoid, 2));
         p.setBrush(e.color);
-        p.drawRect(QRectF(rail - 6, y + 3, 12, 12));
+        p.drawEllipse(QPointF(rail, y + 9), 5.5, 5.5);
         p.setFont(ui(10.5, 500));
         p.setPen(e.color);
         const QString head = e.kind.toUpper() + (e.title.isEmpty() ? QString() : QStringLiteral("   ") + e.title);

@@ -1,0 +1,96 @@
+#pragma once
+#include <QHash>
+#include <QPointer>
+// DESIGN → 3D · CAD: the full 3-D model of a fleet design (or a synthesis result) in a CAD
+// viewport, with live parametric editing. Every edit patches the revision's TOML text, which
+// `python -m swarmnet.design mesh --stdin --analyse` re-meshes and re-analyses (~0.25 s), so the
+// numbers beside the model are the real aerodynamics of what you see. Saving writes the next
+// revision; an existing revision is never changed.
+
+#include <QJsonObject>
+#include <QWidget>
+
+class QComboBox;
+class QDoubleSpinBox;
+class QFormLayout;
+class QLabel;
+class QPushButton;
+class QSlider;
+class QTextBrowser;
+class QTimer;
+class QTreeWidget;
+class QTreeWidgetItem;
+class QVBoxLayout;
+class Viewer3D;
+
+class CadStudio : public QWidget {
+    Q_OBJECT
+public:
+    explicit CadStudio(QWidget *parent = nullptr);
+    void setFleetDir(const QString &dir) { fleetDir_ = dir; }
+    void setModels(const QStringList &codes);  // from `list`
+    void open(const QString &code, int revision = 0);
+    // An unsaved model (a synthesis result): viewable and editable, saved under a code name.
+    void openText(const QString &toml, const QString &label);
+    // Play a flight action in 3D: {"surfaces": {name: deg}, "motors": {name or ref: 0..1},
+    // "motor_parts": {ref: part}}. Surface names may be CAD part names or the electronics'
+    // ("wing aileron (L)"); everything not named returns to neutral. Eased over 0.4 s.
+    void playAction(const QJsonObject &action);
+    QString resolvePart(const QString &name) const;  // a CAD part name for `name`, or empty
+    // The same, for model `code`: opens it first when another is shown.
+    void playActionFor(const QString &code, const QJsonObject &action);
+
+signals:
+    void savedRevision(const QString &code, int revision);
+    // "Balance" in the tools pill: the model as it stands now, edits included
+    void balanceRequested(const QString &toml, const QString &label);
+
+private:
+    void loadModel();
+    void buildEditors(const QJsonObject &model);
+    void remesh();
+    void showMesh(const QJsonObject &mesh, bool keepCamera);
+    void fillParts();
+    void showPart(const QString &name);
+    void showAnalysis();
+    void save();
+    void exportAs(const QString &kind);
+    void setDirty(bool on);
+    QString patched() const;
+
+    QString fleetDir_, code_, label_, original_;
+    int revision_ = 0;
+    QJsonObject mesh_;
+    QHash<QString, double> shownDefl_;  // the surface angles on screen now (for easing)
+    QPointer<class QVariantAnimation> actionAnim_;
+    QJsonObject pendingAction_;  // played once the requested model has meshed
+    QPushButton *actionsBtn_ = nullptr;
+    // editor state: (table header, occurrence, key) -> spin box / combo
+    struct Edit {
+        QString header;
+        int occurrence;
+        QString key;
+        QDoubleSpinBox *spin = nullptr;
+        QComboBox *combo = nullptr;
+        double initial = 0;
+        QString initialText;
+    };
+    QVector<Edit> edits_;
+    int request_ = 0;
+    bool dirty_ = false, loading_ = false;
+
+    QComboBox *model_, *rev_;
+    QVBoxLayout *editorBox_;
+    QWidget *editors_ = nullptr;
+    QPushButton *reset_, *save_;
+    QLabel *status_;
+    Viewer3D *view_;
+    QPushButton *modeBtn_[3], *sectionBtn_, *markersBtn_, *wiringBtn_ = nullptr;
+    QComboBox *sectionAxis_;
+    QSlider *sectionPos_, *deflect_;
+    QLabel *deflectLabel_;
+    QTreeWidget *parts_;
+    QTextBrowser *props_, *numbers_;
+    QTimer *debounce_;
+    QStringList airfoils_;
+};
