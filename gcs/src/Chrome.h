@@ -1,12 +1,13 @@
 #pragma once
-// The window's chrome in the operations-console look: the icon rail on the left that switches
-// areas, the chip bar along the top, and the floating glass cards over the operations map (the
-// mission card and the assistant panel).
+// The window's chrome in the minimalist liquid-glass look: the floating rounded glass icon rail
+// on the left with smooth active-indicator motion, the airy pill chip bar along the top, and
+// the floating glass cards over the operations map (mission card and assistant panel).
 
 #include "Theme.h"
 
 #include <QList>
 #include <QPair>
+#include <QTimer>
 #include <QWidget>
 
 // ---------------------------------------------------------------- icon rail
@@ -19,8 +20,8 @@ public:
     void addTool(theme::Icon icon, const QString &tip);
     void setCurrent(int area);
     QRect toolRect(int tool) const;  // for popping a menu up beside a tool
-    QSize sizeHint() const override { return {64, 480}; }
-    QSize minimumSizeHint() const override { return {64, 200}; }
+    QSize sizeHint() const override { return {70, 480}; }
+    QSize minimumSizeHint() const override { return {70, 200}; }
 
 signals:
     void areaChosen(int area);
@@ -30,17 +31,21 @@ protected:
     void paintEvent(QPaintEvent *) override;
     void mouseMoveEvent(QMouseEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
-    void leaveEvent(QEvent *) override {
-        hover_ = -1;
-        update();
-    }
+    void leaveEvent(QEvent *) override;
     bool event(QEvent *e) override;  // tooltips
 
 private:
+    void startAnim();
+    void stepAnim();
     QRect areaRect(int i) const;
     int hit(const QPoint &pos) const;  // 0.. areas, 1000+ tools, -1 nothing
     QList<QPair<theme::Icon, QString>> areas_, tools_;
     int current_ = 0, hover_ = -1;
+    double activeY_ = 0.0;
+    bool activeYInit_ = false;
+    double hoverAlpha_ = 0.0;
+    double hoverY_ = 0.0;
+    QTimer animTimer_;
 };
 
 // ---------------------------------------------------------------- chips along the top
@@ -57,8 +62,8 @@ public:
         chips_ = chips;
         update();
     }
-    QSize sizeHint() const override { return {600, 52}; }
-    QSize minimumSizeHint() const override { return {120, 52}; }
+    QSize sizeHint() const override { return {600, 54}; }
+    QSize minimumSizeHint() const override { return {120, 54}; }
 
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -69,7 +74,7 @@ private:
 };
 
 // ---------------------------------------------------------------- mission card
-// "OP: NAME" with a phase tag and label/value rows, floating over the map's top-left corner.
+// "OP: NAME" with a phase pill and label/value rows, floating over the map's top-left corner.
 class MissionCard : public QWidget {
     Q_OBJECT
 public:
@@ -88,8 +93,7 @@ private:
 };
 
 // ---------------------------------------------------------------- assistant
-// The mint panel: the local model's state, the mission brief and the latest insights (the events
-// worth reading). Clicking it opens the console, where the assistant is asked.
+// The mint-crowned glass panel: local model state, mission brief and latest insights.
 class AssistantPanel : public QWidget {
     Q_OBJECT
 public:

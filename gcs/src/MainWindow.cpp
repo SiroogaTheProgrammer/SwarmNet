@@ -14,6 +14,7 @@
 #include "Imagery.h"
 #include "Plate.h"
 #include "Chrome.h"
+#include "LiquidGlass.h"
 #include "Theme.h"
 #include "ReleasePanel.h"
 #include "SelfUpdatePanel.h"
@@ -82,7 +83,7 @@ MainWindow::MainWindow() {
     stack_ = new QStackedWidget;
     home_ = new HomeView;
     stack_->addWidget(home_);
-    auto *ops = new QTabWidget;
+    auto *ops = new LiquidTabWidget;
     ops->addTab(buildOperations(), tr("MAP"));
     releases_ = new ReleasePanel(&api_);
     ops->addTab(releases_, tr("SOFTWARE ROLLOUT"));
@@ -104,7 +105,7 @@ MainWindow::MainWindow() {
     events_ = new QListWidget;
     audit_ = new QListWidget;
     for (QListWidget *l : {events_, audit_}) l->setFont(theme::ui(11));
-    auto *logs = new QTabWidget;
+    auto *logs = new LiquidTabWidget;
     logs->addTab(events_, tr("EVENTS"));
     logs->addTab(audit_, tr("AUDIT"));
     logs->addTab(backendLog_, tr("BACKEND"));
@@ -133,9 +134,9 @@ MainWindow::MainWindow() {
     theme::sizeToCurrentPage(ops->findChild<QStackedWidget *>());
     theme::sizeToCurrentPage(logs->findChild<QStackedWidget *>());
     auto *areas = areas_ = new QWidget;
-    areas->setObjectName(QStringLiteral("window"));
+    areas->setObjectName(QStringLiteral("areas"));
     auto *al = new QVBoxLayout(areas);
-    al->setContentsMargins(10, 10, 10, 6);
+    al->setContentsMargins(14, 12, 14, 8);
     al->addWidget(stack_);
     terminal_ = new Terminal;
     auto *split = new QSplitter(Qt::Vertical);
@@ -147,21 +148,22 @@ MainWindow::MainWindow() {
     split->setCollapsible(1, false);
     split->setSizes({700, 200});
     buildToolbar();
-    // the rail on the left, then the chip strip over the areas and the console
-    auto *central = new QWidget;
-    central->setObjectName(QStringLiteral("window"));
-    auto *cl = new QHBoxLayout(central);
+    // the floating glass rail on the left, then the chip strip over the areas and the console,
+    // all resting on the smooth animated LiquidBackdrop
+    backdrop_ = new LiquidBackdrop;
+    auto *cl = new QHBoxLayout(backdrop_);
     cl->setContentsMargins(0, 0, 0, 0);
     cl->setSpacing(0);
     cl->addWidget(rail_);
     auto *colW = new QWidget;
+    colW->setObjectName(QStringLiteral("window"));
     auto *col = new QVBoxLayout(colW);
     col->setContentsMargins(0, 0, 0, 0);
     col->setSpacing(0);
     col->addWidget(strip_);
     col->addWidget(split, 1);
     cl->addWidget(colW, 1);
-    setCentralWidget(central);
+    setCentralWidget(backdrop_);
     statusLabel_ = new QLabel;  // the latest event; shown in the terminal's header
     setupTerminal();
     connect(&backend_, &BackendProcess::output, backendLog_, &QPlainTextEdit::appendPlainText);
@@ -199,11 +201,11 @@ MainWindow::MainWindow() {
 }
 
 void MainWindow::buildToolbar() {
-    // the chip strip along the top; the areas are switched from the icon rail on the left
-    auto *strip = strip_ = new QWidget;
+    // floating liquid-glass chip strip along the top; areas are switched from the icon rail
+    auto *strip = strip_ = new GlassStrip;
     strip->setObjectName(QStringLiteral("strip"));
     auto *lay = new QHBoxLayout(strip);
-    lay->setContentsMargins(14, 0, 14, 0);
+    lay->setContentsMargins(20, 8, 24, 2);
     lay->setSpacing(6);
     chips_ = new ChipBar;
     rail_ = new IconRail;
@@ -249,6 +251,12 @@ void MainWindow::buildToolbar() {
     sweepAct_ = act(tr("RADAR SWEEP"), [this](bool on) { map_->setSweep(on); }, true, QKeySequence(Qt::Key_S));
     sweepAct_->setChecked(QSettings().value(QStringLiteral("sweep"), true).toBool());
     connect(sweepAct_, &QAction::toggled, this, [](bool on) { QSettings().setValue(QStringLiteral("sweep"), on); });
+    const bool savedReduce = theme::reducedMotion() || QSettings().value(QStringLiteral("ui/reduceMotion"), false).toBool();
+    theme::setReducedMotion(savedReduce);
+    reduceMotionAct_ = act(tr("REDUCE MOTION"), [this](bool on) { setReducedMotion(on); }, true, QKeySequence());
+    reduceMotionAct_->blockSignals(true);
+    reduceMotionAct_->setChecked(savedReduce);
+    reduceMotionAct_->blockSignals(false);
     pauseAct_ = act(tr("PAUSE"), [this](bool on) { api_.pause(on, nullptr); }, true, QKeySequence(Qt::Key_Space));
     loginAct_ = act(tr("LOG IN"), [this]() {
         if (api_.loggedIn()) {
@@ -267,6 +275,7 @@ void MainWindow::buildToolbar() {
     menu->addSeparator();
     menu->addAction(truthAct_);
     menu->addAction(sweepAct_);
+    menu->addAction(reduceMotionAct_);
     connect(menu->addAction(tr("SATELLITE LOCATION…")), &QAction::triggered, this, &MainWindow::askSatelliteLocation);
     menu->addSeparator();
     auto *appUpdate = menu->addAction(tr("APP UPDATE…"));
@@ -308,7 +317,7 @@ void MainWindow::buildToolbar() {
         if (tool == 1) setUiMode(true);
         else menu_->popup(rail_->mapToGlobal(rail_->toolRect(0).topRight() + QPoint(10, -menu_->sizeHint().height() + 40)));
     });
-    strip->setFixedHeight(52);
+    strip->setFixedHeight(60);
 }
 
 QWidget *MainWindow::buildOperations() {
@@ -1044,6 +1053,27 @@ void MainWindow::showDesignTab(int index) {
 void MainWindow::analyse(const QString &codename) {
     showTab(6);
     design_->analyseModel(codename);
+}
+
+void MainWindow::synthesize(const QString &cliArgs) {
+    showDesignTab(4);
+    design_->runSynthArgs(cliArgs);
+}
+
+void MainWindow::openCad(const QString &codename) {
+    showTab(6);
+    design_->openCad(codename);
+}
+
+void MainWindow::setReducedMotion(bool on, bool persist) {
+    theme::setReducedMotion(on);
+    if (persist) QSettings().setValue(QStringLiteral("ui/reduceMotion"), on);
+    if (reduceMotionAct_ && reduceMotionAct_->isChecked() != on) {
+        reduceMotionAct_->blockSignals(true);
+        reduceMotionAct_->setChecked(on);
+        reduceMotionAct_->blockSignals(false);
+    }
+    if (backdrop_) backdrop_->syncMotionState();
 }
 
 void MainWindow::screenshotLater(const QString &file, int afterMs) {

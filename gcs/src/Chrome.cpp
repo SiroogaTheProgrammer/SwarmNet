@@ -2,19 +2,19 @@
 
 #include <QEvent>
 #include <QHelpEvent>
+#include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QTextLayout>
 #include <QToolTip>
+#include <algorithm>
 #include <cmath>
 
 using namespace theme;
 
 namespace {
-const QColor kRail(0x0C, 0x0E, 0x0F);
-const QColor kHair(0x1F, 0x23, 0x26);
-constexpr int kBtn = 40, kPitch = 48, kTop = 74;
+constexpr int kBtn = 42, kPitch = 48, kTop = 78;
 
 // lines of `text` wrapped to `width`, at most `maxLines` (the last one elided)
 QStringList wrap(const QString &text, const QFont &font, double width, int maxLines) {
@@ -39,7 +39,7 @@ void drawSquareButton(QPainter &p, const QRectF &r, Icon icon, const QColor &lin
     p.save();
     p.setPen(QPen(line, 1));
     p.setBrush(Qt::NoBrush);
-    p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
+    p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
     drawIcon(p, r.adjusted(5, 5, -5, -5), icon, ink, 1.4);
     p.restore();
 }
@@ -48,12 +48,18 @@ void drawSquareButton(QPainter &p, const QRectF &r, Icon icon, const QColor &lin
 // ---------------------------------------------------------------- icon rail
 IconRail::IconRail(QWidget *parent) : QWidget(parent) {
     setMouseTracking(true);
-    setFixedWidth(64);
-    setAttribute(Qt::WA_OpaquePaintEvent);
+    setFixedWidth(70);
+    setAttribute(Qt::WA_TranslucentBackground);
+    animTimer_.setInterval(16);
+    connect(&animTimer_, &QTimer::timeout, this, &IconRail::stepAnim);
 }
 
 void IconRail::addArea(Icon icon, const QString &tip) {
     areas_.append({icon, tip});
+    if (!activeYInit_ && areas_.size() > current_) {
+        activeY_ = areaRect(current_).top();
+        activeYInit_ = true;
+    }
     update();
 }
 
@@ -63,13 +69,21 @@ void IconRail::addTool(Icon icon, const QString &tip) {
 }
 
 void IconRail::setCurrent(int area) {
+    if (area == current_ && activeYInit_) return;
     current_ = area;
-    update();
+    const double target = areaRect(current_).top();
+    if (!activeYInit_ || reducedMotion()) {
+        activeY_ = target;
+        activeYInit_ = true;
+        update();
+    } else {
+        startAnim();
+    }
 }
 
-QRect IconRail::areaRect(int i) const { return {12, kTop + i * kPitch, kBtn, kBtn}; }
+QRect IconRail::areaRect(int i) const { return {14, kTop + i * kPitch, kBtn, kBtn}; }
 
-QRect IconRail::toolRect(int t) const { return {12, height() - 14 - kBtn - t * kPitch, kBtn, kBtn}; }
+QRect IconRail::toolRect(int t) const { return {14, height() - 18 - kBtn - t * kPitch, kBtn, kBtn}; }
 
 int IconRail::hit(const QPoint &pos) const {
     for (int i = 0; i < areas_.size(); ++i)
@@ -77,6 +91,52 @@ int IconRail::hit(const QPoint &pos) const {
     for (int t = 0; t < tools_.size(); ++t)
         if (toolRect(t).contains(pos)) return 1000 + t;
     return -1;
+}
+
+void IconRail::startAnim() {
+    if (reducedMotion()) {
+        if (!areas_.isEmpty()) activeY_ = areaRect(current_).top();
+        hoverAlpha_ = hover_ >= 0 ? 1.0 : 0.0;
+        if (hover_ >= 0) hoverY_ = (hover_ >= 1000 ? toolRect(hover_ - 1000) : areaRect(hover_)).top();
+        animTimer_.stop();
+        update();
+        return;
+    }
+    if (!animTimer_.isActive()) animTimer_.start();
+}
+
+void IconRail::stepAnim() {
+    bool settled = true;
+    if (!areas_.isEmpty()) {
+        const double targetY = areaRect(current_).top();
+        const double dy = targetY - activeY_;
+        if (std::abs(dy) > 0.35) {
+            activeY_ += dy * 0.24;
+            settled = false;
+        } else {
+            activeY_ = targetY;
+        }
+    }
+    const double targetHoverA = hover_ >= 0 ? 1.0 : 0.0;
+    const double da = targetHoverA - hoverAlpha_;
+    if (std::abs(da) > 0.02) {
+        hoverAlpha_ += da * 0.28;
+        settled = false;
+    } else {
+        hoverAlpha_ = targetHoverA;
+    }
+    if (hover_ >= 0) {
+        const double hy = (hover_ >= 1000 ? toolRect(hover_ - 1000) : areaRect(hover_)).top();
+        const double dhy = hy - hoverY_;
+        if (std::abs(dhy) > 0.35) {
+            hoverY_ += dhy * 0.32;
+            settled = false;
+        } else {
+            hoverY_ = hy;
+        }
+    }
+    if (settled) animTimer_.stop();
+    update();
 }
 
 bool IconRail::event(QEvent *e) {
@@ -94,9 +154,21 @@ bool IconRail::event(QEvent *e) {
 void IconRail::mouseMoveEvent(QMouseEvent *e) {
     const int h = hit(e->position().toPoint());
     if (h != hover_) {
+        const bool wasNone = hover_ < 0;
         hover_ = h;
         setCursor(h >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
-        update();
+        if (h >= 0 && (wasNone || reducedMotion())) {
+            hoverY_ = (h >= 1000 ? toolRect(h - 1000) : areaRect(h)).top();
+        }
+        startAnim();
+    }
+}
+
+void IconRail::leaveEvent(QEvent *) {
+    if (hover_ >= 0) {
+        hover_ = -1;
+        setCursor(Qt::ArrowCursor);
+        startAnim();
     }
 }
 
@@ -109,61 +181,87 @@ void IconRail::mousePressEvent(QMouseEvent *e) {
 void IconRail::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.fillRect(rect(), kRail);
-    p.setPen(QPen(kHair, 1));
-    p.drawLine(QPointF(width() - 0.5, 0), QPointF(width() - 0.5, height()));
-    drawMark(p, QRectF(14, 14, 36, 36));
-    p.setPen(QPen(kHair, 1));
-    p.drawLine(QPointF(16, 62.5), QPointF(width() - 16, 62.5));
-    auto button = [&](const QRect &r, Icon icon, bool on, bool hover) {
-        const QRectF b = QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5);
-        if (on) {
-            p.setPen(QPen(alpha(kAcid, 150), 1));
-            p.setBrush(alpha(kAcid, 30));
-            p.drawRoundedRect(b, 4, 4);
-            p.setPen(Qt::NoPen);
-            p.setBrush(kAcid);
-            p.drawRect(QRectF(0, r.top() + 10, 2.5, r.height() - 20));  // the marker on the rail's edge
-        } else if (hover) {
-            p.setPen(QPen(kLine, 1));
-            p.setBrush(QColor(0x1A, 0x1D, 0x20));
-            p.drawRoundedRect(b, 4, 4);
-        }
-        drawIcon(p, QRectF(r).adjusted(10, 10, -10, -10), icon, on ? kAcid : hover ? kBone : kDim, 1.5);
-    };
-    for (int i = 0; i < areas_.size(); ++i) button(areaRect(i), areas_[i].first, i == current_, hover_ == i);
+
+    // Floating rounded liquid-glass rail capsule
+    const QRectF capsule(6.5, 8.5, width() - 13.0, height() - 17.0);
+    paintGlass(p, this, panelPath(capsule, kRadiusPanel), true, hover_ >= 0);
+
+    // SwarmNet mark at top
+    drawMark(p, QRectF(17, 18, 36, 36));
+    p.setPen(QPen(QColor(255, 255, 255, 20), 1));
+    p.drawLine(QPointF(18, 66.5), QPointF(width() - 18, 66.5));
+
+    // Smoothly gliding hover pill
+    if (hoverAlpha_ > 0.01 && hover_ != current_) {
+        const QRectF hb(14.5, hoverY_ + 0.5, kBtn - 1.0, kBtn - 1.0);
+        p.setPen(QPen(QColor(255, 255, 255, int(34 * hoverAlpha_)), 1));
+        p.setBrush(QColor(255, 255, 255, int(18 * hoverAlpha_)));
+        p.drawRoundedRect(hb, kRadiusControl, kRadiusControl);
+    }
+
+    // Smoothly gliding active liquid pill indicator
+    if (!areas_.isEmpty()) {
+        const double ay = activeYInit_ ? activeY_ : double(areaRect(current_).top());
+        const QRectF ab(14.5, ay + 0.5, kBtn - 1.0, kBtn - 1.0);
+        QLinearGradient ag(ab.topLeft(), ab.bottomRight());
+        ag.setColorAt(0.0, alpha(kAcid, 56));
+        ag.setColorAt(1.0, alpha(kCyan, 28));
+        p.setPen(QPen(alpha(kAcid, 165), 1.1));
+        p.setBrush(ag);
+        p.drawRoundedRect(ab, kRadiusControl, kRadiusControl);
+        // Soft rounded edge glow bar
+        p.setPen(Qt::NoPen);
+        p.setBrush(kAcid);
+        p.drawRoundedRect(QRectF(7.5, ay + 11.0, 3.0, kBtn - 22.0), 1.5, 1.5);
+    }
+
+    for (int i = 0; i < areas_.size(); ++i) {
+        const QRect r = areaRect(i);
+        const bool on = i == current_;
+        const bool hov = hover_ == i;
+        drawIcon(p, QRectF(r).adjusted(11, 11, -11, -11), areas_[i].first, on ? kAcid : hov ? kBone : kDim, 1.55);
+    }
+
     if (!tools_.isEmpty()) {
         const double y = toolRect(tools_.size() - 1).top() - 10.5;
-        p.setPen(QPen(kHair, 1));
-        p.drawLine(QPointF(16, y), QPointF(width() - 16, y));
+        p.setPen(QPen(QColor(255, 255, 255, 20), 1));
+        p.drawLine(QPointF(18, y), QPointF(width() - 18, y));
     }
-    for (int t = 0; t < tools_.size(); ++t) button(toolRect(t), tools_[t].first, false, hover_ == 1000 + t);
+    for (int t = 0; t < tools_.size(); ++t) {
+        const QRect r = toolRect(t);
+        const bool hov = hover_ == 1000 + t;
+        drawIcon(p, QRectF(r).adjusted(11, 11, -11, -11), tools_[t].first, hov ? kBone : kDim, 1.55);
+    }
 }
 
 // ---------------------------------------------------------------- chip bar
-ChipBar::ChipBar(QWidget *parent) : QWidget(parent) {}
+ChipBar::ChipBar(QWidget *parent) : QWidget(parent) {
+    setAttribute(Qt::WA_TranslucentBackground);
+}
 
 void ChipBar::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
     const double h = 28, top = (height() - h) / 2;
-    double x = 6;
-    p.setFont(ui(9, 500));
+    double x = 8;
+    p.setFont(ui(9, 600));
     p.setPen(kDim);
     const QString brand = QStringLiteral("SWARMNET");
     p.drawText(QRectF(x, 0, 200, height()), Qt::AlignVCenter | Qt::AlignLeft, brand);
-    x += QFontMetricsF(p.font()).horizontalAdvance(brand) + 10;
-    p.setPen(QPen(kLine, 1));
-    p.drawLine(QPointF(x, top + 6), QPointF(x - 0.0 + 6, top + h - 6));
-    x += 16;
+    x += QFontMetricsF(p.font()).horizontalAdvance(brand) + 12;
+    // Quiet dot separator instead of a hard diagonal slash
+    p.setPen(Qt::NoPen);
+    p.setBrush(alpha(kDim, 130));
+    p.drawEllipse(QPointF(x, height() * 0.5), 2.0, 2.0);
+    x += 14;
     if (!title_.isEmpty()) {
         const double cap = 12.5;
         x += drawDisplay(p, QPointF(x, (height() - cap) / 2), title_, cap, kBone) + 22;
     }
     for (const auto &[label, value, colour] : chips_) {
-        p.setFont(ui(8.5, 500));
-        const double w = QFontMetricsF(ui(8.5, 500)).horizontalAdvance(label.toUpper()) + QFontMetricsF(ui(9.5, 500)).horizontalAdvance(value) + 36;
-        if (x + w > width() - 4) break;  // a narrow window drops chips from the right
+        const double w = QFontMetricsF(ui(8.5, 500)).horizontalAdvance(label.toUpper())
+                         + QFontMetricsF(ui(9.5, 500)).horizontalAdvance(value) + 42;
+        if (x + w > width() - 4) break;
         x += drawChip(p, QPointF(x, top), label, value, colour, h) + 8;
     }
 }
@@ -189,24 +287,24 @@ void MissionCard::setRows(const QList<std::tuple<QString, QString, QColor>> &row
     update();
 }
 
-QSize MissionCard::sizeHint() const { return {290, 78 + int(rows_.size()) * 26 + 10}; }
+QSize MissionCard::sizeHint() const { return {296, 82 + int(rows_.size()) * 27 + 12}; }
 
 void MissionCard::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    paintGlass(p, this, panelPath(r, 5, 14));
-    const double pad = 16;
+    paintGlass(p, this, panelPath(r, kRadiusPanel));
+    const double pad = 18;
     p.setFont(ui(8.5, 500));
     p.setPen(kDim);
-    p.drawText(QRectF(pad, 12, 160, 16), Qt::AlignLeft | Qt::AlignVCenter, tr("MISSION"));
-    if (!phase_.isEmpty()) {  // the phase, as a tag at the top right
+    p.drawText(QRectF(pad, 14, 160, 16), Qt::AlignLeft | Qt::AlignVCenter, tr("MISSION"));
+    if (!phase_.isEmpty()) {
         p.setFont(ui(8, 600));
-        const double w = QFontMetricsF(p.font()).horizontalAdvance(phase_) + 14;
-        const QRectF tag(r.right() - 22 - w, 11, w, 18);
+        const double w = QFontMetricsF(p.font()).horizontalAdvance(phase_) + 16;
+        const QRectF tag(r.right() - pad - w, 12, w, 20);
         p.setPen(QPen(alpha(phaseColor_, 170), 1));
-        p.setBrush(alpha(phaseColor_, 36));
-        p.drawRoundedRect(tag, 2, 2);
+        p.setBrush(alpha(phaseColor_, 34));
+        p.drawRoundedRect(tag, 10, 10);
         p.setPen(phaseColor_);
         p.drawText(tag, Qt::AlignCenter, phase_);
     }
@@ -214,25 +312,25 @@ void MissionCard::paintEvent(QPaintEvent *) {
     QString title = tr("OP: %1").arg(name_.isEmpty() ? tr("NO MISSION") : name_.toUpper());
     const QFont df = displayFont(cap);
     title = QFontMetricsF(df).elidedText(title, Qt::ElideRight, r.width() - 2 * pad);
-    drawDisplay(p, QPointF(pad, 36), title, cap, kBone);
-    p.setPen(QPen(QColor(255, 255, 255, 22), 1));
-    p.drawLine(QPointF(pad, 66.5), QPointF(r.right() - pad, 66.5));
-    double y = 74;
+    drawDisplay(p, QPointF(pad, 38), title, cap, kBone);
+    p.setPen(QPen(QColor(255, 255, 255, 20), 1));
+    p.drawLine(QPointF(pad, 68.5), QPointF(r.right() - pad, 68.5));
+    double y = 76;
     for (const auto &[label, value, colour] : rows_) {
-        const QRectF row(pad, y, r.width() - 2 * pad, 26);
+        const QRectF row(pad, y, r.width() - 2 * pad, 27);
         p.setFont(ui(9.5));
         p.setPen(kDim);
         p.drawText(row, Qt::AlignLeft | Qt::AlignVCenter, label);
         p.setFont(ui(10, 500));
         p.setPen(colour);
         p.drawText(row, Qt::AlignRight | Qt::AlignVCenter, value);
-        y += 26;
+        y += 27;
     }
 }
 
 // ---------------------------------------------------------------- assistant
 namespace {
-constexpr double kHead = 104;
+constexpr double kHead = 106;
 }
 
 AssistantPanel::AssistantPanel(QWidget *parent) : QWidget(parent) {
@@ -265,61 +363,60 @@ void AssistantPanel::setInsights(const QList<std::tuple<QString, QString, QColor
 }
 
 int AssistantPanel::heightForWidth(int w) const {
-    const int lines = brief_.isEmpty() ? 1 : int(wrap(brief_, ui(9.5), w - 32 - 2, 4).size());
-    return int(kHead + 14 + 20 + lines * 17 + 18 + 20 + std::max<qsizetype>(1, insights_.size()) * 30 + 12);
+    const int lines = brief_.isEmpty() ? 1 : int(wrap(brief_, ui(9.5), w - 36 - 2, 4).size());
+    return int(kHead + 16 + 20 + lines * 17 + 18 + 20 + std::max<qsizetype>(1, insights_.size()) * 32 + 14);
 }
 
-QSize AssistantPanel::sizeHint() const { return {290, heightForWidth(290)}; }
+QSize AssistantPanel::sizeHint() const { return {296, heightForWidth(296)}; }
 
 void AssistantPanel::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    const QPainterPath shape = panelPath(r, 5, 14);
-    paintGlass(p, this, shape);
-    // the mint head: a gradient field with a wireframe globe drawn into it
+    const QPainterPath shape = panelPath(r, kRadiusPanel);
+    paintGlass(p, this, shape, true, hover_);
+    // Translucent seafoam-cyan liquid glass crown
     {
         p.save();
         QPainterPath head;
         head.addRect(QRectF(r.left(), r.top(), r.width(), kHead));
         p.setClipPath(shape.intersected(head));
         QLinearGradient g(r.topLeft(), QPointF(r.right(), r.top() + kHead));
-        g.setColorAt(0, hover_ ? QColor(0xA6, 0xFC, 0xB6) : kAcid);
-        g.setColorAt(1, QColor(0x4F, 0xC9, 0x6E));
+        g.setColorAt(0, hover_ ? QColor(0x9C, 0xFC, 0xBC) : kAcid);
+        g.setColorAt(1, QColor(0x46, 0xD2, 0xB8));
         p.fillRect(QRectF(r.left(), r.top(), r.width(), kHead), g);
         const QPointF c(r.right() - 34, r.top() + kHead * 0.78);
         const double R = 66;
-        p.setPen(QPen(QColor(17, 19, 21, 38), 1));
+        p.setPen(QPen(QColor(11, 15, 20, 36), 1));
         p.setBrush(Qt::NoBrush);
         p.drawEllipse(c, R, R);
-        for (int i = 1; i < 6; ++i) {  // meridians
+        for (int i = 1; i < 6; ++i) {
             const double k = R * std::cos(M_PI * i / 6.0);
             p.drawEllipse(c, std::abs(k), R);
         }
-        for (int i = -2; i <= 2; ++i) {  // parallels, tilted a little
+        for (int i = -2; i <= 2; ++i) {
             const double y = R * i / 3.0, half = std::sqrt(std::max(0.0, R * R - y * y));
             p.drawEllipse(QPointF(c.x(), c.y() + y), half, half * 0.22);
         }
         p.restore();
-        drawIcon(p, QRectF(r.left() + 14, r.top() + 14, 20, 20), Icon::Spark, kVoid, 1.6);
+        drawIcon(p, QRectF(r.left() + 16, r.top() + 16, 20, 20), Icon::Spark, kVoid, 1.6);
         p.setFont(ui(11.5, 600));
         p.setPen(kVoid);
-        p.drawText(QPointF(r.left() + 42, r.top() + 29), tr("AI ASSISTANT"));
-        drawSquareButton(p, QRectF(r.right() - 40, r.top() + 12, 26, 26), Icon::Expand, QColor(17, 19, 21, 120), kVoid);
+        p.drawText(QPointF(r.left() + 44, r.top() + 31), tr("AI ASSISTANT"));
+        drawSquareButton(p, QRectF(r.right() - 42, r.top() + 14, 26, 26), Icon::Expand, QColor(11, 15, 20, 120), kVoid);
         p.setFont(ui(9.5, 500));
-        p.setPen(QColor(17, 19, 21, 190));
-        p.drawText(QRectF(r.left() + 16, r.top() + 50, r.width() - 32, 18), Qt::AlignLeft | Qt::AlignVCenter,
+        p.setPen(QColor(11, 15, 20, 195));
+        p.drawText(QRectF(r.left() + 18, r.top() + 52, r.width() - 36, 18), Qt::AlignLeft | Qt::AlignVCenter,
                    agent_.isEmpty() ? tr("Local model off") : agent_);
-        // the state dot and a call to action
         p.setPen(Qt::NoPen);
-        p.setBrush(agentOn_ ? kVoid : QColor(17, 19, 21, 90));
-        p.drawEllipse(QPointF(r.left() + 20, r.top() + 82), 3, 3);
+        p.setBrush(agentOn_ ? kVoid : QColor(11, 15, 20, 90));
+        p.drawEllipse(QPointF(r.left() + 22, r.top() + 84), 3, 3);
         p.setFont(ui(9, 600));
         p.setPen(kVoid);
-        p.drawText(QPointF(r.left() + 30, r.top() + 86), tr("ASK IN THE CONSOLE"));
+        p.drawText(QPointF(r.left() + 32, r.top() + 88), tr("ASK IN THE CONSOLE"));
     }
-    const double pad = 16;
-    double y = r.top() + kHead + 14;
+    const double pad = 18;
+    double y = r.top() + kHead + 16;
     auto heading = [&](const QString &text) {
         p.setFont(ui(9.5, 600));
         p.setPen(kBone);
@@ -344,24 +441,24 @@ void AssistantPanel::paintEvent(QPaintEvent *) {
         p.drawText(QRectF(pad, y, r.width() - 2 * pad, 26), Qt::AlignLeft | Qt::AlignVCenter, tr("Nothing to report."));
     }
     for (const auto &[time, text, colour] : insights_) {
-        const QRectF row(pad, y + 2, r.width() - 2 * pad, 26);
+        const QRectF row(pad, y + 2, r.width() - 2 * pad, 28);
         p.setPen(Qt::NoPen);
-        p.setBrush(QColor(255, 255, 255, 10));
-        p.drawRoundedRect(row, 3, 3);
+        p.setBrush(QColor(255, 255, 255, 11));
+        p.drawRoundedRect(row, kRadiusSmall, kRadiusSmall);
         p.setBrush(colour);
-        p.drawRect(QRectF(row.left(), row.top() + 5, 2, row.height() - 10));
+        p.drawRoundedRect(QRectF(row.left() + 2, row.top() + 6, 2.5, row.height() - 12), 1.25, 1.25);
         p.setFont(ui(8.5, 500));
         const double tw = QFontMetricsF(p.font()).horizontalAdvance(time) + 12;
-        const QRectF chip(row.left() + 9, row.top() + 5, tw, row.height() - 10);
-        p.setPen(QPen(kLine, 1));
+        const QRectF chip(row.left() + 10, row.top() + 6, tw, row.height() - 12);
+        p.setPen(QPen(QColor(255, 255, 255, 28), 1));
         p.setBrush(Qt::NoBrush);
-        p.drawRoundedRect(chip, 2, 2);
+        p.drawRoundedRect(chip, 7, 7);
         p.setPen(kDim);
         p.drawText(chip, Qt::AlignCenter, time);
         p.setFont(ui(9.5));
         p.setPen(kBone);
         const QRectF tr_(chip.right() + 8, row.top(), row.right() - chip.right() - 14, row.height());
         p.drawText(tr_, Qt::AlignLeft | Qt::AlignVCenter, QFontMetricsF(p.font()).elidedText(text, Qt::ElideRight, tr_.width()));
-        y += 30;
+        y += 32;
     }
 }

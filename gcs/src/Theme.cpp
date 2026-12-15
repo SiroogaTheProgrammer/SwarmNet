@@ -11,12 +11,18 @@
 #include <QPixmap>
 #include <QStackedWidget>
 #include <QPointer>
+#include <QConicalGradient>
 #include <QLinearGradient>
+#include <QRadialGradient>
 
 namespace theme {
 
 static QString g_mono = QStringLiteral("DejaVu Sans Mono");
 static QString g_ui = QStringLiteral("DejaVu Sans");
+static bool g_reducedMotion = false;
+
+bool reducedMotion() { return g_reducedMotion; }
+void setReducedMotion(bool on) { g_reducedMotion = on; }
 
 void loadFonts() {
     for (const char *f : {":/fonts/IBMPlexMono-Regular.ttf", ":/fonts/IBMPlexMono-Medium.ttf"}) {
@@ -124,23 +130,10 @@ void drawMark(QPainter &p, const QRectF &tile) {
 
 // ---------------------------------------------------------------- panel shapes
 QPainterPath panelPath(const QRectF &r, double radius, double cut) {
+    (void)cut;
     QPainterPath path;
-    const double k = radius;
-    path.moveTo(r.left() + k, r.top());
-    if (cut > 0) {
-        path.lineTo(r.right() - cut, r.top());
-        path.lineTo(r.right(), r.top() + cut);
-    } else {
-        path.lineTo(r.right() - k, r.top());
-        path.quadTo(r.topRight(), QPointF(r.right(), r.top() + k));
-    }
-    path.lineTo(r.right(), r.bottom() - k);
-    path.quadTo(r.bottomRight(), QPointF(r.right() - k, r.bottom()));
-    path.lineTo(r.left() + k, r.bottom());
-    path.quadTo(r.bottomLeft(), QPointF(r.left(), r.bottom() - k));
-    path.lineTo(r.left(), r.top() + k);
-    path.quadTo(r.topLeft(), QPointF(r.left() + k, r.top()));
-    path.closeSubpath();
+    const double k = std::clamp(radius, 0.0, std::min(r.width(), r.height()) * 0.5);
+    path.addRoundedRect(r, k, k);
     return path;
 }
 
@@ -161,21 +154,26 @@ void drawBrackets(QPainter &p, const QRectF &r, const QColor &c, double len, dou
 double drawChip(QPainter &p, QPointF tl, const QString &label, const QString &value, const QColor &valueColor,
                 double height) {
     p.save();
+    p.setRenderHint(QPainter::Antialiasing);
     const QFont lf = ui(8.5, 500), vf = ui(9.5, 500);
     const QFontMetricsF lm(lf), vm(vf);
-    const double pad = 9, gap = 8;
+    const double pad = 12, gap = 8;
     const double lw = lm.horizontalAdvance(label.toUpper()), vw = vm.horizontalAdvance(value);
     const double w = pad + lw + gap + 1 + gap + vw + pad;
     const QRectF r(tl, QSizeF(w, height));
-    p.setPen(QPen(kLine, 1));
-    p.setBrush(QColor(kPanel.red(), kPanel.green(), kPanel.blue(), 230));
-    p.drawPath(panelPath(r.adjusted(0.5, 0.5, -0.5, -0.5), 3));
+    const QPainterPath pill = panelPath(r.adjusted(0.5, 0.5, -0.5, -0.5), height * 0.5);
+    QLinearGradient bg(r.topLeft(), r.bottomLeft());
+    bg.setColorAt(0.0, QColor(0x28, 0x35, 0x46, 155));
+    bg.setColorAt(1.0, QColor(0x13, 0x1A, 0x24, 185));
+    p.setPen(QPen(QColor(255, 255, 255, 32), 1));
+    p.setBrush(bg);
+    p.drawPath(pill);
     p.setFont(lf);
     p.setPen(kDim);
     p.drawText(QRectF(r.left() + pad, r.top(), lw + 1, height), Qt::AlignVCenter | Qt::AlignLeft, label.toUpper());
     const double sx = r.left() + pad + lw + gap;
-    p.setPen(QPen(kLine, 1));
-    p.drawLine(QPointF(sx, r.top() + 6), QPointF(sx, r.bottom() - 6));
+    p.setPen(QPen(QColor(255, 255, 255, 26), 1));
+    p.drawLine(QPointF(sx, r.top() + 7), QPointF(sx, r.bottom() - 7));
     p.setFont(vf);
     p.setPen(valueColor);
     p.drawText(QRectF(sx + gap + 1, r.top(), vw + 2, height), Qt::AlignVCenter | Qt::AlignLeft, value);
@@ -406,47 +404,121 @@ QIcon icon(Icon i, int px) {
 // ---------------------------------------------------------------- glass
 static QPointer<QWidget> g_glassSource;
 static QImage g_glass;
+static QPointer<QWidget> g_ambientSource;
+static QImage g_ambient;
+static double g_liquidPhase = 1.35;
+static QPointF g_pointerInAmbient(-1e6, -1e6);
+static bool g_pointerActive = false;
 
 void setGlassSource(QWidget *source, const QImage &img) {
     g_glassSource = source;
     g_glass = img;
 }
 
-void paintGlass(QPainter &p, QWidget *self, const QPainterPath &shape, bool edge) {
+void setAmbientGlass(QWidget *source, const QImage &img, double phase,
+                     const QPointF &pointerInSource, bool pointerActive) {
+    g_ambientSource = source;
+    g_ambient = img;
+    g_liquidPhase = phase;
+    g_pointerInAmbient = pointerInSource;
+    g_pointerActive = pointerActive;
+}
+
+QPointF liquidPointer(const QWidget *self) {
+    if (!g_pointerActive || !self) return QPointF(-1e6, -1e6);
+    const QWidget *amb = g_ambientSource.data();
+    if (!amb || amb->window() != self->window()) return QPointF(-1e6, -1e6);
+    const QPoint off = amb->mapTo(amb->window(), QPoint()) - self->mapTo(self->window(), QPoint());
+    return g_pointerInAmbient + QPointF(off);
+}
+
+double liquidPhase() { return g_liquidPhase; }
+
+void paintGlass(QPainter &p, QWidget *self, const QPainterPath &shape, bool edge, bool hovered) {
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
-    QWidget *src = g_glassSource.data();
-    const bool glass = src && self && !g_glass.isNull() && src->isVisible() && src->window() == self->window();
-    if (glass) {
+
+    // Prefer the local overlay glass source (e.g. Operations Map) only when `self` actually overlaps it.
+    QWidget *localSrc = g_glassSource.data();
+    bool useLocal = false;
+    if (localSrc && self && !g_glass.isNull() && localSrc->isVisible() && localSrc->window() == self->window() && localSrc != self) {
+        const QPoint selfInWin = self->mapTo(self->window(), QPoint());
+        const QPoint srcInWin = localSrc->mapTo(localSrc->window(), QPoint());
+        const QRect selfRect(selfInWin, self->size());
+        const QRect srcRect(srcInWin, localSrc->size());
+        useLocal = selfRect.intersects(srcRect);
+    }
+
+    QWidget *ambSrc = g_ambientSource.data();
+    const bool useAmbient = !useLocal && ambSrc && self && !g_ambient.isNull() && ambSrc->isVisible()
+                            && ambSrc->window() == self->window();
+
+    const QRectF b = shape.boundingRect();
+    if (useLocal || useAmbient) {
+        QWidget *src = useLocal ? localSrc : ambSrc;
+        const QImage &img = useLocal ? g_glass : g_ambient;
         const QPoint off = src->mapTo(src->window(), QPoint()) - self->mapTo(self->window(), QPoint());
+        // Tiny optical refraction offset on ambient liquid gives a curved-lens glass feel
+        const QPointF refract = useAmbient ? QPointF(2.5 * std::sin(g_liquidPhase * 0.7), -2.0) : QPointF(0, 0);
         p.save();
         p.setClipPath(shape, Qt::IntersectClip);
         p.setRenderHint(QPainter::SmoothPixmapTransform);
-        p.drawImage(QRectF(QPointF(off), QSizeF(src->size())), g_glass);
-        p.restore();
-        // the frost: a dark tint, lighter at the top as if lit from above
-        const QRectF b = shape.boundingRect();
+        p.drawImage(QRectF(QPointF(off) + refract, QSizeF(src->size())), img);
+
+        // Translucent frosted glass tint: airy top, deeper grounded base
         QLinearGradient g(b.topLeft(), b.bottomLeft());
-        g.setColorAt(0, QColor(0x2A, 0x2F, 0x33, 112));
-        g.setColorAt(1, QColor(0x15, 0x18, 0x1A, 150));
+        g.setColorAt(0.0, hovered ? QColor(0x2E, 0x3D, 0x52, 134) : kGlassTop);
+        g.setColorAt(0.45, QColor(0x16, 0x1E, 0x2A, useLocal ? 148 : 158));
+        g.setColorAt(1.0, kGlassBottom);
         p.fillPath(shape, g);
+
+        // Subtle pointer-reactive liquid sheen passing across the glass surface
+        const QPointF ptr = liquidPointer(self);
+        if (ptr.x() > -1e5) {
+            const double rad = std::clamp(std::max(b.width(), b.height()) * 0.65, 110.0, 320.0);
+            if (b.adjusted(-rad, -rad, rad, rad).contains(ptr)) {
+                QRadialGradient sheen(ptr, rad);
+                sheen.setColorAt(0.0, alpha(kLiquidMint, hovered ? 34 : 20));
+                sheen.setColorAt(0.45, alpha(kLiquidCyan, hovered ? 14 : 8));
+                sheen.setColorAt(1.0, QColor(0, 0, 0, 0));
+                p.fillPath(shape, sheen);
+            }
+        }
+        p.restore();
     } else {
-        p.fillPath(shape, kPanel);
+        QLinearGradient fallback(b.topLeft(), b.bottomLeft());
+        fallback.setColorAt(0.0, QColor(0x19, 0x21, 0x2C, 238));
+        fallback.setColorAt(1.0, QColor(0x11, 0x16, 0x1E, 245));
+        p.fillPath(shape, fallback);
     }
+
     if (edge) {
-        const QRectF b = shape.boundingRect();
+        const bool glass = useLocal || useAmbient;
+        // Orbiting liquid-glass specular perimeter rim: catches moving fluid light along rounded corners
         p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor(255, 255, 255, glass ? 30 : 0), 1));
-        if (!glass) p.setPen(QPen(kLine, 1));
+        const double angleDeg = g_reducedMotion ? 135.0 : std::fmod(g_liquidPhase * 26.0, 360.0);
+        QConicalGradient rim(b.center(), angleDeg);
+        rim.setColorAt(0.00, alpha(kLiquidMint, hovered ? 128 : (glass ? 82 : 42)));
+        rim.setColorAt(0.14, QColor(255, 255, 255, hovered ? 92 : (glass ? 60 : 34)));
+        rim.setColorAt(0.38, QColor(255, 255, 255, glass ? 22 : 16));
+        rim.setColorAt(0.54, alpha(kLiquidCyan, hovered ? 96 : (glass ? 58 : 26)));
+        rim.setColorAt(0.76, QColor(255, 255, 255, glass ? 20 : 14));
+        rim.setColorAt(1.00, alpha(kLiquidMint, hovered ? 128 : (glass ? 82 : 42)));
+        p.setPen(QPen(QBrush(rim), hovered ? 1.25 : 1.05));
         p.drawPath(shape);
-        // a highlight along the top edge, brightest in the middle
+
+        // Specular top-edge lens reflection
+        p.save();
+        p.setClipPath(shape, Qt::IntersectClip);
         QLinearGradient hl(b.topLeft(), b.topRight());
-        hl.setColorAt(0, QColor(255, 255, 255, 0));
-        hl.setColorAt(0.5, QColor(255, 255, 255, glass ? 70 : 30));
-        hl.setColorAt(1, QColor(255, 255, 255, 0));
-        p.setClipPath(shape);
-        p.setPen(QPen(QBrush(hl), 1));
-        p.drawLine(QPointF(b.left() + 6, b.top() + 0.5), QPointF(b.right() - 6, b.top() + 0.5));
+        const double focus = g_reducedMotion ? 0.5 : (0.5 + 0.16 * std::sin(g_liquidPhase * 0.55));
+        hl.setColorAt(0.0, QColor(255, 255, 255, 0));
+        hl.setColorAt(std::clamp(focus, 0.2, 0.8), QColor(255, 255, 255, hovered ? 138 : (glass ? 102 : 46)));
+        hl.setColorAt(1.0, QColor(255, 255, 255, 0));
+        p.setPen(QPen(QBrush(hl), 1.15));
+        const double inset = std::min(18.0, b.width() * 0.12);
+        p.drawLine(QPointF(b.left() + inset, b.top() + 0.6), QPointF(b.right() - inset, b.top() + 0.6));
+        p.restore();
     }
     p.restore();
 }

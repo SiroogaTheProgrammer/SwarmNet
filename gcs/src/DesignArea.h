@@ -4,9 +4,11 @@
 // by `python -m swarmnet.design` (the same code the simulator and tests use); files live in fleet/.
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
+#include <QTimer>
 #include <QWidget>
 
 class QComboBox;
@@ -34,6 +36,8 @@ public:
     void refresh();  // re-read fleet/
     void showTab(int index);
     void analyseModel(const QString &codename, int revision = 0);
+    void runSynthArgs(const QString &cliArgs);
+    void openCad(const QString &codename);
     int modelCount() const;
     int unitCount() const;
 
@@ -53,7 +57,9 @@ private:
     void runAnalysis();
     void fillAeroRevisions(const QString &codename);
     void runSynth();
+    void startSynthProcess(const QStringList &args, const QString &label);
     void stopSynth();
+    void updateSynthElapsed();
     void handleSynthStderr();
     void showSynthResults(const QJsonObject &root);
     void showSynthDetail(int row);
@@ -108,6 +114,7 @@ private:
     QPushButton *synthRunBtn_ = nullptr;
     QPushButton *synthStopBtn_ = nullptr;
     QProgressBar *synthProgress_ = nullptr;
+    QLabel *synthMeta_ = nullptr;
     QLabel *synthStatus_ = nullptr;
     Plate *synthPlate_ = nullptr;
     QLabel *synthHead_ = nullptr;
@@ -121,8 +128,12 @@ private:
     QByteArray synthOutBuf_;
     QByteArray synthErrBuf_;
     QStringList synthErrTail_;
+    QElapsedTimer synthClock_;
+    QTimer synthTick_;
     int synthTotalTicks_ = 0;
     int synthDoneTicks_ = 0;
+    int synthFamiliesTotal_ = 0;
+    int synthFamiliesDone_ = 0;
     QJsonArray synthRanking_;
     QString synthWrittenCode_;
     int synthWrittenRev_ = 0;

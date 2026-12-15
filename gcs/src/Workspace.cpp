@@ -18,6 +18,7 @@
 #include <QJsonArray>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLinearGradient>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
@@ -29,6 +30,8 @@
 #include <QSplitter>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <cmath>
 
 using namespace theme;
 
@@ -61,8 +64,11 @@ QList<HomeView::Area> HomeView::areas() {
 HomeView::HomeView(QWidget *parent) : QWidget(parent) {
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
+    setAttribute(Qt::WA_TranslucentBackground);
     status_ = QStringList(6, QString());
     live_ = QList<bool>(6, false);
+    animTimer_.setInterval(16);
+    connect(&animTimer_, &QTimer::timeout, this, &HomeView::stepAnim);
 }
 
 void HomeView::setStatus(int area, const QString &text, bool live) {
@@ -167,59 +173,54 @@ void drawAreaGlyph(QPainter &p, int area, const QRectF &b, const QColor &c, cons
 void HomeView::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.fillRect(rect(), kVoid);
-    p.setPen(Qt::NoPen);
-    p.setBrush(kGridDot);
-    for (int x = 24; x < width(); x += 32)
-        for (int y = 24; y < height(); y += 32) p.drawEllipse(QPointF(x, y), 0.9, 0.9);
 
-    // brand: a mint tile with the mark, then the name
-    drawMark(p, QRectF(40, 40, 52, 52));
-    drawDisplay(p, QPointF(110, 44), QStringLiteral("SwarmNet"), 22.0, kBone);
+    // brand: rounded mint tile with the mark, then clean title
+    drawMark(p, QRectF(44, 42, 52, 52));
+    drawDisplay(p, QPointF(114, 46), QStringLiteral("SwarmNet"), 22.0, kBone);
     p.setFont(ui(10.5));
     p.setPen(kDim);
-    p.drawText(QPointF(111, 90), tr("Ground control. Choose an area, or press its number."));
+    p.drawText(QPointF(115, 92), tr("Ground control. Choose an area, or press its number."));
 
     const QList<Area> list = areas();
     for (int i = 0; i < list.size(); ++i) {
         const QRectF r = tileRect(i);
-        const bool hot = i == hover_;
-        const QPainterPath shape = panelPath(r.adjusted(0.5, 0.5, -0.5, -0.5), 4, 22);
-        if (hot) {  // the one lit surface: a mint wash rising from the bottom edge
-            QLinearGradient g(r.bottomLeft(), r.topLeft());
-            g.setColorAt(0, QColor(0x87, 0xFA, 0x9C, 70));
-            g.setColorAt(1, QColor(0x87, 0xFA, 0x9C, 14));
-            p.fillPath(shape, kPanelRaised);
+        const double hf = hoverFrac_[i];
+        const bool hot = hf > 0.35;
+        const QPainterPath shape = panelPath(r.adjusted(0.5, 0.5, -0.5, -0.5), kRadiusPanel);
+        paintGlass(p, this, shape, true, hot);
+        if (hf > 0.01) {  // smooth rising liquid-mint sheen on hover
+            QLinearGradient g(r.bottomLeft(), r.topRight());
+            g.setColorAt(0.0, alpha(kAcid, int(52 * hf)));
+            g.setColorAt(0.55, alpha(kCyan, int(22 * hf)));
+            g.setColorAt(1.0, alpha(kAcid, int(10 * hf)));
             p.fillPath(shape, g);
-        } else {
-            p.fillPath(shape, kPanel);
+            p.setPen(QPen(alpha(kAcid, int(165 * hf)), 1.1));
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(shape);
         }
-        p.setPen(QPen(hot ? kAcid : kLine, 1));
-        p.setBrush(Qt::NoBrush);
-        p.drawPath(shape);
 
-        // key tag: the number that opens it
-        const QRectF tag(r.left() + 20, r.top() + 20, 30, 22);
+        // pill key tag: the number that opens it
+        const QRectF tag(r.left() + 22, r.top() + 20, 34, 22);
         p.setPen(QPen(hot ? kAcid : alpha(kAcid, 110), 1));
-        p.setBrush(hot ? kAcid : QColor(0x87, 0xFA, 0x9C, 18));
-        p.drawPath(panelPath(tag.adjusted(0.5, 0.5, -0.5, -0.5), 3));
-        p.setFont(ui(10, 600));
+        p.setBrush(hot ? kAcid : alpha(kAcid, 20));
+        p.drawPath(panelPath(tag.adjusted(0.5, 0.5, -0.5, -0.5), 11));
+        p.setFont(ui(9.5, 600));
         p.setPen(hot ? kVoid : kAcid);
         p.drawText(tag, Qt::AlignCenter, QStringLiteral("%1").arg(i + 1, 2, 10, QLatin1Char('0')));
 
         const double gs = std::min(56.0, r.height() * 0.3);
-        drawAreaGlyph(p, i, QRectF(r.right() - 34 - gs, r.top() + 34, gs, gs), hot ? kBone : alpha(kBone, 90),
-                      hot ? kAcid : alpha(kAcid, 150));
+        drawAreaGlyph(p, i, QRectF(r.right() - 34 - gs, r.top() + 34, gs, gs), hot ? kBone : alpha(kBone, 95),
+                      hot ? kAcid : alpha(kAcid, 155));
 
         const double cap = std::clamp(r.width() / 17.0, 15.0, 22.0);
-        drawDisplay(p, r.topLeft() + QPointF(20, r.height() * 0.42), list[i].title, cap, hot ? kAcid : kBone);
+        drawDisplay(p, r.topLeft() + QPointF(22, r.height() * 0.42), list[i].title, cap, hot ? kAcid : kBone);
         p.setFont(ui(10.5));
         p.setPen(hot ? kBone : kDim);
-        p.drawText(QRectF(r.left() + 20, r.top() + r.height() * 0.42 + cap + 14, r.width() - 40, 44), Qt::TextWordWrap, list[i].line);
+        p.drawText(QRectF(r.left() + 22, r.top() + r.height() * 0.42 + cap + 14, r.width() - 44, 44), Qt::TextWordWrap, list[i].line);
         if (!status_[i].isEmpty()) {
-            const QRectF sr(r.left() + 20, r.bottom() - 36, r.width() - 40, 20);
-            p.setPen(QPen(kLine, 1));
-            p.drawLine(QPointF(r.left() + 1, sr.top() - 8), QPointF(r.right() - 1, sr.top() - 8));
+            const QRectF sr(r.left() + 22, r.bottom() - 36, r.width() - 44, 20);
+            p.setPen(QPen(QColor(255, 255, 255, 20), 1));
+            p.drawLine(QPointF(r.left() + 22, sr.top() - 8), QPointF(r.right() - 22, sr.top() - 8));
             p.setPen(Qt::NoPen);
             p.setBrush(live_[i] ? kAcid : kDim);
             p.drawEllipse(QPointF(sr.left() + 3, sr.center().y()), 3, 3);
@@ -230,7 +231,36 @@ void HomeView::paintEvent(QPaintEvent *) {
     }
     p.setFont(ui(9.5));
     p.setPen(kDim);
-    p.drawText(QRectF(40, height() - 44, width() - 80, 20), Qt::AlignLeft | Qt::AlignVCenter, footer_);
+    p.drawText(QRectF(44, height() - 44, width() - 88, 20), Qt::AlignLeft | Qt::AlignVCenter, footer_);
+}
+
+void HomeView::stepAnim() {
+    bool settled = true;
+    for (int i = 0; i < 6; ++i) {
+        const double target = (i == hover_) ? 1.0 : 0.0;
+        const double d = target - hoverFrac_[i];
+        if (std::abs(d) > 0.015) {
+            hoverFrac_[i] += d * 0.24;
+            settled = false;
+        } else {
+            hoverFrac_[i] = target;
+        }
+    }
+    if (settled) animTimer_.stop();
+    update();
+}
+
+void HomeView::leaveEvent(QEvent *) {
+    if (hover_ < 0) return;
+    hover_ = -1;
+    setCursor(Qt::ArrowCursor);
+    if (reducedMotion()) {
+        for (double &f : hoverFrac_) f = 0.0;
+        animTimer_.stop();
+        update();
+    } else if (!animTimer_.isActive()) {
+        animTimer_.start();
+    }
 }
 
 void HomeView::mouseMoveEvent(QMouseEvent *e) {
@@ -240,7 +270,13 @@ void HomeView::mouseMoveEvent(QMouseEvent *e) {
     if (h != hover_) {
         hover_ = h;
         setCursor(h >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
-        update();
+        if (reducedMotion()) {
+            for (int i = 0; i < 6; ++i) hoverFrac_[i] = (i == hover_) ? 1.0 : 0.0;
+            animTimer_.stop();
+            update();
+        } else if (!animTimer_.isActive()) {
+            animTimer_.start();
+        }
     }
 }
 

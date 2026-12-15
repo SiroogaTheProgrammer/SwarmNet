@@ -1,11 +1,13 @@
 #include "DesignArea.h"
 
 #include "Figures.h"
+#include "LiquidGlass.h"
 #include "Paths.h"
 #include "Plate.h"
 #include "Py.h"
 #include "Theme.h"
 
+#include <QAbstractSpinBox>
 #include <QComboBox>
 #include <QDate>
 #include <QDateEdit>
@@ -15,6 +17,7 @@
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -51,6 +54,8 @@ QPushButton *cmdButton(const QString &text, const char *kind = "command") {
 }
 QTextBrowser *infoBox() {
     auto *t = new QTextBrowser;
+    t->setFrameShape(QFrame::NoFrame);
+    t->viewport()->setAutoFillBackground(false);
     t->setOpenLinks(false);
     t->setFont(ui(10.5));
     t->document()->setDefaultStyleSheet(QStringLiteral(
@@ -88,7 +93,7 @@ const QStringList kLogKinds = {QStringLiteral("flight"), QStringLiteral("built")
 }  // namespace
 
 DesignArea::DesignArea(QWidget *parent) : QWidget(parent) {
-    tabs_ = new QTabWidget;
+    tabs_ = new LiquidTabWidget;
     tabs_->addTab(buildModels(), tr("MODELS"));
     tabs_->addTab(buildUnits(), tr("UNITS · LOGBOOK"));
     tabs_->addTab(buildAero(), tr("AERODYNAMICS"));
@@ -102,6 +107,7 @@ DesignArea::DesignArea(QWidget *parent) : QWidget(parent) {
 }
 
 DesignArea::~DesignArea() {
+    synthTick_.stop();
     if (synthProc_) {
         synthProc_->disconnect(this);
         synthProc_->kill();
@@ -200,6 +206,7 @@ QWidget *DesignArea::buildModels() {
     modelHead_->setWordWrap(true);
     modelHead_->setFont(ui(11));
     planform_ = new PlanformView;
+    planform_->setEmptyText(tr("Select a model to inspect planform"));
     modelInfo_ = infoBox();
     auto *analyse = cmdButton(tr("ANALYSE AERODYNAMICS"), "primary");
     connect(analyse, &QPushButton::clicked, this, [this]() {
@@ -557,6 +564,7 @@ QWidget *DesignArea::buildAero() {
     aeroStatus_->setObjectName(QStringLiteral("dim"));
     aeroStatus_->setWordWrap(true);
     aeroPlan_ = new PlanformView;
+    aeroPlan_->setEmptyText(tr("Run analysis to inspect lift distribution"));
     aeroNumbers_ = infoBox();
     powerChart_ = new ChartView;
     ldChart_ = new ChartView;
@@ -814,25 +822,46 @@ QWidget *DesignArea::buildSynth() {
     synthStarts_ = new QSpinBox;
     synthStarts_->setRange(1, 8);
     synthStarts_->setValue(2);
+    synthStarts_->setSuffix(tr(" starts"));
+    synthStarts_->setButtonSymbols(QAbstractSpinBox::NoButtons);
     synthStarts_->setToolTip(tr("Multistart SQP solves per airfoil (1 = quick preview, 2 = default, 3+ = thorough)"));
 
     auto *formWrap = new QWidget;
-    auto *form = new QFormLayout(formWrap);
+    auto *form = new QGridLayout(formWrap);
     form->setContentsMargins(0, 2, 4, 2);
-    form->setSpacing(6);
-    form->addRow(dimLabel(tr("FAMILY")), synthFamily_);
-    form->addRow(dimLabel(tr("OBJECTIVE")), synthObjective_);
-    form->addRow(dimLabel(tr("MATERIAL")), synthMaterial_);
-    form->addRow(dimLabel(tr("PAYLOAD")), synthPayload_);
-    form->addRow(dimLabel(tr("ENDURANCE")), synthEndurance_);
-    form->addRow(dimLabel(tr("RANGE")), synthRange_);
-    form->addRow(dimLabel(tr("STALL MAX")), synthStall_);
-    form->addRow(dimLabel(tr("CRUISE")), synthCruise_);
-    form->addRow(dimLabel(tr("MIN SPAN")), synthMinSpan_);
-    form->addRow(dimLabel(tr("MAX SPAN")), synthMaxSpan_);
-    form->addRow(dimLabel(tr("MAX MASS")), synthMaxMass_);
-    form->addRow(dimLabel(tr("ALTITUDE")), synthAlt_);
-    form->addRow(dimLabel(tr("STARTS")), synthStarts_);
+    form->setHorizontalSpacing(10);
+    form->setVerticalSpacing(7);
+    form->setColumnStretch(1, 1);
+    int frow = 0;
+    auto addField = [&](const QString &label, QWidget *w) {
+        auto *lbl = dimLabel(label);
+        lbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        form->addWidget(lbl, frow, 0, Qt::AlignLeft | Qt::AlignVCenter);
+        form->addWidget(w, frow, 1);
+        ++frow;
+    };
+    auto addPair = [&](const QString &label, QWidget *a, QWidget *b) {
+        auto *lbl = dimLabel(label);
+        lbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        auto *pair = new QWidget;
+        auto *pl = new QHBoxLayout(pair);
+        pl->setContentsMargins(0, 0, 0, 0);
+        pl->setSpacing(6);
+        pl->addWidget(a, 1);
+        pl->addWidget(b, 1);
+        form->addWidget(lbl, frow, 0, Qt::AlignLeft | Qt::AlignVCenter);
+        form->addWidget(pair, frow, 1);
+        ++frow;
+    };
+    addField(tr("FAMILY"), synthFamily_);
+    addField(tr("OBJECTIVE"), synthObjective_);
+    addField(tr("MATERIAL"), synthMaterial_);
+    addPair(tr("PAYLOAD · MAX"), synthPayload_, synthMaxMass_);
+    addPair(tr("ENDUR · RANGE"), synthEndurance_, synthRange_);
+    addPair(tr("STALL · CRUISE"), synthStall_, synthCruise_);
+    addPair(tr("SPAN MIN · MAX"), synthMinSpan_, synthMaxSpan_);
+    addPair(tr("ALT · STARTS"), synthAlt_, synthStarts_);
+    form->setRowStretch(frow, 1);
 
     auto *formScroll = new QScrollArea;
     formScroll->setWidget(formWrap);
@@ -845,27 +874,35 @@ QWidget *DesignArea::buildSynth() {
     synthStopBtn_->setEnabled(false);
     connect(synthRunBtn_, &QPushButton::clicked, this, &DesignArea::runSynth);
     connect(synthStopBtn_, &QPushButton::clicked, this, &DesignArea::stopSynth);
+    synthTick_.setInterval(1000);
+    connect(&synthTick_, &QTimer::timeout, this, &DesignArea::updateSynthElapsed);
 
     synthProgress_ = new QProgressBar;
     synthProgress_->setRange(0, 100);
     synthProgress_->setValue(0);
     synthProgress_->setTextVisible(false);
-    synthProgress_->setFixedHeight(6);
+    synthProgress_->setFixedHeight(7);
     synthProgress_->setVisible(false);
+
+    synthMeta_ = new QLabel;
+    synthMeta_->setObjectName(QStringLiteral("dim"));
+    synthMeta_->setFont(ui(9.0));
+    synthMeta_->setVisible(false);
 
     synthStatus_ = new QLabel(tr("State a mission and press SYNTHESIZE: VLM aerodynamics, spar & propulsion mass buildup, SQP optimality certificate, and fine-mesh verification."));
     synthStatus_->setObjectName(QStringLiteral("dim"));
     synthStatus_->setWordWrap(true);
 
     auto *left = new Plate(tr("Mission"));
-    left->setMinimumWidth(285);
+    left->setMinimumWidth(295);
     left->body()->addWidget(formScroll, 1);
     auto *btns = new QHBoxLayout;
-    btns->setSpacing(6);
+    btns->setSpacing(8);
     btns->addWidget(synthRunBtn_, 2);
     btns->addWidget(synthStopBtn_, 1);
     left->body()->addLayout(btns);
     left->body()->addWidget(synthProgress_);
+    left->body()->addWidget(synthMeta_);
     left->body()->addWidget(synthStatus_);
 
     // right: ranking table + selected planform + certificate / multipliers / verification / dynamics
@@ -903,14 +940,18 @@ QWidget *DesignArea::buildSynth() {
     synthRank_->setSelectionMode(QAbstractItemView::SingleSelection);
     synthRank_->setAlternatingRowColors(true);
     synthRank_->setShowGrid(false);
+    synthRank_->setWordWrap(false);
     synthRank_->verticalHeader()->hide();
+    synthRank_->horizontalHeader()->setMinimumSectionSize(38);
     synthRank_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    synthRank_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    synthRank_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    synthRank_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    synthRank_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    synthRank_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
+    synthRank_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    synthRank_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    synthRank_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
+    synthRank_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
+    synthRank_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
     synthRank_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
+    synthRank_->setColumnWidth(3, 88);
+    synthRank_->setColumnWidth(4, 98);
     synthRank_->setMinimumHeight(110);
     connect(synthRank_, &QTableWidget::itemSelectionChanged, this, [this]() {
         const int row = synthRank_->currentRow();
@@ -918,7 +959,10 @@ QWidget *DesignArea::buildSynth() {
     });
 
     synthPlan_ = new PlanformView;
+    synthPlan_->setEmptyText(tr("Planform of the selected design"));
     synthInfo_ = infoBox();
+    synthInfo_->setHtml(QStringLiteral("<div class='dim' style='padding:36px 20px;text-align:center'>%1</div>")
+                            .arg(tr("Certificate, binding constraints, fine-mesh checks and 6-DoF modes appear here.")));
 
     auto *detailSplit = new QSplitter;
     detailSplit->addWidget(synthPlan_);
@@ -995,20 +1039,86 @@ void DesignArea::runSynth() {
         QStringLiteral("--starts"),
         QString::number(synthStarts_->value()),
     };
+    startSynthProcess(args, synthFamily_->currentText().toLower());
+}
+
+void DesignArea::runSynthArgs(const QString &cliArgs) {
+    if (synthProc_) stopSynth();
+    const QStringList extra = QProcess::splitCommand(cliArgs);
+
+    // Sync the Mission form controls to the CLI args so the UI matches the run
+    auto setCombo = [](QComboBox *c, const QString &val) {
+        const int idx = c->findData(val);
+        if (idx >= 0) c->setCurrentIndex(idx);
+    };
+    for (qsizetype i = 0; i < extra.size(); ++i) {
+        const QString &tok = extra[i];
+        auto nextVal = [&]() -> QString { return (i + 1 < extra.size()) ? extra[++i] : QString(); };
+        if (tok == QStringLiteral("--family")) setCombo(synthFamily_, nextVal());
+        else if (tok == QStringLiteral("--objective")) setCombo(synthObjective_, nextVal());
+        else if (tok == QStringLiteral("--material")) setCombo(synthMaterial_, nextVal());
+        else if (tok == QStringLiteral("--payload")) synthPayload_->setValue(nextVal().toDouble());
+        else if (tok == QStringLiteral("--endurance")) synthEndurance_->setValue(nextVal().toDouble());
+        else if (tok == QStringLiteral("--range")) synthRange_->setValue(nextVal().toDouble());
+        else if (tok == QStringLiteral("--stall")) synthStall_->setValue(nextVal().toDouble());
+        else if (tok == QStringLiteral("--cruise")) synthCruise_->setValue(nextVal().toDouble());
+        else if (tok == QStringLiteral("--min-span")) synthMinSpan_->setValue(nextVal().toDouble());
+        else if (tok == QStringLiteral("--max-span")) synthMaxSpan_->setValue(nextVal().toDouble());
+        else if (tok == QStringLiteral("--max-mass")) synthMaxMass_->setValue(nextVal().toDouble());
+        else if (tok == QStringLiteral("--alt")) synthAlt_->setValue(nextVal().toDouble());
+        else if (tok == QStringLiteral("--starts")) synthStarts_->setValue(nextVal().toInt());
+    }
+
+    QStringList args{QStringLiteral("-m"), QStringLiteral("swarmnet.design"), QStringLiteral("synth")};
+    if (!extra.contains(QStringLiteral("--json"))) args << QStringLiteral("--json");
+    if (!extra.contains(QStringLiteral("--progress"))) args << QStringLiteral("--progress");
+    args << extra;
+    startSynthProcess(args, synthFamily_->currentText().toLower());
+}
+
+void DesignArea::openCad(const QString &codename) {
+    // Replaced by the 3D · CAD tab in feature/cad-3d; falls back to Models until merged.
+    if (tabs_->count() > 5) {
+        tabs_->setCurrentIndex(5);
+    } else {
+        tabs_->setCurrentIndex(0);
+        if (!codename.isEmpty()) showModel(codename);
+    }
+}
+
+void DesignArea::updateSynthElapsed() {
+    if (!synthClock_.isValid()) return;
+    const qint64 secs = synthClock_.elapsed() / 1000;
+    const QString clockStr = QStringLiteral("%1:%2").arg(secs / 60, 2, 10, QLatin1Char('0')).arg(secs % 60, 2, 10, QLatin1Char('0'));
+    if (synthFamiliesTotal_ > 0) {
+        synthMeta_->setText(tr("Elapsed %1 · families done %2/%3").arg(clockStr).arg(synthFamiliesDone_).arg(synthFamiliesTotal_));
+    } else {
+        synthMeta_->setText(tr("Elapsed %1").arg(clockStr));
+    }
+    synthMeta_->setVisible(true);
+}
+
+void DesignArea::startSynthProcess(const QStringList &args, const QString &label) {
+    if (synthProc_) return;
 
     synthOutBuf_.clear();
     synthErrBuf_.clear();
     synthErrTail_.clear();
     synthTotalTicks_ = 0;
     synthDoneTicks_ = 0;
+    synthFamiliesTotal_ = 0;
+    synthFamiliesDone_ = 0;
+    synthClock_.start();
+    synthTick_.start();
     synthRunBtn_->setEnabled(false);
     synthStopBtn_->setEnabled(true);
     synthWriteBtn_->setEnabled(false);
     synthProgress_->setRange(0, 0);  // indeterminate until first progress event arrives
     synthProgress_->setVisible(true);
+    updateSynthElapsed();
     synthPlate_->setStatus(tr("SOLVING"));
     synthPlate_->setAttention(true);
-    synthStatus_->setText(tr("Optimising %1…").arg(synthFamily_->currentText().toLower()));
+    synthStatus_->setText(tr("Optimising %1…").arg(label));
 
     auto *proc = new QProcess(this);
     synthProc_ = proc;
@@ -1028,6 +1138,8 @@ void DesignArea::runSynth() {
             return;
         }
         proc->deleteLater();
+        synthTick_.stop();
+        updateSynthElapsed();
         synthRunBtn_->setEnabled(true);
         synthStopBtn_->setEnabled(false);
         synthPlate_->setAttention(false);
@@ -1050,9 +1162,11 @@ void DesignArea::runSynth() {
         if (e != QProcess::FailedToStart || proc != synthProc_) return;
         synthProc_ = nullptr;
         proc->deleteLater();
+        synthTick_.stop();
         synthRunBtn_->setEnabled(true);
         synthStopBtn_->setEnabled(false);
         synthProgress_->setVisible(false);
+        synthMeta_->setVisible(false);
         synthPlate_->setAttention(false);
         synthPlate_->setStatus(tr("ERROR"));
         synthStatus_->setText(tr("Cannot start %1").arg(paths::python()));
@@ -1066,9 +1180,11 @@ void DesignArea::stopSynth() {
     proc->disconnect(this);
     proc->kill();
     proc->deleteLater();
+    synthTick_.stop();
     synthRunBtn_->setEnabled(true);
     synthStopBtn_->setEnabled(false);
     synthProgress_->setVisible(false);
+    synthMeta_->setVisible(false);
     synthPlate_->setAttention(false);
     synthPlate_->setStatus(tr("STOPPED"));
     synthStatus_->setText(tr("Synthesis stopped."));
@@ -1091,12 +1207,14 @@ void DesignArea::handleSynthStderr() {
             const QString fam = ev.value(QStringLiteral("family")).toString().replace(QLatin1Char('_'), QLatin1Char(' '));
             const QString foil = ev.value(QStringLiteral("airfoil")).toString();
             if (kind == QStringLiteral("family_start")) {
+                ++synthFamiliesTotal_;
                 const int nFoils = int(ev.value(QStringLiteral("airfoils")).toArray().size());
                 const int starts = std::max(1, ev.value(QStringLiteral("starts")).toInt(1));
                 synthTotalTicks_ += std::max(1, nFoils) * starts;
                 synthProgress_->setRange(0, synthTotalTicks_);
                 synthProgress_->setValue(synthDoneTicks_);
                 synthPlate_->setStatus(QStringLiteral("%1 / %2").arg(synthDoneTicks_).arg(synthTotalTicks_));
+                updateSynthElapsed();
             } else if (kind == QStringLiteral("start_done")) {
                 ++synthDoneTicks_;
                 if (synthTotalTicks_ > 0) {
@@ -1116,6 +1234,8 @@ void DesignArea::handleSynthStderr() {
                 const QString stage = ev.value(QStringLiteral("stage")).toString();
                 synthStatus_->setText(tr("%1 %2 (%3)…").arg(stage.toUpper(), fam, foil));
             } else if (kind == QStringLiteral("family_done")) {
+                ++synthFamiliesDone_;
+                updateSynthElapsed();
                 synthStatus_->setText(tr("Finished %1 (%2 s)").arg(fam, f(ev.value(QStringLiteral("seconds")).toDouble(), 1)));
             }
         } else {

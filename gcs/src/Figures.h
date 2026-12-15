@@ -43,6 +43,7 @@ public:
     void setModel(const QJsonArray &surfaces, double cgX);
     // report: `analyse --json` (panels, spanwise loading, neutral point); empty to clear
     void setReport(const QJsonObject &report);
+    void setEmptyText(const QString &text);
     QSize sizeHint() const override { return {420, 320}; }
 
 protected:
@@ -51,6 +52,7 @@ protected:
 private:
     QJsonArray surfaces_;
     QJsonObject report_;
+    QString emptyText_;
     double cgX_ = 0;
 };
 

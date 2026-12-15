@@ -38,6 +38,7 @@ add_executable(swarmnet-gcs
     src/SelfUpdatePanel.cpp src/SelfUpdatePanel.h
     src/Paths.cpp src/Paths.h
     src/Theme.cpp src/Theme.h
+    src/LiquidGlass.cpp src/LiquidGlass.h
     src/Plate.cpp src/Plate.h
     src/Chrome.cpp src/Chrome.h
     src/Imagery.cpp src/Imagery.h

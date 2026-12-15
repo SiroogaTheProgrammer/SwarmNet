@@ -5,6 +5,7 @@
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include <QProcess>
+#include <QTimer>
 #include <QWidget>
 
 class QLabel;
@@ -34,14 +35,17 @@ protected:
     void mouseMoveEvent(QMouseEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
-    void leaveEvent(QEvent *) override { hover_ = -1; update(); }
+    void leaveEvent(QEvent *) override;
 
 private:
+    void stepAnim();
     QRectF tileRect(int i) const;
     QStringList status_;
     QList<bool> live_;
     QString footer_;
     int hover_ = -1;
+    double hoverFrac_[6] = {};
+    QTimer animTimer_;
 };
 
 // ---------------------------------------------------------------- a runner for one tool at a time
