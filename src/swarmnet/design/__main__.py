@@ -6,6 +6,8 @@
     python -m swarmnet.design history KST        # revisions and what changed
     python -m swarmnet.design unit KST-01        # a unit and its logbook
     python -m swarmnet.design analyse KST        # vortex-lattice + performance report
+    python -m swarmnet.design synth --family flying_wing --payload 0.5 --endurance 60
+                                                 # optimal airframe for a mission (synth --help)
 
 Add ``--json`` for machine-readable output. ``--fleet DIR`` points at another fleet folder.
 """
@@ -63,6 +65,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--alt", type=float, default=0.0, help="altitude for the analysis, m")
     ap.add_argument("--fleet", type=Path, default=DEFAULT_FLEET)
     ap.add_argument("--json", action="store_true")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "synth":
+        from .synth.cli import main as synth_main
+
+        return synth_main(argv[1:], DEFAULT_FLEET)
     a = ap.parse_args(argv)
     fleet = Fleet.load(a.fleet)
 

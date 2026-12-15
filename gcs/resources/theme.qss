@@ -75,6 +75,8 @@ QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox {
     background: #15181A; border: 1px solid #2D3237; border-radius: 4px; padding: 5px 8px; color: #EEF1EF;
 }
 QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus { border-color: #87FA9C; }
+QProgressBar { background: #15181A; border: 1px solid #2D3237; border-radius: 3px; text-align: center; }
+QProgressBar::chunk { background: #87FA9C; border-radius: 2px; }
 QComboBox::drop-down { border: none; width: 18px; }
 QComboBox QAbstractItemView {
     background: #1A1D20; border: 1px solid #2D3237; selection-background-color: rgba(135, 250, 156, 40);
