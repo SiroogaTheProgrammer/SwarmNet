@@ -4,6 +4,7 @@
 #include "MainWindow.h"
 #include "Theme.h"
 
+#include <QFileInfo>
 #include <QApplication>
 #include <QTimer>
 #include <cstdio>
@@ -61,7 +62,8 @@ int main(int argc, char *argv[]) {
     QCommandLineOption analyseOpt(QStringLiteral("analyse"), QStringLiteral("Open Design → Aerodynamics and analyse this model"), QStringLiteral("code"));
     QCommandLineOption synthOpt(QStringLiteral("synth"), QStringLiteral("Open Design → Synthesize and run with these CLI args"), QStringLiteral("args"));
     QCommandLineOption cadOpt(QStringLiteral("cad"), QStringLiteral("Open Design → 3D · CAD for this model"), QStringLiteral("code"));
-    QCommandLineOption designTabOpt(QStringLiteral("design-tab"), QStringLiteral("Open Design on this tab: 0 models, 1 units, 2 aerodynamics, 3 history, 4 synthesize, 5 cad, 6 balance, 7 electronics"), QStringLiteral("n"));
+    QCommandLineOption designTabOpt(QStringLiteral("design-tab"), QStringLiteral("Open Design on this tab: 0 models, 1 units, 2 aerodynamics, 3 history, 4 synthesize, 5 cad, 6 balance, 7 electronics, 8 airfoils"), QStringLiteral("n"));
+    QCommandLineOption airfoilOpt(QStringLiteral("airfoil"), QStringLiteral("Open Design → Airfoils with this .dat file"), QStringLiteral("file"));
     QCommandLineOption reduceMotionOpt(QStringLiteral("reduce-motion"), QStringLiteral("Disable background liquid and UI transition animations"));
     QCommandLineOption sizeOpt(QStringLiteral("size"), QStringLiteral("Window size, e.g. 1280x720 (also prints the minimum size)"), QStringLiteral("WxH"));
     QCommandLineOption termOpt(QStringLiteral("terminal"), QStringLiteral("Run these terminal commands at start (; separates)"), QStringLiteral("commands"));
@@ -70,7 +72,7 @@ int main(int argc, char *argv[]) {
     QCommandLineOption askOpt(QStringLiteral("ask"), QStringLiteral("Switch the terminal to agent mode and ask this"), QStringLiteral("text"));
     QCommandLineOption typeOpt(QStringLiteral("type"), QStringLiteral("Put this in the console's input line (not run)"), QStringLiteral("text"));
     cli.addOptions({connectOpt, demoOpt, roleOpt, tabOpt, shotOpt, afterOpt, truthOpt, selectOpt, imageryOpt, analyseOpt, synthOpt, cadOpt,
-                    designTabOpt, reduceMotionOpt, sizeOpt, termOpt, agentUrlOpt, agentModelOpt, askOpt, typeOpt});
+                    designTabOpt, airfoilOpt, reduceMotionOpt, sizeOpt, termOpt, agentUrlOpt, agentModelOpt, askOpt, typeOpt});
     cli.process(app);
 
     if (cli.isSet(reduceMotionOpt)) theme::setReducedMotion(true);
@@ -102,6 +104,7 @@ int main(int argc, char *argv[]) {
     if (cli.isSet(analyseOpt)) w.analyse(cli.value(analyseOpt));
     if (cli.isSet(synthOpt)) w.synthesize(cli.value(synthOpt));
     if (cli.isSet(cadOpt)) w.openCad(cli.value(cadOpt));
+    if (cli.isSet(airfoilOpt)) w.openAirfoil(QFileInfo(cli.value(airfoilOpt)).absoluteFilePath());
     if (cli.isSet(shotOpt)) w.screenshotLater(cli.value(shotOpt), int(cli.value(afterOpt).toDouble() * 1000));
     return app.exec();
 }

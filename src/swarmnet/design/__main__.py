@@ -179,23 +179,30 @@ def _dat(a: argparse.Namespace) -> int:
     src = Path(a.name)
     try:
         prof = airfoil_dat.read_dat(src)
-        top, bottom = airfoil_dat.export_curves(prof, a.out or src.parent, a.scale, a.decimals)
+        scaled = prof.scaled(a.scale)
+        out_dir = a.out or src.parent
+        stem = airfoil_dat.safe_filename(prof.name)
+        top, bottom = out_dir / f"{stem}_top.txt", out_dir / f"{stem}_bottom.txt"
+        if not a.dry_run:
+            top, bottom = airfoil_dat.export_curves(prof, out_dir, a.scale, a.decimals)
     except (OSError, ValueError) as e:
         raise SystemExit(f"dat: {e}") from None
     info = {
         "name": prof.name,
         "scale": a.scale,
-        "chord": prof.chord * a.scale,
+        "chord": scaled.chord,
         "thickness": prof.thickness,
-        "top": {"file": str(top), "points": len(prof.top)},
-        "bottom": {"file": str(bottom), "points": len(prof.bottom)},
+        "written": not a.dry_run,
+        "top": {"file": str(top), "points": [list(p) for p in scaled.top]},
+        "bottom": {"file": str(bottom), "points": [list(p) for p in scaled.bottom]},
     }
     if a.json:
         print(json.dumps(info))
     else:
+        verb = "would write" if a.dry_run else "->"
         print(f"{prof.name}: chord {info['chord']:g}, thickness {prof.thickness:.1%} (scale {a.scale:g})")
-        print(f"  top    {len(prof.top):3} points -> {top}")
-        print(f"  bottom {len(prof.bottom):3} points -> {bottom}")
+        print(f"  top    {len(prof.top):3} points {verb} {top}")
+        print(f"  bottom {len(prof.bottom):3} points {verb} {bottom}")
     return 0
 
 
@@ -208,7 +215,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "command",
         choices=(
-            "list", "check", "show", "history", "unit", "analyse", "airfoils", "mesh", "balance", "actuate",
+            "list",
+            "check",
+            "show",
+            "history",
+            "unit",
+            "analyse",
+            "airfoils",
+            "mesh",
+            "balance",
+            "actuate",
             "dat",
         ),
     )
@@ -242,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--out", type=Path, help="dat: folder for the curve files (default: next to the .dat)")
     ap.add_argument("--decimals", type=int, default=6, help="dat: digits after the decimal point")
+    ap.add_argument("--dry-run", action="store_true", help="dat: read and split only, write no files")
     ap.add_argument("--target-x", type=float, help="balance --mesh: CG to aim for, m from the datum")
     ap.add_argument(
         "--move", action="append", default=[], metavar="ITEM=X", help="balance: what-if position, m"

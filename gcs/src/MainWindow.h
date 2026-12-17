@@ -50,6 +50,7 @@ public:
     void analyse(const QString &codename);  // Design → Aerodynamics for this model
     void synthesize(const QString &cliArgs);  // Design → Synthesize with CLI args
     void openCad(const QString &codename);    // Design → 3D · CAD for this model
+    void openAirfoil(const QString &path);    // Design → Airfoils with this .dat file
     void showDesignTab(int index);           // 0 models, 1 units, 2 aerodynamics, 3 history, 4 synthesize
     void setReducedMotion(bool on, bool persist = true);
     QString layoutReport() const;            // minimum sizes of the strip and every area (sizing diagnostics)

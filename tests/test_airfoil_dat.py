@@ -180,3 +180,18 @@ def test_cli(tmp_path, capsys):
     assert main(["dat", str(src), "--scale", "200", "--out", str(out)]) == 0
     assert (out / "S1223_top.txt").exists() and (out / "S1223_bottom.txt").exists()
     assert "chord 199.99, thickness 12.1% (scale 200)" in capsys.readouterr().out
+
+
+def test_cli_json_dry_run_writes_nothing(tmp_path, capsys):
+    # what the desktop app's AIRFOILS tab calls to preview a file
+    import json
+
+    src = tmp_path / "s1223.dat"
+    src.write_text(S1223)
+    assert main(["dat", str(src), "--scale", "200", "--dry-run", "--json"]) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert d["name"] == "S1223" and d["written"] is False
+    assert len(d["top"]["points"]) == 46 and len(d["bottom"]["points"]) == 36
+    assert d["top"]["points"][-1] == [200.0, 0.0]
+    assert d["top"]["file"].endswith("S1223_top.txt")
+    assert not list(tmp_path.glob("*.txt"))
