@@ -189,21 +189,23 @@ def generate(out: Path, seed: int = 7) -> dict:
     tex_dir = out / "models" / "swarmnet_terrain" / "materials" / "textures"
     tex_dir.mkdir(parents=True, exist_ok=True)
     write_png(tex_dir / "terrain.png", img)
-    (out / "models" / "swarmnet_terrain" / "model.sdf").write_text(TERRAIN_SDF.format(size=SIZE_M))
+    (out / "models" / "swarmnet_terrain" / "model.sdf").write_text(TERRAIN_SDF.format(size=SIZE_M),
+                                                                   encoding="utf-8")
     (out / "models" / "swarmnet_terrain" / "model.config").write_text(
-        MODEL_CONFIG.format(name="swarmnet_terrain", desc="SwarmNet procedural terrain"))
+        MODEL_CONFIG.format(name="swarmnet_terrain", desc="SwarmNet procedural terrain"), encoding="utf-8")
     mdir = out / "models" / "swarmnet_x500_down"
     mdir.mkdir(parents=True, exist_ok=True)
-    (mdir / "model.sdf").write_text(MODEL_SDF.format(hfov=CAMERA_HFOV, px=CAMERA_PX))
+    (mdir / "model.sdf").write_text(MODEL_SDF.format(hfov=CAMERA_HFOV, px=CAMERA_PX), encoding="utf-8")
     (mdir / "model.config").write_text(MODEL_CONFIG.format(name="swarmnet_x500_down",
-                                                           desc="x500 with a downward camera"))
+                                                           desc="x500 with a downward camera"),
+                                       encoding="utf-8")
     (out / "worlds").mkdir(parents=True, exist_ok=True)
-    (out / "worlds" / "swarmnet.sdf").write_text(WORLD_SDF)
+    (out / "worlds" / "swarmnet.sdf").write_text(WORLD_SDF, encoding="utf-8")
     season = random.Random(seed * 101 + 9)  # the reference map: another season, other light
     ref = [[round(0.85 * v + 0.08 + season.gauss(0, 0.02), 4) for v in row] for row in img]
     meta = {"origin": [-SIZE_M / 2, -SIZE_M / 2], "res_m": RES_M, "camera_px": CAMERA_PX,
             "camera_hfov": CAMERA_HFOV, "lake": LAKE, "data": ref}
-    (out / "reference.json").write_text(json.dumps(meta, separators=(",", ":")))
+    (out / "reference.json").write_text(json.dumps(meta, separators=(",", ":")), encoding="utf-8")
     return meta
 
 

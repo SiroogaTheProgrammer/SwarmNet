@@ -237,7 +237,7 @@ def _build(cls, raw: dict, where: str, **fixed):
 
 
 def load_model(path: Path) -> Model:
-    return model_from_toml(path.read_text(), str(path))
+    return model_from_toml(path.read_text(encoding="utf-8"), str(path))
 
 
 def model_from_toml(text: str, where: str = "<model>") -> Model:
@@ -270,7 +270,7 @@ def model_from_toml(text: str, where: str = "<model>") -> Model:
 
 
 def load_unit(path: Path) -> Unit:
-    raw = tomllib.loads(path.read_text())
+    raw = tomllib.loads(path.read_text(encoding="utf-8"))
     where = str(path)
     log = tuple(_build(LogEntry, e, f"{where} [[log]]") for e in raw.get("log", []))
     return _build(Unit, dict(raw.get("unit", {})), f"{where} [unit]", log=log, path=where)

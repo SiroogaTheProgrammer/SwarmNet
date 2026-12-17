@@ -174,7 +174,7 @@ class Model:
 
     @classmethod
     def load(cls, path: Path | None = None) -> Model:
-        return cls(json.loads((path or MODEL_PATH).read_text()))
+        return cls(json.loads((path or MODEL_PATH).read_text(encoding="utf-8")))
 
     def probability(self, features: list[float]) -> float:
         x = [(f - m) / s for f, m, s in zip(features, self.mean, self.std, strict=True)]

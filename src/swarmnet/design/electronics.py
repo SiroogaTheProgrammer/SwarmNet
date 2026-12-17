@@ -2283,7 +2283,7 @@ def main(argv: list[str] | None = None) -> int:
 
     overrides: dict[str, str] = {}
     if ns.pins_file is not None and ns.pins_file.is_file():
-        raw_pins = json.loads(ns.pins_file.read_text())
+        raw_pins = json.loads(ns.pins_file.read_text(encoding="utf-8"))
         if isinstance(raw_pins, dict):
             overrides.update({str(k): str(v) for k, v in raw_pins.items()})
     for item in ns.pin:
@@ -2301,41 +2301,42 @@ def main(argv: list[str] | None = None) -> int:
 
     if ns.sync_code is not None:
         ns.sync_code.mkdir(parents=True, exist_ok=True)
-        (ns.sync_code / "board_pins.h").write_text(design.to_pins_header())
-        (ns.sync_code / "board_bindings.py").write_text(design.to_python_bindings())
-        (ns.sync_code / "ardupilot.param").write_text(design.to_ardupilot_params())
+        (ns.sync_code / "board_pins.h").write_text(design.to_pins_header(), encoding="utf-8")
+        (ns.sync_code / "board_bindings.py").write_text(design.to_python_bindings(), encoding="utf-8")
+        (ns.sync_code / "ardupilot.param").write_text(design.to_ardupilot_params(), encoding="utf-8")
 
     if ns.export_dir is not None:
         ns.export_dir.mkdir(parents=True, exist_ok=True)
         stem = f"{design.codename.lower()}-rev{design.revision:03d}"
         (ns.export_dir / f"{stem}-electronics.json").write_text(
-            json.dumps(design.to_dict(), indent=2) + "\n"
+            json.dumps(design.to_dict(), indent=2) + "\n", encoding="utf-8"
         )
-        (ns.export_dir / f"{stem}-schematic.svg").write_text(design.to_svg())
-        (ns.export_dir / f"{stem}-netlist.net").write_text(design.to_kicad_netlist())
-        (ns.export_dir / f"{stem}-bom.csv").write_text(design.to_bom_csv())
-        (ns.export_dir / f"{stem}-ardupilot.param").write_text(design.to_ardupilot_params())
-        (ns.export_dir / f"{stem}-board_pins.h").write_text(design.to_pins_header())
-        (ns.export_dir / f"{stem}-board_bindings.py").write_text(design.to_python_bindings())
+        (ns.export_dir / f"{stem}-schematic.svg").write_text(design.to_svg(), encoding="utf-8")
+        (ns.export_dir / f"{stem}-netlist.net").write_text(design.to_kicad_netlist(), encoding="utf-8")
+        (ns.export_dir / f"{stem}-bom.csv").write_text(design.to_bom_csv(), encoding="utf-8")
+        (ns.export_dir / f"{stem}-ardupilot.param").write_text(design.to_ardupilot_params(), encoding="utf-8")
+        (ns.export_dir / f"{stem}-board_pins.h").write_text(design.to_pins_header(), encoding="utf-8")
+        (ns.export_dir / f"{stem}-board_bindings.py").write_text(design.to_python_bindings(),
+                                                                  encoding="utf-8")
 
     if ns.svg is not None:
         ns.svg.parent.mkdir(parents=True, exist_ok=True)
-        ns.svg.write_text(design.to_svg())
+        ns.svg.write_text(design.to_svg(), encoding="utf-8")
     if ns.netlist is not None:
         ns.netlist.parent.mkdir(parents=True, exist_ok=True)
-        ns.netlist.write_text(design.to_kicad_netlist())
+        ns.netlist.write_text(design.to_kicad_netlist(), encoding="utf-8")
     if ns.bom is not None:
         ns.bom.parent.mkdir(parents=True, exist_ok=True)
-        ns.bom.write_text(design.to_bom_csv())
+        ns.bom.write_text(design.to_bom_csv(), encoding="utf-8")
     if ns.params is not None:
         ns.params.parent.mkdir(parents=True, exist_ok=True)
-        ns.params.write_text(design.to_ardupilot_params())
+        ns.params.write_text(design.to_ardupilot_params(), encoding="utf-8")
     if ns.header is not None:
         ns.header.parent.mkdir(parents=True, exist_ok=True)
-        ns.header.write_text(design.to_pins_header())
+        ns.header.write_text(design.to_pins_header(), encoding="utf-8")
     if ns.py_bindings is not None:
         ns.py_bindings.parent.mkdir(parents=True, exist_ok=True)
-        ns.py_bindings.write_text(design.to_python_bindings())
+        ns.py_bindings.write_text(design.to_python_bindings(), encoding="utf-8")
 
     if ns.json:
         print(json.dumps(design.to_dict(), indent=2))

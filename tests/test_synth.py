@@ -207,7 +207,7 @@ def test_synthesised_model_round_trips_through_the_fleet_format(conventional, tm
     m = as_codename(conventional, "SYNC", 1, date="2026-12-15")
     path = tmp_path / "models" / "SYNC" / "rev-001.toml"
     path.parent.mkdir(parents=True)
-    path.write_text(model_toml(m, "test"))
+    path.write_text(model_toml(m, "test"), encoding="utf-8")
     back = load_model(path)
 
     for a, b in zip(back.surfaces, m.surfaces, strict=True):

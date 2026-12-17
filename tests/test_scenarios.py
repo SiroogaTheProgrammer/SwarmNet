@@ -27,7 +27,7 @@ def test_integrity_monitor_beats_naive_fusion_under_spoofing() -> None:
 
 def test_scenario_rejects_unknown_keys(tmp_path: Path) -> None:
     p = tmp_path / "bad.toml"
-    p.write_text('duraton = 10.0\n')  # typo must not silently fall back to the default
+    p.write_text('duraton = 10.0\n', encoding="utf-8")  # typo must not silently fall back to the default
     with pytest.raises(ValueError, match="unknown keys"):
         load(p)
 

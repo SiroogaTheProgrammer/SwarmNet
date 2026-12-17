@@ -100,7 +100,7 @@ def test_cli_balances_an_uploaded_mesh(tmp_path):
             lines += [f"vertex {c[i][0]} {c[i][1]} {c[i][2]}" for i in t]
             lines += ["endloop", "endfacet"]
     stl = tmp_path / "box.stl"
-    stl.write_text("\n".join(lines + ["endsolid box"]))
+    stl.write_text("\n".join(lines + ["endsolid box"]), encoding="utf-8")
     out = subprocess.run(
         [
             sys.executable,

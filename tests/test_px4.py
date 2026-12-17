@@ -15,7 +15,7 @@ from swarmnet.backbone.drivers import mavlink as mav
 from swarmnet.backbone.drivers.px4 import euler_to_matrix
 from swarmnet.sim.px4_run import run
 
-FRAMES = json.loads((Path(__file__).with_name("px4_frames.json")).read_text())
+FRAMES = json.loads((Path(__file__).with_name("px4_frames.json")).read_text(encoding="utf-8"))
 
 
 def test_decodes_frames_from_real_px4() -> None:

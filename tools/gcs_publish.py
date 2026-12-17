@@ -32,7 +32,7 @@ def publish(binary: Path, version: str, out: Path, key: Path) -> dict:
     (out / name).chmod(0o755)
     sig = sign_release(key.read_bytes(), f"swarmnet-gcs|{version}|{sha}".encode())
     manifest = {"version": version, "file": name, "sha256": sha, "signature": base64.b64encode(sig).decode()}
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
 
 

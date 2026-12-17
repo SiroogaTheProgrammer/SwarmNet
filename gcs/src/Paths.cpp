@@ -27,8 +27,15 @@ QString repoRoot() {
 void setRepoRoot(const QString &dir) { QSettings().setValue(QStringLiteral("repoRoot"), dir); }
 
 QString python() {
+#ifdef Q_OS_WIN
+    // a Windows venv keeps its interpreter in Scripts\; the python.org installer puts `python` on
+    // PATH (there is no `python3` there, only the Microsoft Store alias that opens the Store)
+    const QString venv = repoRoot() + QStringLiteral("/.venv/Scripts/python.exe");
+    return QFileInfo::exists(venv) ? venv : QStringLiteral("python");
+#else
     const QString venv = repoRoot() + QStringLiteral("/.venv/bin/python");
     return QFileInfo::exists(venv) ? venv : QStringLiteral("python3");
+#endif
 }
 
 QString configDir() {

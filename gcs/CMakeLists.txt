@@ -11,6 +11,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
+if(MSVC)
+    # sources are UTF-8 (symbols in labels); M_PI needs _USE_MATH_DEFINES; keep windows.h's
+    # min/max macros away from std::min/std::max
+    add_compile_options(/utf-8 /permissive-)
+    add_compile_definitions(_USE_MATH_DEFINES NOMINMAX)
+    set(GCS_WARNINGS /W3)
+else()
+    set(GCS_WARNINGS -Wall -Wextra)
+endif()
+
 find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network Test OpenGL OpenGLWidgets)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 
@@ -25,7 +35,7 @@ target_link_libraries(gcs_core PUBLIC Qt6::Core Qt6::Network OpenSSL::Crypto)
 target_include_directories(gcs_core PUBLIC src)
 set(GCS_VERSION "${PROJECT_VERSION}" CACHE STRING "Version compiled into the app (self-update compares it)")
 target_compile_definitions(gcs_core PUBLIC GCS_VERSION="${GCS_VERSION}")
-target_compile_options(gcs_core PRIVATE -Wall -Wextra)
+target_compile_options(gcs_core PRIVATE ${GCS_WARNINGS})
 
 add_executable(swarmnet-gcs
     src/main.cpp
@@ -56,7 +66,7 @@ add_executable(swarmnet-gcs
     resources/resources.qrc
 )
 target_link_libraries(swarmnet-gcs PRIVATE gcs_core Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
-target_compile_options(swarmnet-gcs PRIVATE -Wall -Wextra)
+target_compile_options(swarmnet-gcs PRIVATE ${GCS_WARNINGS})
 
 enable_testing()
 add_executable(gcs_tests tests/test_core.cpp)

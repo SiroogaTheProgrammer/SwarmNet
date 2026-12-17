@@ -60,7 +60,7 @@ def _write_ascii_stl(path: Path, tris) -> None:
         lines.append("    endloop")
         lines.append("  endfacet")
     lines.append("endsolid box")
-    path.write_text("\n".join(lines))
+    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def _write_obj(path: Path, tris) -> None:
@@ -70,7 +70,7 @@ def _write_obj(path: Path, tris) -> None:
             lines.append(f"v {p[0]} {p[1]} {p[2]}")
         k = 3 * i + 1
         lines.append(f"f {k} {k + 1} {k + 2}")
-    path.write_text("\n".join(lines))
+    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def test_analytic_box_volume_centroid_and_inertia():

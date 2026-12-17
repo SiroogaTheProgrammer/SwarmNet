@@ -275,12 +275,12 @@ def _build(cls: type, data: dict[str, Any], where: str) -> Any:
 
 
 def is_swarm(path: str | Path) -> bool:
-    return tomllib.loads(Path(path).read_text()).get("type") == "swarm"
+    return tomllib.loads(Path(path).read_text(encoding="utf-8")).get("type") == "swarm"
 
 
 def load_swarm(path: str | Path) -> SwarmScenario:
     path = Path(path)
-    raw = dict(tomllib.loads(path.read_text()))
+    raw = dict(tomllib.loads(path.read_text(encoding="utf-8")))
     if raw.pop("type", None) != "swarm":
         raise ValueError(f"{path.name}: not a swarm scenario (missing type = \"swarm\")")
     kw: dict[str, Any] = {}

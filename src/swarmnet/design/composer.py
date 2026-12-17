@@ -865,7 +865,7 @@ def save_composed(result: dict, fleet_dir: str | Path = "fleet") -> Path:
         path=str(folder / f"rev-{next_rev:03d}.toml"),
     )
     out_path = folder / f"rev-{next_rev:03d}.toml"
-    out_path.write_text(model_to_toml(m))
+    out_path.write_text(model_to_toml(m), encoding="utf-8")
     return out_path
 
 

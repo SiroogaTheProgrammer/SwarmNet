@@ -16,7 +16,8 @@ What isolation buys (beyond the in-process guarantees):
   * **hang containment**: every call has a wall-clock deadline
     (``call_timeout_s``); a child that misses it is killed and marked FAILED;
   * **memory cap**: the child's address space is limited (``memory_mb``,
-    Linux ``RLIMIT_AS``), so a leak cannot take the companion computer down;
+    Linux ``RLIMIT_AS``), so a leak cannot take the companion computer down
+    (not on Windows, which has no ``resource`` module: there the cap is skipped);
   * **no shared state**: the child cannot reach the bus, other extensions or
     the backbone's objects - only messages cross the boundary, and only types
     from ``swarmnet.contracts`` can be decoded.
@@ -63,12 +64,34 @@ def _write(stream, obj: dict) -> None:
     stream.flush()
 
 
+def _readable(fd: int, timeout: float) -> bool:
+    """True once ``fd`` (a pipe) has data or is closed, False after ``timeout`` seconds."""
+    if os.name != "nt":
+        return bool(select.select([fd], [], [], timeout)[0])
+    # Windows: select() takes sockets only, so poll the pipe with PeekNamedPipe
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    handle = msvcrt.get_osfhandle(fd)
+    avail = wintypes.DWORD()
+    end = time.monotonic() + timeout
+    while True:
+        if not ctypes.windll.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
+            return True  # broken pipe: the read that follows sees EOF
+        if avail.value:
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.0005)
+
+
 def _read_exact(fd: int, n: int, deadline: float | None) -> bytes:
     buf = b""
     while len(buf) < n:
         if deadline is not None:
             left = deadline - time.monotonic()
-            if left <= 0 or not select.select([fd], [], [], left)[0]:
+            if left <= 0 or not _readable(fd, left):
                 raise TimeoutError
         chunk = os.read(fd, n - len(buf))
         if not chunk:
@@ -197,7 +220,11 @@ class IsolatedExtension(Extension):
 def spawn(spec: Any, call_timeout_s: float = 2.0, memory_mb: int | None = 1024,
           startup_timeout_s: float = 30.0) -> IsolatedExtension:
     """Start a child process for ``spec`` and return a proxy class instance with its manifest."""
-    env = {k: v for k, v in os.environ.items() if k in ("PATH", "PYTHONPATH", "HOME", "LANG", "VIRTUAL_ENV")}
+    keep = {"PATH", "PYTHONPATH", "HOME", "LANG", "VIRTUAL_ENV",
+            # Windows: Python cannot start without SYSTEMROOT (no random source); the rest are where
+            # its standard library looks for the user's and temporary folders
+            "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"}
+    env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     src_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     env["PYTHONPATH"] = os.pathsep.join(p for p in (src_root, env.get("PYTHONPATH", "")) if p)
     proc = subprocess.Popen([sys.executable, "-m", "swarmnet.backbone.platform.sandbox"],
@@ -266,6 +293,10 @@ def _child_main() -> int:
     proto_out = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())  # stray prints must not corrupt the protocol
     fd_in = sys.stdin.fileno()
+    if os.name == "nt":  # the protocol is binary: no newline translation on the pipes
+        import msvcrt
+        msvcrt.setmode(fd_in, os.O_BINARY)
+        msvcrt.setmode(proto_out.fileno(), os.O_BINARY)
     logging.basicConfig(level=logging.WARNING, format="[ext %(name)s] %(levelname)s %(message)s")
     from .runtime import resolve
 

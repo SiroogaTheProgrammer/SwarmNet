@@ -268,6 +268,6 @@ def test_pins_header_and_python_bindings_sync_with_overrides(tmp_path):
     assert (tmp_path / "board_pins.h").is_file()
     assert (tmp_path / "board_bindings.py").is_file()
     assert (tmp_path / "ardupilot.param").is_file()
-    assert "/* PWM9 ·" in (tmp_path / "board_pins.h").read_text()
+    assert "/* PWM9 ·" in (tmp_path / "board_pins.h").read_text(encoding="utf-8")
 
 

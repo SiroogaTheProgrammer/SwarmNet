@@ -57,7 +57,7 @@ def _reference_map(path: Path):
     import json
 
     from swarmnet.backbone.navigation.mapmatch import ReferenceMap
-    meta = json.loads(path.read_text())
+    meta = json.loads(path.read_text(encoding="utf-8"))
     return ReferenceMap(meta["data"], Vec3(*meta["origin"], 0.0), meta["res_m"]), meta
 
 

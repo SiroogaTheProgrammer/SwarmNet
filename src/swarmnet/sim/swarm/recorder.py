@@ -179,5 +179,5 @@ class Recorder:
     def save(self, path: str | Path, result=None) -> Path:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.to_json(result), separators=(",", ":")))
+        path.write_text(json.dumps(self.to_json(result), separators=(",", ":")), encoding="utf-8")
         return path

@@ -132,13 +132,13 @@ def test_scale_and_files(tmp_path):
     p = airfoil_dat.parse_dat(S1223)
     top, bottom = airfoil_dat.export_curves(p, tmp_path, scale=200)
     assert top.name == "S1223_top.txt" and bottom.name == "S1223_bottom.txt"
-    rows = [ln.split("\t") for ln in top.read_text().splitlines()]
+    rows = [ln.split("\t") for ln in top.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 46 and all(len(r) == 3 for r in rows)
     assert [float(v) for v in rows[0]] == pytest.approx([0.01, 0.356, 0.0])
     assert [float(v) for v in rows[-1]] == pytest.approx([200.0, 0.0, 0.0])
     peak = max(float(r[1]) for r in rows)
     assert peak == pytest.approx(0.13526 * 200)
-    lo = [ln.split("\t") for ln in bottom.read_text().splitlines()]
+    lo = [ln.split("\t") for ln in bottom.read_text(encoding="utf-8").splitlines()]
     assert min(float(r[1]) for r in lo) == pytest.approx(-0.01584 * 200)
     with pytest.raises(ValueError):
         p.scaled(0)
@@ -163,7 +163,7 @@ def test_lower_surface_first_is_still_bottom():
 
 def test_no_name_line_uses_file_name(tmp_path):
     f = tmp_path / "my_foil.dat"
-    f.write_text("\n".join(S1223.splitlines()[1:]))
+    f.write_text("\n".join(S1223.splitlines()[1:]), encoding="utf-8")
     assert airfoil_dat.read_dat(f).name == "my_foil"
 
 
@@ -175,7 +175,7 @@ def test_bad_files_are_refused(text):
 
 def test_cli(tmp_path, capsys):
     src = tmp_path / "s1223.dat"
-    src.write_text(S1223)
+    src.write_text(S1223, encoding="utf-8")
     out = tmp_path / "curves"
     assert main(["dat", str(src), "--scale", "200", "--out", str(out)]) == 0
     assert (out / "S1223_top.txt").exists() and (out / "S1223_bottom.txt").exists()
@@ -187,7 +187,7 @@ def test_cli_json_dry_run_writes_nothing(tmp_path, capsys):
     import json
 
     src = tmp_path / "s1223.dat"
-    src.write_text(S1223)
+    src.write_text(S1223, encoding="utf-8")
     assert main(["dat", str(src), "--scale", "200", "--dry-run", "--json"]) == 0
     d = json.loads(capsys.readouterr().out)
     assert d["name"] == "S1223" and d["written"] is False
