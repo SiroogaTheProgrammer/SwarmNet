@@ -8,6 +8,9 @@
     python -m swarmnet.design analyse KST        # vortex-lattice + performance report
     python -m swarmnet.design mesh KST --json     # full 3-D model: parts, edges, markers
     python -m swarmnet.design mesh KST --stl kst.stl   (or --obj / --gltf PATH)
+    python -m swarmnet.design dat s1223.dat --scale 200 --out curves/
+                                                 # airfoil .dat -> <name>_top.txt + <name>_bottom.txt
+                                                 # (SolidWorks "Curve Through XYZ Points")
     python -m swarmnet.design synth --family flying_wing --payload 0.5 --endurance 60
                                                  # optimal airframe for a mission (synth --help)
 
@@ -167,6 +170,35 @@ def _balance_mesh(a: argparse.Namespace) -> int:
     return 0
 
 
+def _dat(a: argparse.Namespace) -> int:
+    """Split an airfoil .dat into top and bottom curve files for SolidWorks."""
+    from . import airfoil_dat
+
+    if not a.name:
+        raise SystemExit("dat: give the .dat file, e.g. python -m swarmnet.design dat s1223.dat --scale 200")
+    src = Path(a.name)
+    try:
+        prof = airfoil_dat.read_dat(src)
+        top, bottom = airfoil_dat.export_curves(prof, a.out or src.parent, a.scale, a.decimals)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"dat: {e}") from None
+    info = {
+        "name": prof.name,
+        "scale": a.scale,
+        "chord": prof.chord * a.scale,
+        "thickness": prof.thickness,
+        "top": {"file": str(top), "points": len(prof.top)},
+        "bottom": {"file": str(bottom), "points": len(prof.bottom)},
+    }
+    if a.json:
+        print(json.dumps(info))
+    else:
+        print(f"{prof.name}: chord {info['chord']:g}, thickness {prof.thickness:.1%} (scale {a.scale:g})")
+        print(f"  top    {len(prof.top):3} points -> {top}")
+        print(f"  bottom {len(prof.bottom):3} points -> {bottom}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="python -m swarmnet.design",
@@ -176,10 +208,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "command",
         choices=(
-            "list", "check", "show", "history", "unit", "analyse", "airfoils", "mesh", "balance", "actuate"
+            "list", "check", "show", "history", "unit", "analyse", "airfoils", "mesh", "balance", "actuate",
+            "dat",
         ),
     )
-    ap.add_argument("name", nargs="?", help="model code name or unit tail number")
+    ap.add_argument("name", nargs="?", help="model code name, unit tail number, or (dat) the .dat file")
     ap.add_argument("--rev", type=int, help="model revision (default: latest)")
     ap.add_argument("--alt", type=float, default=0.0, help="altitude for the analysis, m")
     ap.add_argument("--fleet", type=Path, default=DEFAULT_FLEET)
@@ -204,6 +237,11 @@ def main(argv: list[str] | None = None) -> int:
         help="balance --mesh: a point mass, m",
     )
     ap.add_argument("--action", help="actuate: one action (default: all)")
+    ap.add_argument(
+        "--scale", type=float, default=1.0, help="dat: multiply the coordinates (chord 200 mm: 200)"
+    )
+    ap.add_argument("--out", type=Path, help="dat: folder for the curve files (default: next to the .dat)")
+    ap.add_argument("--decimals", type=int, default=6, help="dat: digits after the decimal point")
     ap.add_argument("--target-x", type=float, help="balance --mesh: CG to aim for, m from the datum")
     ap.add_argument(
         "--move", action="append", default=[], metavar="ITEM=X", help="balance: what-if position, m"
@@ -214,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
 
         return synth_main(argv[1:], DEFAULT_FLEET)
     a = ap.parse_args(argv)
+    if a.command == "dat":
+        return _dat(a)
     fleet = Fleet.load(a.fleet)
 
     def out(obj, text_lines: list[str]) -> None:
