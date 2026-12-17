@@ -113,7 +113,7 @@ def test_unit_must_fly_as_its_registered_node(tmp_path: Path) -> None:
     text = WINGED.read_text(encoding="utf-8")
     text = text.replace('id = 11\nunit = "FWX-01"', 'id = 12\nunit = "FWX-01"', 1)
     text = text.replace('id = 12\nmodel = "FWX"', 'id = 14\nmodel = "FWX"', 1)
-    text = text.replace('fleet = "../fleet"', f'fleet = "{ROOT / "fleet"}"')
+    text = text.replace('fleet = "../fleet"', f'fleet = "{(ROOT / "fleet").as_posix()}"')
     bad = tmp_path / "bad.toml"
     bad.write_text(text, encoding="utf-8")
     with pytest.raises(ValueError, match="flies as node 11"):

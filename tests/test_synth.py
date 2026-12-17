@@ -243,7 +243,7 @@ def test_cli_writes_the_next_revision(tmp_path: Path, capsys: pytest.CaptureFixt
     ]
     assert synth_cli(args, tmp_path) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["written"].endswith("SYNX/rev-001.toml")
+    assert Path(out["written"]).parts[-2:] == ("SYNX", "rev-001.toml")
     best = out["ranking"][0]
     assert {sf["name"] for sf in best["model"]["surfaces"]} >= {"wing", "stab"}  # `show --json` shape
     assert best["model"]["mass_kg"] == pytest.approx(best["metrics"]["mass_kg"], rel=1e-3)

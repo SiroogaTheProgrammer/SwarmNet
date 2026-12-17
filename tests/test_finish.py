@@ -349,8 +349,9 @@ def test_live_server_requires_login_and_enforces_roles() -> None:
         assert code == 200 and base64.b64decode(terrain["png_b64"])[:4] == b"\x89PNG" and terrain["res_m"] > 0
         assert call("/api/terrain")[0] == 401
         audit = call("/api/state?since=0", token=op)[1]["audit"]
-        assert [(a["operator"], a["allowed"]) for a in audit][-3:] == [
-            ("vw", False), ("op", True), ("op", True)]
+        # the sim may auto-approve its own tasks meanwhile (more of them on a slow machine)
+        people = [(a["operator"], a["allowed"]) for a in audit if a["operator"] != "auto-approve"]
+        assert people[-3:] == [("vw", False), ("op", True), ("op", True)]
     finally:
         srv.shutdown()
 

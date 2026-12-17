@@ -294,7 +294,8 @@ def test_live_server_over_https_sends_security_headers(tmp_path) -> None:
     from swarmnet.ground.tls import server_context
     from swarmnet.sim.swarm.live import make_self_signed
     cert, key = make_self_signed(tmp_path)
-    assert oct(key.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":  # Windows has no mode bits: the key relies on the user profile's ACL
+        assert oct(key.stat().st_mode & 0o777) == "0o600"
     static = str(ROOT / "src/swarmnet/ground/viewer/static")
 
     class Tls(HardenedHandler):
