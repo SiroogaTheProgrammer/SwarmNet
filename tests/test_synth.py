@@ -250,7 +250,7 @@ def test_cli_writes_the_next_revision(tmp_path: Path, capsys: pytest.CaptureFixt
     assert out["ranking"][0]["certificate"]["verdict"] == "strict local minimum"
     assert load_model(Path(out["written"])).codename == "SYNX"
     assert synth_cli(args, tmp_path) == 0  # a second run never overwrites: it adds rev 2
-    assert json.loads(capsys.readouterr().out)["written"].endswith("SYNX/rev-002.toml")
+    assert Path(json.loads(capsys.readouterr().out)["written"]).parts[-2:] == ("SYNX", "rev-002.toml")
 
 
 def test_progress_events_and_a_pool_give_the_same_design(flying_wing) -> None:
