@@ -15,6 +15,17 @@ pytest                                          # unit, architecture and scenari
 python -m swarmnet.sim scenarios --compare -v   # run every scenario, with and without the integrity monitor
 ```
 
+On Windows (PowerShell, Python 3.11+ from python.org):
+
+```powershell
+py -m venv .venv; .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+pytest
+python -m swarmnet.sim scenarios --compare -v
+```
+
+The PX4 and Gazebo helpers (`tools/*_sitl.sh`) are bash scripts around Docker: run them from WSL.
+
 What `--compare` shows for one drone: a spoofer drags the GPS position east at 1 m/s. Fusing GPS naively ends **109 m** off. The integrity monitor rejects the spoofed GPS after ~8 s and stays within **~3 m** using visual odometry alone.
 
 ## Swarm simulation and viewer

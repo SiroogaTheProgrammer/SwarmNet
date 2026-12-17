@@ -21,6 +21,10 @@ int main(int argc, char *argv[]) {
             return 0;
         }
     }
+    // The Python tools the app starts read and print UTF-8 (σ, °, ·). On Windows Python would
+    // otherwise use the ANSI code page for files and pipes, and the app reads pipes as UTF-8.
+    if (!qEnvironmentVariableIsSet("PYTHONUTF8")) qputenv("PYTHONUTF8", "1");
+    if (!qEnvironmentVariableIsSet("PYTHONIOENCODING")) qputenv("PYTHONIOENCODING", "utf-8");
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("SwarmNet"));
     QCoreApplication::setApplicationName(QStringLiteral("swarmnet-gcs"));

@@ -69,7 +69,7 @@ class Mission:
 
 def load_mission(path: Path) -> Mission:
     """A mission from a TOML file: the fields of ``Mission`` under ``[mission]``."""
-    raw = tomllib.loads(Path(path).read_text()).get("mission", {})
+    raw = tomllib.loads(Path(path).read_text(encoding="utf-8")).get("mission", {})
     known = {f.name for f in fields(Mission)}
     unknown = set(raw) - known
     if unknown:

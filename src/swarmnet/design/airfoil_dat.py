@@ -159,6 +159,6 @@ def export_curves(
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = safe_filename(profile.name)
     top, bottom = out_dir / f"{stem}_top.txt", out_dir / f"{stem}_bottom.txt"
-    top.write_text(curve_text(p.top, decimals))
-    bottom.write_text(curve_text(p.bottom, decimals))
+    top.write_text(curve_text(p.top, decimals), encoding="utf-8")
+    bottom.write_text(curve_text(p.bottom, decimals), encoding="utf-8")
     return top, bottom

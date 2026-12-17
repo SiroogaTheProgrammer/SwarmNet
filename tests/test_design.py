@@ -147,7 +147,8 @@ def test_extension_without_its_hardware_is_an_error() -> None:
 def test_fleet_checks_catch_bad_units(tmp_path: Path) -> None:
     shutil.copytree(FLEET, tmp_path / "fleet")
     units = tmp_path / "fleet" / "units"
-    (units / "FWX-02.toml").write_text('[unit]\ntail = "FWX-02"\nmodel = "FWX"\nrevision = 9\nnode_id = 11\n')
+    (units / "FWX-02.toml").write_text('[unit]\ntail = "FWX-02"\nmodel = "FWX"\nrevision = 9\nnode_id = 11\n',
+                                       encoding="utf-8")
     findings = check_fleet(Fleet.load(tmp_path / "fleet"))
     texts = " / ".join(f.text for f in findings if f.level == "error")
     assert "no revision 9" in texts and "node_id 11 is also used" in texts

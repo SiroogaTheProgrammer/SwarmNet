@@ -99,7 +99,7 @@ class Authenticator:
 
     @classmethod
     def from_file(cls, path: str | Path, **kwargs) -> Authenticator:
-        return cls(json.loads(Path(path).read_text()), **kwargs)
+        return cls(json.loads(Path(path).read_text(encoding="utf-8")), **kwargs)
 
     def add_user(self, user: str, password: str, role: str, iterations: int = ITERATIONS,
                  totp_secret: str | None = None) -> None:
@@ -119,7 +119,7 @@ class Authenticator:
 
     def save(self, path: str | Path) -> None:
         p = Path(path)
-        p.write_text(json.dumps(self.users, indent=2))
+        p.write_text(json.dumps(self.users, indent=2), encoding="utf-8")
         p.chmod(0o600)
 
     def login(self, user: str, password: str, code: str | None = None) -> Session | None:

@@ -167,7 +167,7 @@ def test_exports(tmp_path: Path) -> None:
 def test_cli_meshes_edited_text_from_stdin(monkeypatch, capsys) -> None:
     import io
 
-    text = Path(FLEET.latest("FLX").path).read_text().replace("span = 1.40", "span = 1.50", 1)
+    text = Path(FLEET.latest("FLX").path).read_text(encoding="utf-8").replace("span = 1.40", "span = 1.50", 1)
     model_from_toml(text)  # still a valid model
     monkeypatch.setattr("sys.stdin", io.StringIO(text))
     assert design_cli(["mesh", "--stdin", "--json", "--analyse"]) == 0

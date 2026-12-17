@@ -70,7 +70,7 @@ def _strict(cls: type, data: dict[str, Any], where: str) -> None:
 
 def load(path: str | Path) -> Scenario:
     path = Path(path)
-    raw = tomllib.loads(path.read_text())
+    raw = tomllib.loads(path.read_text(encoding="utf-8"))
     _strict(Scenario, raw, path.name)
     kw: dict[str, Any] = dict(raw)
     kw.setdefault("name", path.stem)

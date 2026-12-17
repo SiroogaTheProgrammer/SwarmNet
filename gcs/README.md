@@ -56,6 +56,22 @@ cmake --build gcs/build -j
 
 The Python side must be set up as in the main README (`pip install -e ".[dev]"` in `.venv`). The app finds the repo by walking up from its binary.
 
+### On Windows
+
+Either download `swarmnet-gcs-windows` from the latest CI run (Actions → ci → Artifacts) and unzip it into `gcs\dist` of your checkout, so the app can walk up to the repo, or build it yourself:
+
+1. Install Visual Studio 2022 (Desktop development with C++, which brings CMake and Ninja), Qt 6.8 for MSVC 2022 64-bit (Qt online installer), and OpenSSL 3 (`winget install ShiningLight.OpenSSL.Dev`).
+2. In a "x64 Native Tools Command Prompt for VS 2022":
+
+```bat
+set PATH=C:\Qt\6.8.3\msvc2022_64\bin;C:\Program Files\OpenSSL-Win64\bin;%PATH%
+cmake -S gcs -B gcs\build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:\Qt\6.8.3\msvc2022_64 -DOPENSSL_ROOT_DIR="C:\Program Files\OpenSSL-Win64"
+cmake --build gcs\build
+gcs\build\swarmnet-gcs.exe
+```
+
+Adjust the Qt and OpenSSL folders to where they were installed. To run the app outside that prompt, `windeployqt gcs\build\swarmnet-gcs.exe` copies the Qt DLLs next to it (and copy `libcrypto-3-x64.dll` from OpenSSL's `bin`). The app uses `.venv\Scripts\python.exe`, else `python` on PATH.
+
 ## How it fits together
 
 ```

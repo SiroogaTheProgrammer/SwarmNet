@@ -96,7 +96,7 @@ def test_world_generator_writes_a_valid_texture_and_reference_map(tmp_path) -> N
     assert (w, h) == (n, n) and len(meta["data"]) == n and len(meta["data"][0]) == n
     assert zlib.crc32(png[12:29]) & 0xFFFFFFFF == struct.unpack(">I", png[29:33])[0]
     for name in ("worlds/swarmnet.sdf", "models/swarmnet_x500_down/model.sdf"):
-        assert "swarmnet" in (tmp_path / name).read_text()
+        assert "swarmnet" in (tmp_path / name).read_text(encoding="utf-8")
 
 
 class _Node:

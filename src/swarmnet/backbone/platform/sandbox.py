@@ -16,7 +16,8 @@ What isolation buys (beyond the in-process guarantees):
   * **hang containment**: every call has a wall-clock deadline
     (``call_timeout_s``); a child that misses it is killed and marked FAILED;
   * **memory cap**: the child's address space is limited (``memory_mb``,
-    Linux ``RLIMIT_AS``), so a leak cannot take the companion computer down;
+    Linux ``RLIMIT_AS``, a Job Object commit limit on Windows), so a leak
+    cannot take the companion computer down;
   * **no shared state**: the child cannot reach the bus, other extensions or
     the backbone's objects - only messages cross the boundary, and only types
     from ``swarmnet.contracts`` can be decoded.
@@ -33,6 +34,7 @@ should stay in-process.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -63,12 +65,34 @@ def _write(stream, obj: dict) -> None:
     stream.flush()
 
 
+def _readable(fd: int, timeout: float) -> bool:
+    """True once ``fd`` (a pipe) has data or is closed, False after ``timeout`` seconds."""
+    if os.name != "nt":
+        return bool(select.select([fd], [], [], timeout)[0])
+    # Windows: select() takes sockets only, so poll the pipe with PeekNamedPipe
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    handle = msvcrt.get_osfhandle(fd)
+    avail = wintypes.DWORD()
+    end = time.monotonic() + timeout
+    while True:
+        if not ctypes.windll.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
+            return True  # broken pipe: the read that follows sees EOF
+        if avail.value:
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.0005)
+
+
 def _read_exact(fd: int, n: int, deadline: float | None) -> bytes:
     buf = b""
     while len(buf) < n:
         if deadline is not None:
             left = deadline - time.monotonic()
-            if left <= 0 or not select.select([fd], [], [], left)[0]:
+            if left <= 0 or not _readable(fd, left):
                 raise TimeoutError
         chunk = os.read(fd, n - len(buf))
         if not chunk:
@@ -107,6 +131,44 @@ def _spec_string(spec: Any) -> str:
     if isinstance(spec, str):
         return spec
     return f"{spec.__module__}:{spec.__qualname__}"
+
+
+def _cap_memory(limit_bytes: int) -> None:
+    """Limit this process's memory: RLIMIT_AS on POSIX, a Job Object commit limit on Windows.
+    Either way an allocation past the cap fails, which Python reports as MemoryError."""
+    if os.name != "nt":
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_uint64 * 6),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    job = k32.CreateJobObjectW(None, None)
+    info = Extended()
+    info.BasicLimitInformation.LimitFlags = 0x100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+    info.ProcessMemoryLimit = limit_bytes
+    extended = 9  # JobObjectExtendedLimitInformation
+    if not (job and k32.SetInformationJobObject(job, extended, ctypes.byref(info), ctypes.sizeof(info))
+            and k32.AssignProcessToJobObject(job, k32.GetCurrentProcess())):
+        raise OSError(ctypes.get_last_error(), "could not set a memory limit")
 
 
 # ---------------------------------------------------------------------------------- parent side
@@ -197,7 +259,11 @@ class IsolatedExtension(Extension):
 def spawn(spec: Any, call_timeout_s: float = 2.0, memory_mb: int | None = 1024,
           startup_timeout_s: float = 30.0) -> IsolatedExtension:
     """Start a child process for ``spec`` and return a proxy class instance with its manifest."""
-    env = {k: v for k, v in os.environ.items() if k in ("PATH", "PYTHONPATH", "HOME", "LANG", "VIRTUAL_ENV")}
+    keep = {"PATH", "PYTHONPATH", "HOME", "LANG", "VIRTUAL_ENV",
+            # Windows: Python cannot start without SYSTEMROOT (no random source); the rest are where
+            # its standard library looks for the user's and temporary folders
+            "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"}
+    env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     src_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     env["PYTHONPATH"] = os.pathsep.join(p for p in (src_root, env.get("PYTHONPATH", "")) if p)
     proc = subprocess.Popen([sys.executable, "-m", "swarmnet.backbone.platform.sandbox"],
@@ -266,6 +332,10 @@ def _child_main() -> int:
     proto_out = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())  # stray prints must not corrupt the protocol
     fd_in = sys.stdin.fileno()
+    if os.name == "nt":  # the protocol is binary: no newline translation on the pipes
+        import msvcrt
+        msvcrt.setmode(fd_in, os.O_BINARY)
+        msvcrt.setmode(proto_out.fileno(), os.O_BINARY)
     logging.basicConfig(level=logging.WARNING, format="[ext %(name)s] %(levelname)s %(message)s")
     from .runtime import resolve
 
@@ -283,12 +353,8 @@ def _child_main() -> int:
                 ctx.now_value = float(req["now"])
             if op == "load":
                 if req.get("memory_mb"):
-                    try:
-                        import resource
-                        limit = int(req["memory_mb"]) * 1024 * 1024
-                        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-                    except (ImportError, ValueError, OSError):
-                        pass
+                    with contextlib.suppress(ImportError, ValueError, OSError):
+                        _cap_memory(int(req["memory_mb"]) * 1024 * 1024)
                 ext = resolve(req["spec"])()
                 reply["manifest"] = _manifest_to_json(ext.manifest)
             elif op == "configure":

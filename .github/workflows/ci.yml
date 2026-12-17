@@ -31,3 +31,51 @@ jobs:
       - run: cmake --build gcs/build -j"$(nproc)"
       - run: QT_QPA_PLATFORM=offscreen ctest --test-dir gcs/build --output-on-failure
       - run: ./gcs/build/swarmnet-gcs --version
+
+  test-windows:
+    name: Python on Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: pytest
+      - name: Scenario battery
+        run: python -m swarmnet.sim scenarios --compare
+
+  gcs-windows:
+    name: Ground-control app on Windows (MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          cache: true
+      - name: OpenSSL 3
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files\OpenSSL\include\openssl\evp.h")) { choco install openssl --no-progress -y }
+          "OPENSSL_ROOT_DIR=C:\Program Files\OpenSSL" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "C:\Program Files\OpenSSL\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - run: cmake -S gcs -B gcs/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build gcs/build
+      - run: ctest --test-dir gcs/build --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - run: gcs/build/swarmnet-gcs.exe --version
+      - name: Package (Qt DLLs + OpenSSL next to the exe)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force gcs/dist | Out-Null
+          Copy-Item gcs/build/swarmnet-gcs.exe gcs/dist/
+          windeployqt --release --no-translations gcs/dist/swarmnet-gcs.exe
+          Copy-Item "C:\Program Files\OpenSSL\bin\libcrypto-3-x64.dll" gcs/dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swarmnet-gcs-windows
+          path: gcs/dist

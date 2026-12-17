@@ -78,7 +78,7 @@ def _mesh(m: Model, a: argparse.Namespace) -> int:
         (a.gltf, lambda: geometry.to_gltf(parts, m.codename)),
     ):
         if path:
-            path.write_text(data())
+            path.write_text(data(), encoding="utf-8")
             wrote.append(str(path))
     if a.stl:
         a.stl.write_bytes(geometry.to_stl(parts))

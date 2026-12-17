@@ -118,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     model = Model(data)
     data["metrics"] = {**evaluate(model, xv, yv, hv), "n_train": int(len(yt)), "n_validation": int(len(yv)),
                        "max_bird_pass": MAX_BIRD_PASS}
-    MODEL_PATH.write_text(json.dumps(data, indent=2) + "\n")
+    MODEL_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {MODEL_PATH}")
     print(json.dumps(data["metrics"], indent=2))
     return 0

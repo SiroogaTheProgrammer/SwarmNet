@@ -43,9 +43,9 @@ def make_fixtures() -> dict:
 def test_cpp_fixtures_are_current() -> None:
     fx = make_fixtures()
     if not FIXTURES.exists():
-        FIXTURES.write_text(json.dumps(fx, indent=2) + "\n")
+        FIXTURES.write_text(json.dumps(fx, indent=2) + "\n", encoding="utf-8")
     hint = "regenerate: rm gcs/tests/fixtures.json && pytest tests/test_gcs.py"
-    assert json.loads(FIXTURES.read_text()) == fx, hint
+    assert json.loads(FIXTURES.read_text(encoding="utf-8")) == fx, hint
 
 
 def test_publish_writes_a_manifest_the_app_can_verify(tmp_path) -> None:

@@ -253,7 +253,7 @@ def test_no_false_spoof_alarms_without_threats(seed: int) -> None:
 def test_recording_is_valid_json_for_the_viewer(contested, tmp_path) -> None:
     scn, res, rec = contested
     out = rec.save(tmp_path / "run.json", res)
-    data = json.loads(out.read_text())
+    data = json.loads(out.read_text(encoding="utf-8"))
     assert {"meta", "static", "frames", "events", "summary"} <= set(data)
     assert data["frames"] and {"t", "d", "i", "e", "est", "b"} <= set(data["frames"][0])
     assert {"tx", "ex", "gx", "lvl", "src", "hops", "queued", "sec"} <= set(data["frames"][-1]["d"][0])

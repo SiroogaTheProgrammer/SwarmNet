@@ -207,7 +207,7 @@ def test_synthesised_model_round_trips_through_the_fleet_format(conventional, tm
     m = as_codename(conventional, "SYNC", 1, date="2026-12-15")
     path = tmp_path / "models" / "SYNC" / "rev-001.toml"
     path.parent.mkdir(parents=True)
-    path.write_text(model_toml(m, "test"))
+    path.write_text(model_toml(m, "test"), encoding="utf-8")
     back = load_model(path)
 
     for a, b in zip(back.surfaces, m.surfaces, strict=True):
@@ -243,14 +243,14 @@ def test_cli_writes_the_next_revision(tmp_path: Path, capsys: pytest.CaptureFixt
     ]
     assert synth_cli(args, tmp_path) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["written"].endswith("SYNX/rev-001.toml")
+    assert Path(out["written"]).parts[-2:] == ("SYNX", "rev-001.toml")
     best = out["ranking"][0]
     assert {sf["name"] for sf in best["model"]["surfaces"]} >= {"wing", "stab"}  # `show --json` shape
     assert best["model"]["mass_kg"] == pytest.approx(best["metrics"]["mass_kg"], rel=1e-3)
     assert out["ranking"][0]["certificate"]["verdict"] == "strict local minimum"
     assert load_model(Path(out["written"])).codename == "SYNX"
     assert synth_cli(args, tmp_path) == 0  # a second run never overwrites: it adds rev 2
-    assert json.loads(capsys.readouterr().out)["written"].endswith("SYNX/rev-002.toml")
+    assert Path(json.loads(capsys.readouterr().out)["written"]).parts[-2:] == ("SYNX", "rev-002.toml")
 
 
 def test_progress_events_and_a_pool_give_the_same_design(flying_wing) -> None:
