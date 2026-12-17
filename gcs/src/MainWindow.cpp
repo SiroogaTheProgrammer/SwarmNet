@@ -1099,6 +1099,11 @@ void MainWindow::openCad(const QString &codename) {
     design_->openCad(codename);
 }
 
+void MainWindow::openAirfoil(const QString &path) {
+    showTab(kTabDesign);
+    design_->openAirfoil(path);
+}
+
 void MainWindow::setReducedMotion(bool on, bool persist) {
     theme::setReducedMotion(on);
     if (persist) QSettings().setValue(QStringLiteral("ui/reduceMotion"), on);
@@ -1136,7 +1141,8 @@ namespace {
 const QStringList kActing = {QStringLiteral("goto"), QStringLiteral("orbit"), QStringLiteral("hold"), QStringLiteral("rtb"),
                              QStringLiteral("resume"), QStringLiteral("flight"), QStringLiteral("lost"), QStringLiteral("approve"),
                              QStringLiteral("reject"), QStringLiteral("pause"), QStringLiteral("unpause"), QStringLiteral("test"),
-                             QStringLiteral("login"), QStringLiteral("logout"), QStringLiteral("synth"), QStringLiteral("build")};
+                             QStringLiteral("login"), QStringLiteral("logout"), QStringLiteral("synth"), QStringLiteral("build"),
+                             QStringLiteral("airfoil")};  // airfoil writes files
 const char *kHelp =
     "AREAS      area home|design|electronics|code|sim|test|ops|field (also: go …)\n"
     "SWARM      status · tasks · select D11,D12|all|none\n"
@@ -1153,6 +1159,7 @@ const char *kHelp =
     "           electronics <CODE|file.toml> [rev N] [autopilot ardupilot|px4] [redundancy auto|minimal|standard|dual] [export]\n"
     "           synth family <fam> payload <kg> endurance <min> [write CODE]\n"
     "           build config <cfg> code <CODE> span <m> [payload kg] [battery wh] [material m]\n"
+    "           airfoil <file.dat> [scale S] [out DIR]                top + bottom curves for SolidWorks\n"
     "VIEW       map [truth] (live, in the console) · watch (live fleet table, Esc stops) · fx on|off\n"
     "           gui (plain GUI) · console · layer none|sim|satellite · truth on|off · sweep on|off\n"
     "SESSION    login · logout · clear · help · type / for the command list\n"
@@ -1215,7 +1222,7 @@ void MainWindow::setupTerminal() {
                                QStringLiteral("list"), QStringLiteral("start"), QStringLiteral("stop"), QStringLiteral("test"),
                                QStringLiteral("pytest"), QStringLiteral("scenarios"), QStringLiteral("fleet"), QStringLiteral("lint"),
                                QStringLiteral("models"), QStringLiteral("units"), QStringLiteral("log"), QStringLiteral("analyse"),
-                               QStringLiteral("balance"), QStringLiteral("synth"), QStringLiteral("cad"),
+                               QStringLiteral("balance"), QStringLiteral("synth"), QStringLiteral("cad"), QStringLiteral("airfoil"),
                                QStringLiteral("build"), QStringLiteral("flighttest"), QStringLiteral("electronics"),
                                QStringLiteral("layer"), QStringLiteral("satellite"), QStringLiteral("truth"), QStringLiteral("sweep"),
                                QStringLiteral("login"), QStringLiteral("logout"), QStringLiteral("clear"), QStringLiteral("help"),
@@ -1250,6 +1257,7 @@ void MainWindow::setupTerminal() {
         C{QStringLiteral("analyse"), QStringLiteral("<CODE> [rev N]"), tr("vortex lattice, stability, endurance")},
         C{QStringLiteral("balance"), QStringLiteral("<CODE|file.toml> [rev N] [target PCT]"), tr("CG, static margin, exact battery shift & ballast")},
         C{QStringLiteral("cad"), QStringLiteral("<CODE>"), tr("open model in interactive 3D CAD studio")},
+        C{QStringLiteral("airfoil"), QStringLiteral("<file.dat> [scale S] [out DIR]"), tr("split an airfoil into top/bottom SolidWorks curves")},
         C{QStringLiteral("flighttest"), QStringLiteral("<CODE|file.toml> [rev N] [alt M]"), tr("V-n gust envelope, climb/turn, CG-sweep 6-DoF check")},
         C{QStringLiteral("electronics"), QStringLiteral("<CODE|file.toml> [autopilot ...] [redundancy ...] [export]"), tr("power tree, FC pinout, 3D harness, SVG/BOM/KiCad")},
         C{QStringLiteral("build"), QStringLiteral("config <cfg> code <CODE> span <m>"), tr("compose & VLM-balance a complex multi-surface aircraft")},
@@ -1967,6 +1975,38 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
         setUiMode(false);
         openCad(code);
         return done(QStringLiteral("opened %1 in 3D · CAD").arg(code));
+    }
+    if (verb == QStringLiteral("airfoil")) {
+        // airfoil <file.dat> [scale S] [out DIR]: relative paths are from the repository
+        if (arg(1).isEmpty()) return done(QStringLiteral("error: airfoil <file.dat> [scale S] [out DIR]"));
+        const QDir root(paths::repoRoot());
+        const QString file = QFileInfo(root, arg(1)).absoluteFilePath();
+        const double scale = kw(QStringLiteral("scale"), 1.0);
+        if (!(scale > 0)) return done(QStringLiteral("error: scale must be positive"));
+        QStringList args{QStringLiteral("dat"), file, QStringLiteral("--scale"), QString::number(scale, 'g', 10)};
+        const QString out = hasKw(QStringLiteral("out")) ? QFileInfo(root, kwStr(QStringLiteral("out"))).absoluteFilePath() : QString();
+        if (!out.isEmpty()) args << QStringLiteral("--out") << out;
+        if (!uiTerminal_) {
+            showTab(kTabDesign);
+            design_->openAirfoil(file, scale, out);  // the same file, scale and folder, drawn
+        }
+        terminal_->setBusy(tr("splitting the airfoil"));
+        py::json(this, QStringLiteral("swarmnet.design"), args, [this, done](const QJsonDocument &doc, const QString &err) {
+            terminal_->setBusy(QString());
+            if (doc.isNull()) return done(QStringLiteral("error: ") + err.section(QLatin1Char('\n'), -1));
+            const QJsonObject r = doc.object();
+            const QJsonObject top = r.value(QStringLiteral("top")).toObject(), bottom = r.value(QStringLiteral("bottom")).toObject();
+            done(QStringLiteral("%1: chord %2, thickness %3 %, scale %4\n  top    %5 points -> %6\n  bottom %7 points -> %8")
+                     .arg(r.value(QStringLiteral("name")).toString())
+                     .arg(r.value(QStringLiteral("chord")).toDouble(), 0, 'g', 6)
+                     .arg(100 * r.value(QStringLiteral("thickness")).toDouble(), 0, 'f', 1)
+                     .arg(r.value(QStringLiteral("scale")).toDouble(), 0, 'g', 6)
+                     .arg(top.value(QStringLiteral("points")).toArray().size())
+                     .arg(top.value(QStringLiteral("file")).toString())
+                     .arg(bottom.value(QStringLiteral("points")).toArray().size())
+                     .arg(bottom.value(QStringLiteral("file")).toString()));
+        });
+        return;
     }
     if (verb == QStringLiteral("balance")) {
         const QString target = arg(1);

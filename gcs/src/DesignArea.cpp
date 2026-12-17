@@ -1,5 +1,6 @@
 #include "DesignArea.h"
 
+#include "AirfoilBench.h"
 #include "BalanceBench.h"
 #include "CadStudio.h"
 #include "ElectronicsBench.h"
@@ -116,6 +117,8 @@ DesignArea::DesignArea(QWidget *parent) : QWidget(parent) {
     electronics_ = new ElectronicsBench;
     electronicsTab_ = tabs_->addTab(electronics_, tr("Electronics"));
     connect(electronics_, &ElectronicsBench::openCodeFile, this, &DesignArea::editFile);
+    airfoils_ = new AirfoilBench;
+    airfoilTab_ = tabs_->addTab(airfoils_, tr("Airfoils"));
     // "Watch in 3D CAD": the same action played on the airframe
     connect(electronics_, &ElectronicsBench::actionTriggered, this, [this](const QString &code, const QJsonObject &action) {
         tabs_->setCurrentIndex(cadTab_);
@@ -142,6 +145,10 @@ void DesignArea::showTab(int index) { tabs_->setCurrentIndex(index); }
 void DesignArea::openCad(const QString &codename, int revision) {
     tabs_->setCurrentIndex(cadTab_);
     cad_->open(codename.trimmed().toUpper(), revision);
+}
+void DesignArea::openAirfoil(const QString &path, double scale, const QString &outDir) {
+    tabs_->setCurrentIndex(airfoilTab_);
+    if (!path.isEmpty()) airfoils_->openFile(path, scale, outDir);
 }
 void DesignArea::openBalance(const QString &codename) {
     tabs_->setCurrentIndex(balanceTab_);

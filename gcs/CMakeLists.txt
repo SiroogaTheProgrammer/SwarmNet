@@ -51,6 +51,7 @@ add_executable(swarmnet-gcs
     src/Viewer3D.cpp src/Viewer3D.h
     src/CadStudio.cpp src/CadStudio.h
     src/BalanceBench.cpp src/BalanceBench.h
+    src/AirfoilBench.cpp src/AirfoilBench.h
     src/ElectronicsBench.cpp src/ElectronicsBench.h
     resources/resources.qrc
 )
