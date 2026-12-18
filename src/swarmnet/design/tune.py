@@ -201,7 +201,7 @@ def with_mass(model: Model, kg: float, x: float) -> Model:
 
 
 def figures(model: Model) -> dict:
-    r = analyse(model, refine=True)
+    r = analyse(model, refine=True, trimmed=True)
     p, st = r["performance"], r["stability"]
     return {
         "endurance_min": p["endurance_min"],

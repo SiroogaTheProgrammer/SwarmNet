@@ -65,15 +65,15 @@ def test_refined_figures_vary_smoothly_with_the_design(key: str) -> None:
     assert d1 != 0.0
 
 
-def test_the_cg_does_not_change_cruise_performance_a_known_blind_spot() -> None:
-    """The drag polar is the lattice's at the stab's set incidence, not trimmed: moving the CG
-    changes the static margin but not the trim drag, so tune's battery station is free in the
-    objective (a zero eigenvalue in its certificate) and is set by the margin band alone."""
-    m = model_from_toml(_text("STX"))
-    moved = dataclasses.replace(m, battery=dataclasses.replace(m.battery, x=m.battery.x + 0.05))
-    a, b = analyse(m, refine=True), analyse(moved, refine=True)
-    assert a["stability"]["static_margin"] != pytest.approx(b["stability"]["static_margin"], abs=0.01)
-    assert a["performance"]["endurance_min"] == pytest.approx(b["performance"]["endurance_min"], rel=1e-9)
+def test_tuning_endurance_by_the_battery_alone_finds_the_least_trim_drag_cg() -> None:
+    """Trimmed, the CG moves the drag: a forward CG costs tail download. Endurance has its
+    optimum where the trim load costs least, aft of today's CG and inside the margin band, a
+    strict local minimum (the untrimmed polar had none: the CG was free)."""
+    t = _tuned("STX", "endurance", ("battery",))
+    assert t.feasible and t.values["battery"][1] > t.values["battery"][0]
+    assert tune.MARGIN[0] - 0.002 <= t.after["static_margin"] < t.before["static_margin"]
+    assert t.after["endurance_min"] > t.before["endurance_min"]
+    assert t.certificate.verdict == "strict local minimum"
 
 
 # --- the optimum ---

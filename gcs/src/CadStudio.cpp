@@ -1110,6 +1110,10 @@ void CadStudio::showAnalysis() {
     row(tr("Stall"), num(a.value(QStringLiteral("v_stall")).toDouble(), 1) + tr(" m/s"));
     row(tr("Trim speed"), a.value(QStringLiteral("trim_v")).isDouble() ? num(a.value(QStringLiteral("trim_v")).toDouble(), 1) + tr(" m/s") : tr("does not trim"),
         a.value(QStringLiteral("trim_v")).isDouble() ? QString() : QStringLiteral("bad"));
+    if (a.value(QStringLiteral("elevator_loiter_deg")).isDouble()) {
+        const double de = a.value(QStringLiteral("elevator_loiter_deg")).toDouble();
+        row(tr("Loiter elevator"), num(de, 1) + QStringLiteral("°"), std::abs(de) > 10 ? QStringLiteral("warn") : QString());
+    }
     row(tr("Best L/D"), num(a.value(QStringLiteral("ld_max")).toDouble(), 1));
     row(tr("Endurance"), num(a.value(QStringLiteral("endurance_min")).toDouble(), 0) + tr(" min"));
     row(tr("Range"), num(a.value(QStringLiteral("range_km")).toDouble(), 1) + tr(" km"));

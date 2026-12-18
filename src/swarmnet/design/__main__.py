@@ -223,7 +223,7 @@ def _mesh(m: Model, a: argparse.Namespace) -> int:
             d["harness"] = harness
         if a.analyse:
             try:
-                r = analyse(m, a.alt)
+                r = analyse(m, a.alt, trimmed=not a.untrimmed)
                 st, p = r["stability"], r["performance"]
                 d["markers"]["np"] = [round(st["x_np"], 5), 0.0, 0.0]
                 d["analysis"] = {
@@ -236,6 +236,7 @@ def _mesh(m: Model, a: argparse.Namespace) -> int:
                     "endurance_min": p["endurance_min"],
                     "range_km": p["range_km"],
                     "trim_v": r["trim"]["v"],
+                    "elevator_loiter_deg": p.get("elevator_loiter_deg"),
                     "warnings": r["warnings"],
                 }
                 from .configure import volumes
@@ -476,6 +477,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rev", type=int, help="model revision (default: latest)")
     ap.add_argument("--alt", type=float, default=0.0, help="altitude for the analysis, m")
     ap.add_argument("--fleet", type=Path, default=DEFAULT_FLEET)
+    ap.add_argument(
+        "--untrimmed",
+        action="store_true",
+        help="analyse/mesh --analyse: the power curve at the stab's set incidence, not trimmed",
+    )
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--stdin", action="store_true", help="read the model (revision-file TOML) from stdin")
     ap.add_argument("--obj", type=Path, help="mesh: write a Wavefront OBJ")
@@ -743,7 +749,7 @@ def main(argv: list[str] | None = None) -> int:
     m = pick()  # analyse
     if m.type == "multirotor":
         raise SystemExit("aerodynamic analysis is for winged models")
-    report = analyse(m, a.alt)
+    report = analyse(m, a.alt, trimmed=not a.untrimmed)
     out(report, summary_lines(report))
     return 0
 
