@@ -126,3 +126,30 @@ def test_mission_command_sets_checks_and_clears():
     assert requirements.mission_of(json.loads(cleared.stdout)["toml"]) is None
     bad = subprocess.run(run + ["--set", "wingspan=2"], capture_output=True, text=True)
     assert bad.returncode != 0 and "FIELD=VALUE" in bad.stderr
+
+
+@pytest.mark.parametrize("name", ["conventional", "twin_boom", "canard", "flying_wing", "delta"])
+def test_every_synthesis_family_is_recognised_from_its_layout(name):
+    """``family_of`` reads the family back from the surfaces synthesis lays out (mid-range
+    variables), so --like and the app's FROM BENCH send an aircraft back to its own family."""
+    from swarmnet.design.model import Model
+    from swarmnet.design.synth.families import families, surfaces
+
+    fam = families(0.5, 2.0)[name]
+    x = {v.name: v.value(0.5) for v in fam.variables}
+    surfs, _ = surfaces(fam, x, 0.0, fam.airfoils[0], 0.12)
+    m = Model("t", "TT", fam.model_type, 1, surfs, masses=())
+    assert requirements.family_of(m) == name
+
+
+def test_fleet_families_and_synth_like_take_the_models_mission():
+    from swarmnet.design.synth.cli import _like
+
+    fleet = Fleet.load(ROOT / "fleet")
+    assert requirements.family_of(fleet.latest("FLX")) == "flying_wing"
+    assert requirements.family_of(fleet.latest("TWX")) == "conventional"
+    mission, family = _like("TWX", ROOT / "fleet")
+    held = requirements.mission_of(_text(fleet, "TWX"))
+    assert mission == (held or requirements.from_design(fleet.latest("TWX"))) and family == "conventional"
+    with pytest.raises(SystemExit):
+        _like("NOPE", ROOT / "fleet")

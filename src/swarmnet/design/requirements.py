@@ -189,6 +189,21 @@ def from_design(model: Model, alt_m: float = 0.0) -> Mission:
     )
 
 
+def family_of(model: Model) -> str:
+    """The synthesis family (``synth/families.py``) the airframe is laid out like: a canard,
+    a tailless wing (a delta when it is swept and pointed), twin booms (a pair of fins off the
+    centre line) or a conventional tail. Quadplanes count by their fixed-wing layout."""
+    roles = {s.role for s in model.surfaces}
+    if any(s.role == "htail" and s.x < model.wing.x for s in model.surfaces):
+        return "canard"  # a tailplane ahead of the wing
+    if not roles & {"htail", "vtail"}:
+        w = model.wing
+        return "delta" if w.sweep_deg >= 30 and w.tip_chord <= 0.3 * w.root_chord else "flying_wing"
+    if any(s.role == "fin" and s.mirror and s.y > 0 for s in model.surfaces):
+        return "twin_boom"
+    return "conventional"
+
+
 def wing_strength(model: Model, mission: Mission, perf: dict | None = None) -> dict | None:
     """The wing loads at the mission's load factor and cruise speed (``loads.py``), or None
     without a spar to check."""

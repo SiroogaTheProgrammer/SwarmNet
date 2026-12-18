@@ -3,6 +3,12 @@
     python -m swarmnet.design synth --family conventional --payload 0.3 --endurance 60
     python -m swarmnet.design synth --family all --payload 0.5 --endurance 45 --max-span 1.6
     python -m swarmnet.design synth --mission mission.toml --family flying_wing --write FWS
+    python -m swarmnet.design synth --like TWX --write TWX
+
+``--like CODE`` takes the mission from model CODE's latest revision (its ``[mission]``, or the
+figures it flies today when it has none) and, unless ``--family`` says otherwise, the family
+its layout matches: synthesis redesigns that aircraft from scratch for the same job. ``--mission``
+also accepts a model revision file, which carries its mission as a ``[mission]`` table.
 
 ``--family all`` optimises every family and ranks them. ``--write CODE`` saves the winner as
 the next revision of ``fleet/models/CODE`` (never overwriting a revision). ``--json`` prints
@@ -44,13 +50,26 @@ FLAGS = {  # flag -> Mission field
 }
 
 
+def _like(code: str, fleet_dir: Path) -> tuple[Mission, str]:
+    """The mission model ``code`` is for, and the family it is laid out like."""
+    from .. import requirements
+
+    try:
+        m = Fleet.load(fleet_dir).latest(code)
+    except KeyError:
+        raise SystemExit(f"--like: no model {code!r} in {fleet_dir}") from None
+    mission = requirements.mission_of(Path(m.path).read_text()) if m.path else None
+    return mission or requirements.from_design(m), requirements.family_of(m)
+
+
 def main(argv: list[str], default_fleet: Path) -> int:
     ap = argparse.ArgumentParser(
         prog="python -m swarmnet.design synth",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("--family", default="all", choices=(*FAMILIES, "all"))
+    ap.add_argument("--family", choices=(*FAMILIES, "all"), help="default: all, or the --like model's")
+    ap.add_argument("--like", metavar="CODE", help="the mission (and family) of fleet model CODE")
     ap.add_argument("--mission", type=Path, help="TOML file with a [mission] table (flags override it)")
     for flag, fld in FLAGS.items():
         ap.add_argument("--" + flag.replace("_", "-"), type=float, dest=flag, help=f"Mission.{fld}")
@@ -74,6 +93,10 @@ def main(argv: list[str], default_fleet: Path) -> int:
     a = ap.parse_args(argv)
 
     base = load_mission(a.mission) if a.mission else Mission()
+    if a.like:
+        base, like_family = _like(a.like, a.fleet)
+        a.family = a.family or like_family
+    a.family = a.family or "all"
     over = {fld: getattr(a, flag) for flag, fld in FLAGS.items() if getattr(a, flag) is not None}
     if a.material:
         over["material"] = a.material

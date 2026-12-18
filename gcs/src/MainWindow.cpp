@@ -1280,7 +1280,7 @@ void MainWindow::setupTerminal() {
         C{QStringLiteral("tune"), QStringLiteral("<CODE> [endurance|range|glide|stall] [rev N]"), tr("optimise wing, stab and battery station for one figure, in 3D (unsaved)")},
         C{QStringLiteral("electronics"), QStringLiteral("<CODE|file.toml> [autopilot ...] [redundancy ...] [export]"), tr("power tree, FC pinout, 3D harness, SVG/BOM/KiCad")},
         C{QStringLiteral("build"), QStringLiteral("config <cfg> code <CODE> span <m>"), tr("compose & VLM-balance a complex multi-surface aircraft")},
-        C{QStringLiteral("synth"), QStringLiteral("family <fam> payload <kg> endurance <min> [write CODE]"), tr("mathematically optimise & certify a new aircraft")},
+        C{QStringLiteral("synth"), QStringLiteral("family <fam> payload <kg> endurance <min> [write CODE] | like <CODE>"), tr("mathematically optimise & certify a new aircraft, or redesign one for its mission")},
         C{QStringLiteral("history"), QStringLiteral("<CODE>"), tr("design revisions and what changed")},
         C{QStringLiteral("log"), QStringLiteral("<TAIL>"), tr("a drone's logbook")},
         C{QStringLiteral("layer"), QStringLiteral("none|sim|satellite"), tr("map imagery")},
@@ -2068,18 +2068,22 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
         return;
     }
     if (verb == QStringLiteral("synth")) {
-        const QString family = kwStr(QStringLiteral("family"), QStringLiteral("flying_wing")).toLower();
-        const double payload = kw(QStringLiteral("payload"), 0.3);
+        // `like CODE`: the mission (and family) of a fleet model, redesigned from scratch
+        const QString like = kwStr(QStringLiteral("like")).toUpper();
+        const QString family = kwStr(QStringLiteral("family"), like.isEmpty() ? QStringLiteral("flying_wing") : QString()).toLower();
+        const double payload = kw(QStringLiteral("payload"), like.isEmpty() ? 0.3 : 0.0);
         const double endur = kw(QStringLiteral("endurance"), 0.0);
         const double range = kw(QStringLiteral("range"), 0.0);
-        if (payload <= 0.0 || (endur <= 0.0 && range <= 0.0))
-            return done(QStringLiteral("error: synth family <fam> payload <kg> endurance <min> [range <km>] [stall <v>] [span <m>] [write <CODE>]"));
+        if (like.isEmpty() && (payload <= 0.0 || (endur <= 0.0 && range <= 0.0)))
+            return done(QStringLiteral("error: synth family <fam> payload <kg> endurance <min> [range <km>] [stall <v>] [span <m>] [write <CODE>]"
+                                       ", or synth like <CODE> [family <fam>] [write <CODE>]"));
         QStringList args{
             QStringLiteral("synth"),
-            QStringLiteral("--family"), family,
-            QStringLiteral("--payload"), QString::number(payload, 'f', 3),
             QStringLiteral("--starts"), QString::number(std::clamp(int(kw(QStringLiteral("starts"), 1)), 1, 5)),
         };
+        if (!like.isEmpty()) args << QStringLiteral("--like") << like;
+        if (!family.isEmpty()) args << QStringLiteral("--family") << family;
+        if (payload > 0.0) args << QStringLiteral("--payload") << QString::number(payload, 'f', 3);
         if (endur > 0.0) args << QStringLiteral("--endurance") << QString::number(endur, 'f', 1);
         if (range > 0.0) args << QStringLiteral("--range") << QString::number(range, 'f', 1);
         if (hasKw(QStringLiteral("stall"))) args << QStringLiteral("--stall") << QString::number(kw(QStringLiteral("stall"), 11.0), 'f', 2);
@@ -2090,7 +2094,7 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
         if (!obj.isEmpty()) args << QStringLiteral("--objective") << obj.toLower();
         const QString writeCode = kwStr(QStringLiteral("write")).toUpper();
         if (!writeCode.isEmpty()) args << QStringLiteral("--write") << writeCode;
-        terminal_->setBusy(tr("synthesising %1 aircraft").arg(family));
+        terminal_->setBusy(like.isEmpty() ? tr("synthesising %1 aircraft").arg(family) : tr("redesigning %1 for its mission").arg(like));
         py::json(this, QStringLiteral("swarmnet.design"), args, [this, writeCode, done](const QJsonDocument &doc, const QString &err) {
             terminal_->setBusy(QString());
             if (doc.isNull()) return done(QStringLiteral("error: ") + err.section(QLatin1Char('\n'), -1));

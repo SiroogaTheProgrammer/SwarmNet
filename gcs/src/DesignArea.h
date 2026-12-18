@@ -82,6 +82,12 @@ private:
     void runAnalysis();
     void fillAeroRevisions(const QString &codename);
     void runSynth();
+    // Fill the mission form from the aircraft on the bench: its [mission] (or, without one, the
+    // figures it flies today) and the synthesis family its layout matches.
+    void synthFromBench();
+    // `code` (a fleet model) or else `toml` (sent on stdin); `quiet` only fills the form
+    void readBenchMission(const QString &code, const QString &toml, const QString &name, bool fromDesign, bool quiet);
+    QString benchMission_;  // revision text with the [mission] FROM BENCH took; passed as --mission
     void startSynthProcess(const QStringList &args, const QString &label);
     void stopSynth();
     void updateSynthElapsed();
@@ -153,6 +159,7 @@ private:
     QDoubleSpinBox *synthAlt_ = nullptr;
     QSpinBox *synthStarts_ = nullptr;
     QPushButton *synthRunBtn_ = nullptr;
+    QPushButton *synthBenchBtn_ = nullptr;
     QPushButton *synthStopBtn_ = nullptr;
     QProgressBar *synthProgress_ = nullptr;
     QLabel *synthMeta_ = nullptr;

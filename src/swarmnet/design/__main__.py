@@ -271,6 +271,7 @@ def _mission(a: argparse.Namespace, fleet: Fleet, out) -> int:
         rows = requirements.check(m, mission)
         lines = [head] + requirements.lines(rows)
         d = {"mission": dataclasses.asdict(mission), "requirements": rows, "lines": lines}
+    d["family"] = requirements.family_of(m)  # the synthesis family it is laid out like
     if changed:
         d["toml"] = text
         d["notes"] = [lines[-1].strip()] if mission is not None else ["mission removed"]
