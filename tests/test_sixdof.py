@@ -168,12 +168,89 @@ def test_stall_breaks_the_lift_and_the_aircraft_recovers_when_released() -> None
     assert all(h > 0 for h in run.series["alt"])
 
 
-def test_post_stall_wing_drop_is_a_known_blind_spot() -> None:
-    """Real wings rarely stall both sides at once: one drops and the aircraft rolls or spins.
-    The lateral aerodynamics here are linear, so a symmetric stall stays perfectly symmetric.
-    Spin and wing-drop behaviour are not predicted; this test pins that down."""
-    run = sixdof.simulate(_am("FWX"), duration=8.0, inputs=sixdof.MANEUVERS["stall"])
-    assert max(abs(x) for x in run.series["phi"]) < 1e-6
+TAILED = ("FWX", "QPX", "TWX", "STX")
+
+
+def _clp(am: sixdof.AeroModel, alpha_deg: float, v: float = 15.0, ph: float = 0.02) -> float:
+    """Roll-damping derivative d(C_roll)/d(pb/2V) by a central difference at ``alpha_deg``."""
+    a = math.radians(alpha_deg)
+    vb = (v * math.cos(a), 0.0, v * math.sin(a))
+    p = ph * 2 * v / am.b
+    up = sixdof.aero_forces(am, vb, (p, 0.0, 0.0), {}, 0.0)
+    dn = sixdof.aero_forces(am, vb, (-p, 0.0, 0.0), {}, 0.0)
+    return (up.moment[0] - dn.moment[0]) / (0.5 * am.rho * v * v * am.s * am.b) / (2 * ph)
+
+
+@pytest.mark.parametrize("code", WINGED)
+def test_stall_strips_leave_attached_flight_to_the_lattice(code: str) -> None:
+    """Below the stall the strips add nothing: forces and moments are the lattice's own, even
+    rolling, pitching and sideslipping (the fast path and the loop agree)."""
+    am = _am(code)
+    assert am.strips and all(abs(st.nz) > 0.5 for st in am.strips)  # horizontal surfaces only
+    bare = dataclasses.replace(am, strips=())
+    looped = dataclasses.replace(am, strip_reach=1e9)  # defeats the attached-flow fast path
+    for alpha_deg, rates, beta in ((2.0, (0.0, 0.0, 0.0), 0.0), (4.0, (0.4, 0.2, -0.3), 0.05)):
+        a = math.radians(alpha_deg)
+        vb = (12 * math.cos(a) * math.cos(beta), 12 * math.sin(beta), 12 * math.sin(a) * math.cos(beta))
+        with_strips = sixdof.aero_forces(am, vb, rates, {}, 0.5)
+        through_loop = sixdof.aero_forces(looped, vb, rates, {}, 0.5)
+        assert with_strips.force == through_loop.force and with_strips.moment == through_loop.moment
+        # the lumped fallback's stall sigmoid is never exactly zero: it leaks a little below it
+        lumped = sixdof.aero_forces(bare, vb, rates, {}, 0.5)
+        assert with_strips.force == pytest.approx(lumped.force, rel=1e-3, abs=1e-9)
+        assert with_strips.moment == pytest.approx(lumped.moment, rel=1e-3, abs=1e-9)
+        assert with_strips.stalled == 0.0
+
+
+@pytest.mark.parametrize("code", WINGED)
+def test_roll_damping_reverses_just_past_the_stall(code: str) -> None:
+    """Autorotation: a few degrees past the stall the down-going wing is the more stalled one and
+    loses lift, so rolling feeds itself (C_lp > 0), as wind-tunnel rotary-balance data show; well
+    past the stall both wings are deep in it and the damping comes back."""
+    am = _am(code)
+    stall = math.degrees(am.alpha_stall)
+    assert _clp(am, stall - 3.0) == pytest.approx(am.croll_p, rel=1e-6)  # the lattice's, attached
+    assert _clp(am, stall + 4.0) > 0.0
+    assert _clp(am, stall + 25.0) < _clp(am, stall + 4.0)
+
+
+@pytest.mark.parametrize("code", TAILED)
+def test_a_rudder_nudge_at_the_stall_drops_a_wing(code: str) -> None:
+    """A symmetric stall stays wings level; two degrees of rudder at the break stall one wing
+    first and it drops past 45 degrees of bank. The lumped flat plate (no strips) barely notices."""
+    am = _am(code)
+    nudge = [sixdof.Input("rudder", "pulse", 2.0, 1.0, 1.0)]
+    sym = sixdof.simulate(am, duration=10.0, inputs=sixdof.MANEUVERS["stall"], alt_m=300.0)
+    drop = sixdof.simulate(am, duration=10.0, inputs=sixdof.MANEUVERS["stall"] + nudge, alt_m=300.0)
+    lumped = sixdof.simulate(
+        dataclasses.replace(am, strips=()),
+        duration=10.0,
+        inputs=sixdof.MANEUVERS["stall"] + nudge,
+        alt_m=300.0,
+    )
+    assert sym.summary()["max_bank_deg"] < 1.0
+    assert drop.summary()["max_bank_deg"] > 45.0
+    assert lumped.summary()["max_bank_deg"] < 15.0
+
+
+@pytest.mark.parametrize("code", TAILED)
+def test_spin_entry_turns_and_recovers_hands_off(code: str) -> None:
+    """Full up elevator and rudder, power off: an incipient spin (heading turns, fast roll), and
+    hands off it flies again within a few seconds; the height lost is a real number to plan by."""
+    sp = sixdof.spin_entry(_am(code), _am(code).v_trim)
+    assert sp["rudder"]
+    assert sp["turns"] > 0.4
+    assert sp["max_roll_rate_dps"] > 200.0
+    assert sp["recovered_s"] is not None and sp["recovered_s"] < 6.0
+    assert 20.0 < sp["height_lost_m"] < 200.0
+
+
+def test_a_developed_spin_is_a_known_blind_spot() -> None:
+    """Only horizontal surfaces get post-stall strips: the fin and fuselage stay linear, so the
+    fin never stalls and the body adds no cross-flow damping. A developed or flat spin (which
+    both decide) is not predicted; the spin entry is. This test pins that down."""
+    for code in WINGED:
+        assert all(abs(st.nz) > 0.5 for st in _am(code).strips)
 
 
 def test_attitude_hold_rides_out_turbulence_the_bare_airframe_does_not() -> None:
@@ -210,6 +287,8 @@ def test_flight_test_card_and_cli(capsys: pytest.CaptureFixture[str]) -> None:
     assert "stall" in card["runs"]
     assert [g["u_mps"] for g in card["gusts"]] == [2.0, 9.14]
     assert any("discrete gusts" in line for line in sixdof.card_lines(card))
+    assert card["spin"]["rudder"] is False  # FLX is a flying wing: elevons only
+    assert any("no rudder" in line for line in sixdof.card_lines(card))
     assert cli(["flighttest", "FLX"]) == 0
     assert "handling qualities" in capsys.readouterr().out
     assert (

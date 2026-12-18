@@ -12,9 +12,15 @@ changes how the aircraft flies:
 * mass and inertia from the model's mass items (``synth.dynamics.inertia_tensor``);
 * thrust ``throttle x min(static thrust, eta P / V)`` from the propulsion.
 
-Beyond stall the lift blends into the flat-plate curve ``2 sin^2(a) cos(a)`` with the usual
-sigmoid (Beard & McLain, *Small Unmanned Aircraft*, 4.2), and drag into ``2 sin^2(a)``; so the
-simulation survives a stall and shows the lift break, which the linear model cannot.
+Past the stall each horizontal lifting surface works strip by strip (``StallStrip``, from the
+lattice's own spanwise strips, merged to a few per side): every strip sees its own angle from
+the relative wind plus the rotation, and once it passes its section stall angle its lift and
+drag follow the Viterna-Corrigan post-stall curves at its own dynamic pressure, with the centre
+of pressure moving aft. So one wing can stall before the other: a rudder nudge at the stall
+drops a wing, roll damping reverses just past the stall (autorotation) and a full-deflection
+spin entry gives an incipient spin. Below the stall the strips add exactly nothing and the
+lattice's derivatives stand. A design without strips falls back to the lumped flat plate
+``2 sin^2(a) cos(a)`` with a sigmoid (Beard & McLain, *Small Unmanned Aircraft*, 4.2).
 
 The equations of motion are the standard rigid-body ones in body axes (x forward, y right,
 z down), attitude as a unit quaternion, integrated with fourth-order Runge-Kutta. Control
@@ -22,10 +28,12 @@ surfaces follow their commands through a first-order servo (``SERVO_TAU``) and a
 ``MAX_DEFLECTION``. Turbulence is the Dryden model of MIL-F-8785C at low altitude, driven by a
 seeded random stream so a run repeats exactly.
 
-Honest limits: quasi-steady aerodynamics (no unsteady lift beyond the alpha-dot terms), linear
-lateral aerodynamics (no wing drop at stall), propeller torque and slipstream ignored, no
-ground. The linear modes in ``synth.dynamics`` come from the same derivatives; the tests check
-the nonlinear response against them.
+Honest limits: quasi-steady aerodynamics (no unsteady lift or dynamic stall beyond the
+alpha-dot terms); fins and fuselage stay linear (no fin stall or body cross-flow, so a developed
+or flat spin is not predicted, only the entry); the tail strips stall on the aircraft's angle,
+not the elevator's; propeller torque and slipstream ignored; no ground. The linear modes in
+``synth.dynamics`` come from the same derivatives; the tests check the nonlinear response
+against them.
 """
 
 from __future__ import annotations
@@ -44,6 +52,28 @@ MAX_DEFLECTION = math.radians(25.0)
 SERVO_TAU = 0.05  # s, first-order servo lag
 STALL_SHARPNESS = 70.0  # sigmoid M of the stall blend, per radian: the lift breaks over about 2 degrees
 TURBULENCE_W20 = {"none": 0.0, "light": 7.7, "moderate": 15.4, "severe": 23.1}  # m/s at 6 m (15/30/45 kt)
+
+
+@dataclass(frozen=True)
+class StallStrip:
+    """One spanwise strip of a wing, for the departure from attached flow past its own stall.
+
+    Below the stall the lumped derivatives carry everything (they come from the same lattice);
+    the strips only add what the stall takes away, strip by strip, so a wing whose tip stalls
+    first, or one that is rolling (the down-going wing sees more angle), loses lift on one
+    side: wing drop and autorotation."""
+
+    area: float  # strip area / reference area
+    x: float  # body axes from the centre of gravity, m (x forward, y right, z down)
+    y: float
+    z: float
+    ny: float  # upward normal in body axes (0, ny, nz): dihedral tilts it inboard
+    nz: float
+    slope: float  # lift slope of the strip in the lattice, per rad (induced effects included)
+    offset: float  # rad, its zero-lift angle below the aircraft's (twist, incidence, camber)
+    stall: float  # rad, angle above its zero-lift line at which it reaches its section CLmax
+    cd_max: float = 1.2  # Viterna's flat-plate drag at 90 degrees, 1.11 + 0.018 AR
+    chord: float = 0.0  # m: the stalled normal force moves aft, from a quarter to half chord
 
 
 @dataclass(frozen=True)
@@ -92,9 +122,16 @@ class AeroModel:
     static_thrust_n: float = 0.0
     thrust_power_w: float = 0.0
     v_trim: float = 0.0  # where the rate derivatives were taken
+    # post-stall wing strips (see StallStrip); empty: the whole aircraft stalls as one
+    strips: tuple[StallStrip, ...] = ()
+    strip_shift: float = 0.0  # rad, common shift of the strip stall angles, so the lift peak is cl_max
+    strip_margin: float = 0.0  # rad, smallest (stall onset - zero-lift offset) over the strips
+    strip_reach: float = 0.0  # m, farthest strip from the CG
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        d.pop("strips")  # geometry, not a result
+        return d
 
 
 def _fit_polar(curve: list[dict]) -> tuple[float, float, float]:
@@ -147,6 +184,8 @@ def aero_model(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int 
     polar = tuple(sorted((r["cl"], r["cd"]) for r in rep["curve"]))
     prop = model.propulsion
     eta = prop.prop_efficiency * prop.motor_efficiency if prop else 0.0
+    strips = _stall_strips(model, lat, rho, rep["performance"]["v_stall"], iner["cg_z_m"])
+    shift = _strip_shift(stab["cl0"], stab["cl_alpha"], rep["stall"]["cl_max"], strips) if strips else 0.0
     return AeroModel(
         codename=model.codename,
         revision=model.revision,
@@ -190,7 +229,166 @@ def aero_model(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int 
         static_thrust_n=prop.static_thrust_n if prop else 0.0,
         thrust_power_w=prop.max_power_w * eta if prop else 0.0,
         v_trim=v_t,
+        strips=strips,
+        strip_shift=shift,
+        strip_margin=min((st.stall + shift - STRIP_BLEND - st.offset for st in strips), default=0.0),
+        strip_reach=max((math.sqrt(st.x**2 + st.y**2 + st.z**2) for st in strips), default=0.0),
     )
+
+
+def _stall_strips(model: Model, lat: vlm.Lattice, rho: float, v_stall: float, cg_z: float) -> tuple:
+    """Every horizontal lifting strip (wing, tailplane, canard), each with its lattice lift line
+    (downwash included) and its section CLmax at the stall Reynolds number (the numbers the
+    analysis uses to find where the wing stalls first)."""
+    gx, gz = lat.unit_solutions["x"], lat.unit_solutions["z"]
+    a1 = math.radians(4.0)
+    cl_a = vlm.strip_cl(lat, gx)
+    cl_b = vlm.strip_cl(lat, [math.cos(a1) * gx[i] + math.sin(a1) * gz[i] for i in range(len(gx))])
+    v = v_stall if math.isfinite(v_stall) and v_stall > 0 else 12.0
+    cd_max = 1.11 + 0.018 * min(50.0, lat.b_ref**2 / lat.s_ref)
+    out = []
+    for i, st in enumerate(lat.strips):
+        if st.vertical:  # fins: their stall (in a spin) is not modelled
+            continue
+        slope = (cl_b[i] - cl_a[i]) / a1
+        if slope <= 0.1:
+            continue
+        pan = lat.panels[st.panels[0]]
+        sx, sy, sz = (pan.b[k] - pan.a[k] for k in range(3))
+        ns = math.sqrt(sy * sy + sz * sz) or 1.0
+        cl_max = st.airfoil.cl_max_at(airfoils.reynolds(v, st.chord, rho))
+        out.append(
+            StallStrip(
+                area=st.chord * st.width / lat.s_ref,
+                x=model.cg_x - st.mid[0],
+                y=st.mid[1],
+                z=-(st.mid[2] - cg_z),
+                ny=-sz / ns,
+                nz=-sy / ns,
+                slope=slope,
+                offset=cl_a[i] / slope,
+                stall=cl_max / slope,
+                cd_max=cd_max,
+                chord=st.chord,
+            )
+        )
+    return _merge_strips(out, STRIPS_PER_SIDE)
+
+
+STRIPS_PER_SIDE = 6  # post-stall strips per wing half: enough to tell root from tip
+
+
+def _merge_strips(strips: list, per_side: int) -> tuple:
+    """Merge neighbouring lattice strips (they come root to tip, one wing half after the other)
+    into ``per_side`` per half, area weighted; the stall angle is the earliest of the group,
+    so the wing still stalls where the lattice says it does first."""
+    halves: list[list] = []
+    for st in strips:
+        if halves and (halves[-1][-1].y > 0) == (st.y > 0) and abs(st.y) > abs(halves[-1][-1].y):
+            halves[-1].append(st)
+        else:
+            halves.append([st])
+    out = []
+    for half in halves:
+        n = max(1, math.ceil(len(half) / per_side))
+        for k in range(0, len(half), n):
+            g = half[k : k + n]
+            a = sum(x.area for x in g)
+
+            def avg(attr: str, g=g, a=a) -> float:
+                return sum(getattr(x, attr) * x.area for x in g) / a
+
+            out.append(
+                StallStrip(
+                    area=a,
+                    x=avg("x"),
+                    y=avg("y"),
+                    z=avg("z"),
+                    ny=avg("ny"),
+                    nz=avg("nz"),
+                    slope=avg("slope"),
+                    offset=avg("offset"),
+                    stall=min(x.stall for x in g),
+                    cd_max=g[0].cd_max,
+                    chord=avg("chord"),
+                )
+            )
+    return tuple(out)
+
+
+def viterna(a: float, a_s: float, cl_s: float, cd_max: float) -> tuple[float, float]:
+    """Post-stall lift and the drag above the stall point (Viterna and Corrigan, 1982): a flat
+    plate of drag ``cd_max`` at 90 degrees, joined to the attached curve at the stall point
+    (``a_s``, ``cl_s``). Below the stall it holds the stall values; it is odd in ``a``."""
+    sgn = 1.0 if a >= 0 else -1.0
+    x = min(max(abs(a), a_s), math.pi / 2)
+    ss, cs = math.sin(a_s), math.cos(a_s)
+    a2 = (cl_s - cd_max * ss * cs) * ss / (cs * cs)
+    sx, cx = math.sin(x), math.cos(x)
+    cl = 0.5 * cd_max * math.sin(2 * x) + a2 * cx * cx / sx
+    return sgn * cl, cd_max * (sx * sx - ss * ss)
+
+
+STRIP_BLEND = math.radians(1.5)  # a strip's flow separates over +-1.5 degrees about its stall
+
+
+def _strip_blend(a: float, a0: float) -> float:
+    """0 (attached) .. 1 (separated): a smoothstep from a0 - STRIP_BLEND to a0 + STRIP_BLEND in
+    |a|. Exactly zero below, so attached flight is the lattice's straight line untouched."""
+    t = (abs(a) - a0 + STRIP_BLEND) / (2 * STRIP_BLEND)
+    if t <= 0.0:
+        return 0.0
+    if t >= 1.0:
+        return 1.0
+    return t * t * (3 - 2 * t)
+
+
+def _strips_attached(am: AeroModel, u: float, v: float, w: float, p: float, q: float, r: float) -> bool:
+    """True when no strip can be near its stall: a bound on every strip's angle, from the
+    largest normal and smallest axial velocity any point within ``strip_reach`` can see. Lets
+    attached flight skip the strip loop; the loop then adds exactly nothing anyway."""
+    rr = am.strip_reach * (abs(p) + abs(q) + abs(r))
+    ax = u - rr
+    if ax <= 0.0:
+        return False
+    return math.atan((abs(v) + abs(w) + rr) / ax) < am.strip_margin
+
+
+def _strip_lift_loss(st: StallStrip, a_zl: float, shift: float) -> float:
+    """The section lift a strip loses, in steady straight flight at ``a_zl`` above its zero-lift
+    line, as its Viterna post-stall curve takes over from the lattice's straight line."""
+    a0 = st.stall + shift
+    sig = _strip_blend(a_zl, a0)
+    if sig == 0.0:
+        return 0.0
+    return sig * (viterna(a_zl, a0, st.slope * a0, st.cd_max)[0] - st.slope * a_zl)
+
+
+def _strip_lift_peak(cl0: float, cla: float, strips: tuple, shift: float) -> float:
+    best = -1e9
+    for i in range(241):
+        a = math.radians(i * 0.125)
+        loss = sum(st.area * _strip_lift_loss(st, a + st.offset, shift) for st in strips)
+        best = max(best, cl0 + cla * a + loss)
+    return best
+
+
+def _strip_shift(cl0: float, cla: float, cl_max: float, strips: tuple) -> float:
+    """The common shift of every strip's stall angle that puts the aircraft's lift peak at the
+    analysis's CLmax (bisection; the peak rises as the stall moves out). The order and spacing
+    in which the strips stall stay the lattice's."""
+    lo, hi = math.radians(-4.0), math.radians(8.0)
+    if _strip_lift_peak(cl0, cla, strips, hi) <= cl_max:
+        return hi
+    if _strip_lift_peak(cl0, cla, strips, lo) >= cl_max:
+        return lo
+    for _ in range(30):
+        mid = 0.5 * (lo + hi)
+        if _strip_lift_peak(cl0, cla, strips, mid) < cl_max:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
 
 
 # ---------------------------------------------------------------------------- state and forces
@@ -323,36 +521,97 @@ def aero_forces(
     def dc(key: str) -> float:
         return sum(ctl[ch][key] * surf.get(ch, 0.0) for ch in ctl)
 
-    sig = _stall_blend(alpha, am.alpha_blend)
-    cl_lin = am.cl0 + am.cl_alpha * alpha
-    cl_flat = 2.0 * math.copysign(1.0, alpha) * math.sin(alpha) ** 2 * math.cos(alpha)
-    cl = (1 - sig) * cl_lin + sig * cl_flat + am.cl_q * qh + am.cl_alpha_dot * adh + dc("cl")
-    cd_att = drag_coefficient(am, cl)
-    cd_flat = am.cd0 + 2.0 * math.sin(alpha) ** 2
-    cd = (1 - sig) * cd_att + sig * max(cd_att, cd_flat)
-    # past the stall the restoring moment stops growing with alpha: it follows the bounded
-    # flat-plate normal force (sin alpha), not the attached-flow straight line
-    cm = (
-        am.cm0
-        + am.cm_alpha * ((1 - sig) * alpha + sig * math.sin(alpha))
-        + am.cm_q * qh
-        + am.cm_alpha_dot * adh
-        + dc("cm")
-    )
+    extra_f = [0.0, 0.0, 0.0]  # stalled strips, per unit qbar S: force (body axes) ...
+    extra_m = [0.0, 0.0, 0.0]  # ... and its moment about the CG, m
+    if am.strips:
+        # Each strip at its own angle: the relative wind plus rotation (omega x r), taken along
+        # its own normal, so a rolling or sideslipping wing stalls one side first. A stalled
+        # strip's Viterna force (drag along its own flow, lift across it, at its own dynamic
+        # pressure) replaces the straight-line lift the lumped derivatives gave it, as a force
+        # vector with its moment arm: it opposes the strip's motion through the air, so
+        # rotation can only be damped or driven by lift, never fed by drag.
+        lx0, lz0 = math.sin(alpha), -math.cos(alpha)
+        d_lift = sig = area = 0.0
+        for st in () if _strips_attached(am, u, v, w, p, q, r) else am.strips:
+            area += st.area
+            su = u + q * st.z - r * st.y
+            sv = v + r * st.x - p * st.z
+            sw = w + p * st.y - q * st.x
+            a_zl = math.atan2(-(sv * st.ny + sw * st.nz), su) + st.offset
+            s_i = _strip_blend(a_zl, st.stall + am.strip_shift)
+            if s_i == 0.0:
+                continue
+            sig += st.area * s_i
+            a0 = st.stall + am.strip_shift
+            cl_post, cd_post = viterna(a_zl, a0, st.slope * a0, st.cd_max)
+            vi2 = su * su + sv * sv + sw * sw
+            vi = math.sqrt(vi2) or 1e-9
+            dx, dy, dz = su / vi, sv / vi, sw / vi  # strip's motion through the air
+            # up normal (0, ny, nz) with its along-flow part removed: the lift direction
+            nd = st.ny * dy + st.nz * dz
+            ux, uy, uz = -nd * dx, st.ny - nd * dy, st.nz - nd * dz
+            un = math.sqrt(ux * ux + uy * uy + uz * uz) or 1e-9
+            ux, uy, uz = ux / un, uy / un, uz / un
+            k = st.area * vi2 / (vt * vt)
+            post = (
+                k * (cl_post * ux - cd_post * dx),
+                k * (cl_post * uy - cd_post * dy),
+                k * (cl_post * uz - cd_post * dz),
+            )
+            # the lumped straight line for this strip: angle linearised in rates and sideslip
+            a_lin = alpha + st.offset - ((sv - v) * st.ny + (sw - w) * st.nz + v * st.ny) / vt
+            lin = st.area * st.slope * a_lin
+            fx, fy, fz = s_i * post[0], s_i * post[1], s_i * post[2]
+            d_lift += s_i * (cl_post * k - lin)
+            # the post-stall force acts aft of the quarter chord: a quarter to half a chord
+            cp = 0.25 * max(0.0, min(1.0, (abs(a_zl) - a0) / (math.pi / 2 - a0))) * st.chord
+            extra_f[0] += fx - s_i * lin * lx0
+            extra_f[1] += fy
+            extra_f[2] += fz - s_i * lin * lz0
+            # its moment, less the straight-line lift's as the lumped derivatives apply it
+            # (cl_alpha with cm_alpha, croll_p: roll and pitch about body axes, at any alpha)
+            extra_m[0] += st.y * fz - st.z * fy + s_i * lin * st.y
+            extra_m[1] += st.z * fx - (st.x - cp) * fz - s_i * lin * st.x
+            extra_m[2] += (st.x - cp) * fy - st.y * fx
+        sig /= area or 1.0
+        cl = am.cl0 + am.cl_alpha * alpha + am.cl_q * qh + am.cl_alpha_dot * adh + dc("cl")
+        cd = drag_coefficient(am, cl + d_lift)  # attached-flow drag of what still lifts
+        cl_log = cl + d_lift
+        cm_stall = am.cm_alpha * alpha
+        d_roll = d_yaw = 0.0
+    else:
+        sig = _stall_blend(alpha, am.alpha_blend)
+        cl_lin = am.cl0 + am.cl_alpha * alpha
+        cl_flat = 2.0 * math.copysign(1.0, alpha) * math.sin(alpha) ** 2 * math.cos(alpha)
+        cl = (1 - sig) * cl_lin + sig * cl_flat + am.cl_q * qh + am.cl_alpha_dot * adh + dc("cl")
+        cd_att = drag_coefficient(am, cl)
+        cd_flat = am.cd0 + 2.0 * math.sin(alpha) ** 2
+        cd = (1 - sig) * cd_att + sig * max(cd_att, cd_flat)
+        d_roll = d_yaw = 0.0
+        # past the stall the restoring moment stops growing with alpha: it follows the bounded
+        # flat-plate normal force (sin alpha), not the attached-flow straight line
+        cm_stall = am.cm_alpha * ((1 - sig) * alpha + sig * math.sin(alpha))
+        cl_log = cl
+    cm = am.cm0 + cm_stall + am.cm_q * qh + am.cm_alpha_dot * adh + dc("cm")
     cy = am.cy_beta * beta + am.cy_p * ph + am.cy_r * rh + dc("cy")
-    croll = am.croll_beta * beta + am.croll_p * ph + am.croll_r * rh + dc("croll")
-    cn = am.cn_beta * beta + am.cn_p * ph + am.cn_r * rh + dc("cn")
+    croll = am.croll_beta * beta + am.croll_p * ph + am.croll_r * rh + dc("croll") + d_roll
+    cn = am.cn_beta * beta + am.cn_p * ph + am.cn_r * rh + dc("cn") + d_yaw
 
     qbar_s = 0.5 * am.rho * vt * vt * am.s
     # drag along -V, lift perpendicular to V in the body x-z plane, side force along y
     vx, vy, vz = u / vt, v / vt, w / vt
     lx, lz = math.sin(alpha), -math.cos(alpha)
     thrust = max(0.0, min(1.0, throttle)) * min(am.static_thrust_n, am.thrust_power_w / vt)
-    fx = qbar_s * (-cd * vx + cl * lx) + thrust
-    fy = qbar_s * (-cd * vy + cy)
-    fz = qbar_s * (-cd * vz + cl * lz)
-    mom = (qbar_s * am.b * croll, qbar_s * am.c * cm, qbar_s * am.b * cn)
-    return Aero(vt, alpha, beta, cl, cd, cm, thrust, (fx, fy, fz), mom, sig)
+    fx = qbar_s * (-cd * vx + cl * lx + extra_f[0]) + thrust
+    fy = qbar_s * (-cd * vy + cy + extra_f[1])
+    fz = qbar_s * (-cd * vz + cl * lz + extra_f[2])
+    mom = (
+        qbar_s * (am.b * croll + extra_m[0]),
+        qbar_s * (am.c * cm + extra_m[1]),
+        qbar_s * (am.b * cn + extra_m[2]),
+    )
+    cm_log = cm + extra_m[1] / am.c
+    return Aero(vt, alpha, beta, cl_log, cd, cm_log, thrust, (fx, fy, fz), mom, sig)
 
 
 ALPHA_DOT_ITERATIONS = 3
@@ -553,6 +812,8 @@ class Input:
         raise ValueError(f"unknown input kind {self.kind!r}")
 
 
+SPIN_HOLD_S = 4.0  # pro-spin controls held this long in the "spin" manoeuvre
+
 MANEUVERS: dict[str, list[Input]] = {
     "none": [],
     "elevator-doublet": [Input("elevator", "doublet", 3.0, 1.0, 0.3)],
@@ -563,6 +824,12 @@ MANEUVERS: dict[str, list[Input]] = {
     "rudder-doublet": [Input("rudder", "doublet", 8.0, 1.0, 0.5)],
     "throttle-step": [Input("throttle", "step", 0.2, 1.0)],
     "stall": [Input("elevator", "pulse", -12.0, 1.0, 4.0), Input("throttle", "pulse", -1.0, 1.0, 6.0)],
+    # full up elevator and full rudder for 4 s, power off, then hands off
+    "spin": [
+        Input("elevator", "pulse", -25.0, 1.0, SPIN_HOLD_S),
+        Input("rudder", "pulse", 25.0, 1.0, SPIN_HOLD_S),
+        Input("throttle", "pulse", -1.0, 1.0, SPIN_HOLD_S + 6.0),
+    ],
 }
 
 
@@ -1026,13 +1293,47 @@ def gust_response(am: AeroModel, v: float, u: float, alt_m: float = 150.0) -> di
     }
 
 
+def spin_entry(am: AeroModel, v: float, alt_m: float = 300.0) -> dict:
+    """Fly the "spin" manoeuvre (full up elevator and rudder, power off, held SPIN_HOLD_S, then
+    hands off) and report how far it went: turns of heading, peak rates, bank, height lost and
+    how long after release the aircraft was flying again (below the stall, every rate under 30
+    deg/s, held for a second; None if not within 10 s). An entry only: the fins and fuselage
+    stay linear, so a developed or flat spin is not predicted."""
+    r = simulate(am, v, 1.0 + SPIN_HOLD_S + 10.0, MANEUVERS["spin"], alt_m=alt_m, log_every=0.05)
+    s, t = r.series, r.t
+    dt = t[1] - t[0]
+    release = 1.0 + SPIN_HOLD_S
+    heading = sum(x for ti, x in zip(t, s["r"], strict=True) if 1.0 <= ti < release) * dt
+    stall_deg = math.degrees(am.alpha_stall)
+    recovered, calm = None, 0.0
+    for i, ti in enumerate(t):
+        if ti < release:
+            continue
+        flying = abs(s["alpha"][i]) < stall_deg and max(abs(s["p"][i]), abs(s["q"][i]), abs(s["r"][i])) < 30.0
+        calm = calm + dt if flying else 0.0
+        if calm >= 1.0:
+            recovered = round(ti - 1.0 - release, 2)
+            break
+    return {
+        "rudder": "rudder" in am.control,
+        "turns": round(abs(heading) / 360.0, 2),
+        "max_yaw_rate_dps": round(max(abs(x) for x in s["r"]), 1),
+        "max_roll_rate_dps": round(max(abs(x) for x in s["p"]), 1),
+        "max_bank_deg": round(max(abs(x) for x in s["phi"]), 1),
+        "max_alpha_deg": round(max(s["alpha"]), 1),
+        "height_lost_m": round(s["alt"][0] - min(s["alt"]), 1),
+        "recovered_s": recovered,
+        "events": r.events,
+    }
+
+
 def flight_test(
     model: Model, alt_m: float = 0.0, v: float | None = None, turbulence: str = "moderate", seed: int = 1
 ) -> dict:
     """The full card: aero model, trim, envelope, linear modes and handling qualities, and the
     standard manoeuvres flown in the nonlinear simulation, hands off (elevator doublet, phugoid,
-    aileron and rudder doublets, a stall entry and release), and a minute in turbulence with the
-    attitude-hold autopilot on."""
+    aileron and rudder doublets, a stall entry and release), a minute in turbulence with the
+    attitude-hold autopilot on, two discrete gusts and a spin entry."""
     am = aero_model(model, alt_m)
     v = v or am.v_trim
     tr = trim(am, v)
@@ -1058,6 +1359,7 @@ def flight_test(
     runs[f"turbulence-{turbulence}"] = {"summary": gust, "events": r.events}
     # discrete gusts: a light one (linear range) and the CS-23 rough-air gust (30 ft/s)
     gusts = [gust_response(am, v, u, alt_m + 150.0) for u in (2.0, 9.14)]
+    spin = spin_entry(am, v, alt_m + 300.0)
     modes = {k: lin[k] for k in ("short_period", "phugoid", "dutch_roll", "roll", "spiral")}
     return {
         "model": f"{model.codename} rev {model.revision}",
@@ -1071,6 +1373,7 @@ def flight_test(
         "worst_level": max(h["level"] for h in hq if h["rated"]),
         "runs": runs,
         "gusts": gusts,
+        "spin": spin,
     }
 
 
@@ -1108,6 +1411,21 @@ def card_lines(card: dict) -> list[str]:
             f"    {gr['u_mps']:4.1f} m/s at {gr['v']:4.1f} m/s   n {gr['n_sim_g']:.2f} g simulated, "
             f"{gr['n_pratt_g']:.2f} g Pratt ({gr['ratio']:.2f}x)  alpha max {gr['max_alpha_deg']:.1f}"
             + ("  STALLED" if gr["stalled"] else "")
+        )
+    sp = card.get("spin")
+    if sp:
+        lines.append("  spin entry (full up and rudder 4 s, power off, then hands off; entry only)")
+        if not sp["rudder"]:
+            lines.append("    no rudder: no yaw to start a spin")
+        rec = (
+            f"flying again {sp['recovered_s']:.1f} s after release"
+            if sp["recovered_s"] is not None
+            else "NOT RECOVERED in 10 s"
+        )
+        lines.append(
+            f"    {sp['turns']:.2f} turns  yaw {sp['max_yaw_rate_dps']:.0f} deg/s  "
+            f"roll {sp['max_roll_rate_dps']:.0f} deg/s  bank {sp['max_bank_deg']:.0f}  "
+            f"alpha max {sp['max_alpha_deg']:.0f}  lost {sp['height_lost_m']:.0f} m  {rec}"
         )
     lines.append("  manoeuvres")
     for k, r in card["runs"].items():

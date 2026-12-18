@@ -35,6 +35,7 @@ const struct { const char *key, *label, *tip; double seconds; } kManeuvers[] = {
     {"rudder-doublet", QT_TR_NOOP("Rudder doublet"), QT_TR_NOOP("Dutch roll: yaw and roll oscillation after a rudder kick"), 12},
     {"throttle-step", QT_TR_NOOP("Throttle step"), QT_TR_NOOP("20 % more power: the aircraft climbs through a phugoid"), 30},
     {"stall", QT_TR_NOOP("Stall and release"), QT_TR_NOOP("Power off, full up elevator for 4 s, then let go: the lift break and the recovery"), 20},
+    {"spin", QT_TR_NOOP("Spin entry"), QT_TR_NOOP("Power off, full up elevator and full rudder for 4 s, then let go: wing drop, an incipient spin and the hands-off recovery"), 15},
     {"none", QT_TR_NOOP("Hands off"), QT_TR_NOOP("Trimmed and left alone (add turbulence to see the gust response)"), 30},
 };
 
@@ -139,8 +140,9 @@ FlightBench::FlightBench(QWidget *parent) : QWidget(parent) {
     status_->setWordWrap(true);
     left->body()->addWidget(status_);
     auto *about = new QLabel(tr("Rigid-body 6-DOF from this design's own vortex-lattice derivatives, drag polar, inertia and "
-                                "propulsion; lift blends to a flat plate past the stall. Not modelled: wing drop and spin, "
-                                "propeller torque and slipstream, ground effect."));
+                                "propulsion. Past the stall each wing and tail strip stalls on its own (Viterna), so wings drop "
+                                "and spins start. Not modelled: fin stall and a developed spin, the elevator's effect on tail "
+                                "stall, propeller torque and slipstream, ground effect."));
     about->setObjectName(QStringLiteral("dim"));
     about->setWordWrap(true);
     left->body()->addStretch();
@@ -386,6 +388,20 @@ void FlightBench::showCard(const QJsonObject &c) {
     }
     h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("Pratt's formula (the V-n gust check) assumes the aircraft only plunges; the simulation lets it pitch, "
                                                                 "so a light, tailless design that weathercocks into the gust takes less load, and the stall caps a large gust."));
+    const QJsonObject sp = c.value(QStringLiteral("spin")).toObject();
+    if (!sp.isEmpty()) {
+        h += QStringLiteral("<h3>%1</h3><table>").arg(tr("SPIN ENTRY · FULL UP AND RUDDER 4 S, THEN HANDS OFF"));
+        if (!sp.value(QStringLiteral("rudder")).toBool()) row(tr("rudder"), tr("none: no yaw to start a spin"), QStringLiteral("dim"));
+        row(tr("entry"), tr("%1 turns · yaw %2°/s · roll %3°/s · bank %4° · α ≤ %5°")
+                             .arg(num(sp.value(QStringLiteral("turns")).toDouble()), num(sp.value(QStringLiteral("max_yaw_rate_dps")).toDouble(), 0),
+                                  num(sp.value(QStringLiteral("max_roll_rate_dps")).toDouble(), 0), num(sp.value(QStringLiteral("max_bank_deg")).toDouble(), 0),
+                                  num(sp.value(QStringLiteral("max_alpha_deg")).toDouble(), 0)));
+        const QJsonValue rec = sp.value(QStringLiteral("recovered_s"));
+        row(tr("recovery"), rec.isDouble() ? tr("flying again %1 s after release · %2 m lost").arg(num(rec.toDouble(), 1), num(sp.value(QStringLiteral("height_lost_m")).toDouble(), 0))
+                                           : tr("not recovered within 10 s · %1 m lost").arg(num(sp.value(QStringLiteral("height_lost_m")).toDouble(), 0)),
+            rec.isDouble() ? QString() : QStringLiteral("bad"));
+        h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("An entry only: the fin and fuselage stay linear, so a developed or flat spin is not predicted."));
+    }
     h += QStringLiteral("<p class='dim'>%1</p>").arg(tr("Modes from the nonlinear model linearised about trim. The specification is written for piloted aircraft; an autopilot tolerates a mildly unstable spiral, and the control-anticipation parameter always reads high on a small airframe (frequencies grow as 1/√size)."));
     card_->setHtml(h);
     const QString line = tr("%1: handling level %2 · trims at %3 m/s · envelope %4–%5 m/s")

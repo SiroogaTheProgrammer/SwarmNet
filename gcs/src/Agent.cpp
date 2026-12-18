@@ -123,7 +123,7 @@ QJsonArray Agent::tools() {
                            "whole flight-test card: trim, level-flight envelope, dynamic modes, MIL-F-8785C handling qualities, the "
                            "standard manoeuvres, discrete gusts against Pratt, and a minute of turbulence with attitude hold.",
            QJsonObject{{"codename", prop("string", "model code name, e.g. FWX")},
-                       {"maneuver", enumProp({"elevator-doublet", "aileron-doublet", "rudder-doublet", "phugoid", "stall", "none"},
+                       {"maneuver", enumProp({"elevator-doublet", "aileron-doublet", "rudder-doublet", "phugoid", "stall", "spin", "none"},
                                              "one manoeuvre to fly (optional; omit for the full card)")},
                        {"turbulence", enumProp({"none", "light", "moderate", "severe"}, "Dryden turbulence (optional)")},
                        {"speed_mps", prop("number", "airspeed, m/s (optional; default the trim speed)")},
@@ -191,7 +191,7 @@ QString Agent::toCommand(const QString &name, const QJsonObject &a) {
         if (!QRegularExpression(QStringLiteral("^[A-Z][A-Z0-9]{1,7}$")).match(code).hasMatch()) return {};
         QString c = QStringLiteral("fly ") + code;
         static const QStringList kManeuvers{QStringLiteral("elevator-doublet"), QStringLiteral("aileron-doublet"), QStringLiteral("rudder-doublet"),
-                                            QStringLiteral("phugoid"), QStringLiteral("stall"), QStringLiteral("none")};
+                                            QStringLiteral("phugoid"), QStringLiteral("stall"), QStringLiteral("spin"), QStringLiteral("none")};
         static const QStringList kTurb{QStringLiteral("none"), QStringLiteral("light"), QStringLiteral("moderate"), QStringLiteral("severe")};
         const QString m = a.value(QStringLiteral("maneuver")).toString().trimmed().toLower();
         if (kManeuvers.contains(m)) c += QStringLiteral(" maneuver ") + m;
