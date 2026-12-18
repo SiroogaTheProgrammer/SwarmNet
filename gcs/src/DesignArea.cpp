@@ -225,6 +225,9 @@ bool DesignArea::selectAircraft(const QString &codename, int revision) {
 // The bench's aircraft changed (opened, edited and re-meshed, or a synthesis result): every
 // step follows it.
 void DesignArea::aircraftChanged() {
+    // the mission FROM BENCH took belongs to that aircraft: another one on the bench drops it,
+    // so its hidden fields (climb, load factor, pack, avionics) cannot ride along unseen
+    if (!benchMission_.isEmpty() && benchIdentity() != benchMissionOf_) setBenchMission(QString(), QString());
     craftModel_->blockSignals(true);
     craftModel_->setCurrentIndex(craftModel_->findText(cad_->code()));
     craftModel_->blockSignals(false);
@@ -1089,8 +1092,7 @@ QWidget *DesignArea::buildSynth() {
     synthStopBtn_->setEnabled(false);
     connect(synthRunBtn_, &QPushButton::clicked, this, &DesignArea::runSynth);
     synthBenchBtn_ = cmdButton(tr("FROM BENCH"), "secondary");
-    synthBenchBtn_->setToolTip(tr("Take the mission of the aircraft on the bench (its own, or what it flies today) and the "
-                                  "family it is laid out like: synthesis then redesigns it for the same job"));
+    setBenchMission(QString(), QString());  // its tooltip
     connect(synthBenchBtn_, &QPushButton::clicked, this, &DesignArea::synthFromBench);
     connect(synthStopBtn_, &QPushButton::clicked, this, &DesignArea::stopSynth);
     synthTick_.setInterval(1000);
@@ -1238,28 +1240,48 @@ void DesignArea::synthFromBench() {
     readBenchMission(QString(), toml, name, false, false);
 }
 
+QString DesignArea::benchIdentity() const {
+    return cad_->code().isEmpty() ? cad_->displayName().remove(tr(" · edited"))
+                                  : QStringLiteral("%1 rev %2").arg(cad_->code()).arg(cad_->revision());
+}
+
+void DesignArea::setBenchMission(const QString &toml, const QString &of) {
+    benchMission_ = toml;
+    benchMissionOf_ = toml.isEmpty() ? QString() : of;
+    const bool on = !benchMission_.isEmpty();
+    synthBenchBtn_->setText(on ? tr("FROM BENCH ✓") : tr("FROM BENCH"));
+    synthBenchBtn_->setToolTip(
+        on ? tr("SYNTHESIZE carries the mission of %1: the form's figures, and its climb, load factor, pack and "
+                "avionics. Another aircraft on the bench drops it; click to take it again.")
+                 .arg(benchMissionOf_)
+           : tr("Take the mission of the aircraft on the bench (its own, or what it flies today) and the family it is "
+                "laid out like: synthesis then redesigns it for the same job"));
+}
+
 void DesignArea::readBenchMission(const QString &code, const QString &toml, const QString &name, bool fromDesign,
-                                  bool quiet) {
+                                  bool quiet, std::function<void()> then) {
     {
         QStringList args{QStringLiteral("mission")};
         args << (code.isEmpty() ? QStringLiteral("--stdin") : code) << QStringLiteral("--json");
         if (fromDesign) args << QStringLiteral("--from-design");
         py::jsonInput(this, QStringLiteral("swarmnet.design"), args, toml.toUtf8(),
-                      [this, code, toml, name, fromDesign, quiet](const QJsonDocument &doc, const QString &err) {
+                      [this, code, toml, name, fromDesign, quiet, then](const QJsonDocument &doc, const QString &err) {
                           const QJsonObject d = doc.object();
                           const QJsonObject m = d.value(QStringLiteral("mission")).toObject();
                           if (m.isEmpty() && !fromDesign && err.isEmpty()) {
-                              readBenchMission(code, toml, name, true, quiet);  // no [mission]: what it flies today
+                              readBenchMission(code, toml, name, true, quiet, then);  // no [mission]: what it flies today
                               return;
                           }
                           if (!quiet) synthBenchBtn_->setEnabled(true);
                           if (m.isEmpty()) {
                               if (!quiet) synthStatus_->setText(err.isEmpty() ? tr("%1 has no mission to take.").arg(name) : err);
+                              if (then) then();
                               return;
                           }
                           // the fields the form has no place for (climb, load factor, pack Wh/kg,
                           // avionics) travel as --mission: the revision text carries its [mission]
-                          if (!quiet) benchMission_ = fromDesign ? d.value(QStringLiteral("toml")).toString() : toml;
+                          if (!quiet)
+                              setBenchMission(fromDesign ? d.value(QStringLiteral("toml")).toString() : toml, benchIdentity());
                           auto v = [&](const char *k) { return m.value(QLatin1String(k)).toDouble(); };
                           auto combo = [](QComboBox *c, const QString &val) {
                               const int i = c->findData(val);
@@ -1277,6 +1299,7 @@ void DesignArea::readBenchMission(const QString &code, const QString &toml, cons
                           synthMaxSpan_->setValue(v("max_span_m"));
                           synthMaxMass_->setValue(v("max_mass_kg"));
                           synthAlt_->setValue(v("alt_m"));
+                          if (then) then();  // e.g. the flags after --like, which win over the model's mission
                           if (quiet) return;
                           synthStatus_->setText(
                               (fromDesign ? tr("%1 has no mission: the form holds it to what it flies today. ")
@@ -1351,11 +1374,7 @@ void DesignArea::runSynth() {
     startSynthProcess(args, synthFamily_->currentText().toLower());
 }
 
-void DesignArea::runSynthArgs(const QString &cliArgs) {
-    if (synthProc_) stopSynth();
-    const QStringList extra = QProcess::splitCommand(cliArgs);
-
-    // Sync the Mission form controls to the CLI args so the UI matches the run
+void DesignArea::syncSynthForm(const QStringList &extra) {
     auto setCombo = [](QComboBox *c, const QString &val) {
         const int idx = c->findData(val);
         if (idx >= 0) c->setCurrentIndex(idx);
@@ -1376,19 +1395,33 @@ void DesignArea::runSynthArgs(const QString &cliArgs) {
         else if (tok == QStringLiteral("--max-mass")) synthMaxMass_->setValue(nextVal().toDouble());
         else if (tok == QStringLiteral("--alt")) synthAlt_->setValue(nextVal().toDouble());
         else if (tok == QStringLiteral("--starts")) synthStarts_->setValue(nextVal().toInt());
-        else if (tok == QStringLiteral("--like")) {
-            // the form shows the model's mission; the flags after it still win in the run
-            const QString code = nextVal().toUpper();
-            readBenchMission(code, QString(), code, false, true);
-        }
     }
-    benchMission_.clear();  // a run from arguments states its own mission
+}
+
+void DesignArea::runSynthArgs(const QString &cliArgs) {
+    if (synthProc_) stopSynth();
+    const QStringList extra = QProcess::splitCommand(cliArgs);
+
+    // Sync the Mission form to the arguments so the UI matches the run. With --like the form
+    // first takes that model's mission (an answer that comes later), then the flags, which win
+    // in the run too, go over it.
+    syncSynthForm(extra);
+    const qsizetype like = extra.indexOf(QStringLiteral("--like"));
+    if (like >= 0 && like + 1 < extra.size()) {
+        const QString code = extra[like + 1].toUpper();
+        readBenchMission(code, QString(), code, false, true, [this, extra] { syncSynthForm(extra); });
+    }
+    setBenchMission(QString(), QString());  // a run from arguments states its own mission
 
     QStringList args{QStringLiteral("-m"), QStringLiteral("swarmnet.design"), QStringLiteral("synth")};
     if (!extra.contains(QStringLiteral("--json"))) args << QStringLiteral("--json");
     if (!extra.contains(QStringLiteral("--progress"))) args << QStringLiteral("--progress");
     args << extra;
-    startSynthProcess(args, synthFamily_->currentText().toLower());
+    // with --like and no --family the run takes that model's family, which the form learns later
+    const QString label = like >= 0 && like + 1 < extra.size() && !extra.contains(QStringLiteral("--family"))
+                              ? tr("the family of %1").arg(extra[like + 1].toUpper())
+                              : synthFamily_->currentText().toLower();
+    startSynthProcess(args, label);
 }
 
 void DesignArea::updateSynthElapsed() {
@@ -1423,7 +1456,8 @@ void DesignArea::startSynthProcess(const QStringList &args, const QString &label
     updateSynthElapsed();
     synthPlate_->setStatus(tr("SOLVING"));
     synthPlate_->setAttention(true);
-    synthStatus_->setText(tr("Optimising %1…").arg(label));
+    synthStatus_->setText(benchMission_.isEmpty() ? tr("Optimising %1…").arg(label)
+                                                  : tr("Optimising %1 for the mission of %2…").arg(label, benchMissionOf_));
 
     auto *proc = new QProcess(this);
     synthProc_ = proc;

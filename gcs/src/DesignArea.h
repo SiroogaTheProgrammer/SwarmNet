@@ -11,6 +11,8 @@
 #include <QTimer>
 #include <QWidget>
 
+#include <functional>
+
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
@@ -85,9 +87,18 @@ private:
     // Fill the mission form from the aircraft on the bench: its [mission] (or, without one, the
     // figures it flies today) and the synthesis family its layout matches.
     void synthFromBench();
-    // `code` (a fleet model) or else `toml` (sent on stdin); `quiet` only fills the form
-    void readBenchMission(const QString &code, const QString &toml, const QString &name, bool fromDesign, bool quiet);
-    QString benchMission_;  // revision text with the [mission] FROM BENCH took; passed as --mission
+    // `code` (a fleet model) or else `toml` (sent on stdin); `quiet` only fills the form;
+    // `then` runs once the form is filled (or there was nothing to fill)
+    void readBenchMission(const QString &code, const QString &toml, const QString &name, bool fromDesign, bool quiet,
+                          std::function<void()> then = {});
+    // Set the mission form to the flags of a synth command line (`--like` is left to the caller)
+    void syncSynthForm(const QStringList &args);
+    // The aircraft on the bench as FROM BENCH names it: code and revision, or the unsaved label
+    QString benchIdentity() const;
+    // Show (or drop, with an empty name) the bench mission the next SYNTHESIZE carries
+    void setBenchMission(const QString &toml, const QString &of);
+    QString benchMission_;    // revision text with the [mission] FROM BENCH took; passed as --mission
+    QString benchMissionOf_;  // whose it is: a different aircraft on the bench drops it
     void startSynthProcess(const QStringList &args, const QString &label);
     void stopSynth();
     void updateSynthElapsed();
