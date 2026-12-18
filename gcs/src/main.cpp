@@ -57,7 +57,7 @@ int main(int argc, char *argv[]) {
     QCommandLineOption demoOpt(QStringLiteral("demo-login"), QStringLiteral("Log in from a demo-users file"), QStringLiteral("file"));
     QCommandLineOption roleOpt(QStringLiteral("role"), QStringLiteral("Demo role (commander, operator, viewer)"),
                                QStringLiteral("role"), QStringLiteral("commander"));
-    QCommandLineOption tabOpt(QStringLiteral("tab"), QStringLiteral("Open this area: 0 home, 1 design, 2 code, 3 simulate & test, 4 operations, 5 field"), QStringLiteral("n"), QStringLiteral("0"));
+    QCommandLineOption tabOpt(QStringLiteral("tab"), QStringLiteral("Open this area: 0 home, 1 design, 2 code & tests, 3 operations (simulated or real)"), QStringLiteral("n"), QStringLiteral("0"));
     QCommandLineOption shotOpt(QStringLiteral("screenshot"), QStringLiteral("Save a screenshot and quit"), QStringLiteral("png"));
     QCommandLineOption afterOpt(QStringLiteral("after"), QStringLiteral("Seconds before the screenshot"), QStringLiteral("s"), QStringLiteral("6"));
     QCommandLineOption truthOpt(QStringLiteral("truth"), QStringLiteral("Start in the simulation-truth view"));
@@ -66,7 +66,7 @@ int main(int argc, char *argv[]) {
     QCommandLineOption analyseOpt(QStringLiteral("analyse"), QStringLiteral("Open Design → Aerodynamics and analyse this model"), QStringLiteral("code"));
     QCommandLineOption synthOpt(QStringLiteral("synth"), QStringLiteral("Open Design → Synthesize and run with these CLI args"), QStringLiteral("args"));
     QCommandLineOption cadOpt(QStringLiteral("cad"), QStringLiteral("Open Design → 3D · CAD for this model"), QStringLiteral("code"));
-    QCommandLineOption designTabOpt(QStringLiteral("design-tab"), QStringLiteral("Open Design on this tab: 0 models, 1 units, 2 aerodynamics, 3 history, 4 synthesize, 5 cad, 6 balance, 7 electronics, 8 airfoils"), QStringLiteral("n"));
+    QCommandLineOption designTabOpt(QStringLiteral("design-tab"), QStringLiteral("Open Design on this tab: 0 models, 1 units, 2 aerodynamics, 3 history, 4 synthesize, 5 cad, 6 balance, 7 electronics, 8 airfoils, 9 flight test"), QStringLiteral("n"));
     QCommandLineOption airfoilOpt(QStringLiteral("airfoil"), QStringLiteral("Open Design → Airfoils with this .dat file"), QStringLiteral("file"));
     QCommandLineOption reduceMotionOpt(QStringLiteral("reduce-motion"), QStringLiteral("Disable background liquid and UI transition animations"));
     QCommandLineOption sizeOpt(QStringLiteral("size"), QStringLiteral("Window size, e.g. 1280x720 (also prints the minimum size)"), QStringLiteral("WxH"));

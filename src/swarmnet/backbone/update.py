@@ -65,10 +65,19 @@ class _Download:
 
 
 class UpdateAgent:
-    def __init__(self, bus: Bus, clock: Clock, node_id: int, version: str, release_key: bytes | None,
-                 health_probe: Callable[[], str | None], on_activate: Callable[[str], None],
-                 health_window_s: float = 20.0, status_interval_s: float = 3.0,
-                 repeat_s: float = 60.0) -> None:
+    def __init__(
+        self,
+        bus: Bus,
+        clock: Clock,
+        node_id: int,
+        version: str,
+        release_key: bytes | None,
+        health_probe: Callable[[], str | None],
+        on_activate: Callable[[str], None],
+        health_window_s: float = 20.0,
+        status_interval_s: float = 3.0,
+        repeat_s: float = 60.0,
+    ) -> None:
         self.bus, self.clock, self.node_id = bus, clock, node_id
         self.version = version
         self.release_key = release_key
@@ -89,10 +98,12 @@ class UpdateAgent:
         bus.subscribe(UPDATE_CHUNK, self._on_chunk)
 
     # ------------------------------------------------------------------ inputs
-    def _status(self, offer: UpdateOffer, state: str, missing: tuple[int, ...] = (),
-                detail: str = "") -> None:
-        st = UpdateStatus(self.clock.now(), self.node_id, offer.campaign_id, offer.version, state, missing,
-                          detail)
+    def _status(
+        self, offer: UpdateOffer, state: str, missing: tuple[int, ...] = (), detail: str = ""
+    ) -> None:
+        st = UpdateStatus(
+            self.clock.now(), self.node_id, offer.campaign_id, offer.version, state, missing, detail
+        )
         self.history.append(st)
         self._latest, self._latest_since, self._last_status = st, st.stamp, st.stamp
         self.bus.publish(UPDATE_STATUS, st)
@@ -108,6 +119,7 @@ class UpdateAgent:
             self._status(o, "rejected", detail="no release key provisioned")
             return
         from .comms.security import verify_release
+
         manifest = release_manifest(o.campaign_id, o.version, o.size, o.sha256)
         if not verify_release(self.release_key, o.signature, manifest):
             self._status(o, "rejected", detail="bad release signature")
@@ -179,10 +191,17 @@ class UpdateAgent:
                 self._status(offer, "healthy")
         if self._dl is not None and now - self._last_status >= self.status_interval_s:
             self._status(self._dl.offer, "downloading", self._missing())
-        elif (self._latest is not None and now - self._last_status >= self.status_interval_s
-              and now - self._latest_since <= self.repeat_s):
+        elif (
+            self._latest is not None
+            and now - self._last_status >= self.status_interval_s
+            and now - self._latest_since <= self.repeat_s
+        ):
             # the mesh is lossy and the ground waits on these: repeat the latest state for a while
             self._last_status = now
             old = self._latest
-            self.bus.publish(UPDATE_STATUS, UpdateStatus(now, self.node_id, old.campaign_id, old.version,
-                                                         old.state, old.missing, old.detail))
+            self.bus.publish(
+                UPDATE_STATUS,
+                UpdateStatus(
+                    now, self.node_id, old.campaign_id, old.version, old.state, old.missing, old.detail
+                ),
+            )

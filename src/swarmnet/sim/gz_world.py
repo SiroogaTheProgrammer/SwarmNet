@@ -28,10 +28,10 @@ import sys
 import zlib
 from pathlib import Path
 
-SIZE_M = 800          # terrain is SIZE_M x SIZE_M metres
-RES_M = 1.0           # metres per texture pixel
-CAMERA_PX = 48        # downward camera resolution (square)
-CAMERA_HFOV = 1.2     # rad: ~55 m footprint at 40 m height
+SIZE_M = 800  # terrain is SIZE_M x SIZE_M metres
+RES_M = 1.0  # metres per texture pixel
+CAMERA_PX = 48  # downward camera resolution (square)
+CAMERA_HFOV = 1.2  # rad: ~55 m footprint at 40 m height
 LAKE = (150.0, -250.0, 330.0, -60.0)  # x0, y0, x1, y1 in metres (east, north) from the centre
 
 
@@ -85,8 +85,12 @@ def png_bytes(img: list[list[float]]) -> bytes:
         crc = struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
         return struct.pack(">I", len(data)) + kind + data + crc
 
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, 6))
+        + chunk(b"IEND", b"")
+    )
     return png
 
 
@@ -189,22 +193,30 @@ def generate(out: Path, seed: int = 7) -> dict:
     tex_dir = out / "models" / "swarmnet_terrain" / "materials" / "textures"
     tex_dir.mkdir(parents=True, exist_ok=True)
     write_png(tex_dir / "terrain.png", img)
-    (out / "models" / "swarmnet_terrain" / "model.sdf").write_text(TERRAIN_SDF.format(size=SIZE_M),
-                                                                   encoding="utf-8")
+    (out / "models" / "swarmnet_terrain" / "model.sdf").write_text(
+        TERRAIN_SDF.format(size=SIZE_M), encoding="utf-8"
+    )
     (out / "models" / "swarmnet_terrain" / "model.config").write_text(
-        MODEL_CONFIG.format(name="swarmnet_terrain", desc="SwarmNet procedural terrain"), encoding="utf-8")
+        MODEL_CONFIG.format(name="swarmnet_terrain", desc="SwarmNet procedural terrain"), encoding="utf-8"
+    )
     mdir = out / "models" / "swarmnet_x500_down"
     mdir.mkdir(parents=True, exist_ok=True)
     (mdir / "model.sdf").write_text(MODEL_SDF.format(hfov=CAMERA_HFOV, px=CAMERA_PX), encoding="utf-8")
-    (mdir / "model.config").write_text(MODEL_CONFIG.format(name="swarmnet_x500_down",
-                                                           desc="x500 with a downward camera"),
-                                       encoding="utf-8")
+    (mdir / "model.config").write_text(
+        MODEL_CONFIG.format(name="swarmnet_x500_down", desc="x500 with a downward camera"), encoding="utf-8"
+    )
     (out / "worlds").mkdir(parents=True, exist_ok=True)
     (out / "worlds" / "swarmnet.sdf").write_text(WORLD_SDF, encoding="utf-8")
     season = random.Random(seed * 101 + 9)  # the reference map: another season, other light
     ref = [[round(0.85 * v + 0.08 + season.gauss(0, 0.02), 4) for v in row] for row in img]
-    meta = {"origin": [-SIZE_M / 2, -SIZE_M / 2], "res_m": RES_M, "camera_px": CAMERA_PX,
-            "camera_hfov": CAMERA_HFOV, "lake": LAKE, "data": ref}
+    meta = {
+        "origin": [-SIZE_M / 2, -SIZE_M / 2],
+        "res_m": RES_M,
+        "camera_px": CAMERA_PX,
+        "camera_hfov": CAMERA_HFOV,
+        "lake": LAKE,
+        "data": ref,
+    }
     (out / "reference.json").write_text(json.dumps(meta, separators=(",", ":")), encoding="utf-8")
     return meta
 
@@ -221,4 +233,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

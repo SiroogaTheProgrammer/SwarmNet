@@ -15,8 +15,18 @@ from typing import Any
 
 from swarmnet.contracts import Sector, Vec3
 
-_VEC_KEYS = {"position", "launch", "min", "max", "drag_mps", "ground_station", "area_min", "area_max",
-             "wind_mps", "offset"}
+_VEC_KEYS = {
+    "position",
+    "launch",
+    "min",
+    "max",
+    "drag_mps",
+    "ground_station",
+    "area_min",
+    "area_max",
+    "wind_mps",
+    "offset",
+}
 
 
 @dataclass(frozen=True)
@@ -282,11 +292,21 @@ def load_swarm(path: str | Path) -> SwarmScenario:
     path = Path(path)
     raw = dict(tomllib.loads(path.read_text(encoding="utf-8")))
     if raw.pop("type", None) != "swarm":
-        raise ValueError(f"{path.name}: not a swarm scenario (missing type = \"swarm\")")
+        raise ValueError(f'{path.name}: not a swarm scenario (missing type = "swarm")')
     kw: dict[str, Any] = {}
-    lists = {"drones": DroneSpec, "terrain": Zone, "jammers": Jammer, "spoofers": Spoofer,
-             "intruders": Intruder, "failures": Failure, "attackers": Attacker, "operator": OperatorAction,
-             "liars": Liar, "emitters": EmitterSpec, "campaigns": CampaignSpec}
+    lists = {
+        "drones": DroneSpec,
+        "terrain": Zone,
+        "jammers": Jammer,
+        "spoofers": Spoofer,
+        "intruders": Intruder,
+        "failures": Failure,
+        "attackers": Attacker,
+        "operator": OperatorAction,
+        "liars": Liar,
+        "emitters": EmitterSpec,
+        "campaigns": CampaignSpec,
+    }
     exts: dict[str, list] = {"drone": [], "ground": []}
     for key, value in raw.items():
         if key in lists:
@@ -299,8 +319,10 @@ def load_swarm(path: str | Path) -> SwarmScenario:
             for i, e in enumerate(value):
                 where = e.get("where", "drone")
                 if where not in exts or "spec" not in e or set(e) - {"spec", "where", "config", "isolated"}:
-                    raise ValueError(f"{path.name} extensions[{i}]: need spec, where = drone|ground, "
-                                     "config, optional isolated = true")
+                    raise ValueError(
+                        f"{path.name} extensions[{i}]: need spec, where = drone|ground, "
+                        "config, optional isolated = true"
+                    )
                 opts = {"isolated": bool(e.get("isolated"))}
                 exts[where].append((e["spec"], dict(e.get("config", {})), opts))
         elif key == "fleet":

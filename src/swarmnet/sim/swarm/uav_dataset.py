@@ -52,9 +52,16 @@ def sequence(rng: random.Random, label: int, mode: str = "pixels", frames: int =
         bird = None
     else:
         r = rng.uniform(30, 800)
-        bird = Bird(Vec3(r * math.cos(a), r * math.sin(a), 60 + rng.uniform(-15, 25)),
-                    rng.uniform(-math.pi, math.pi), rng.uniform(6, 14), rng.uniform(0.3, 1.0),
-                    rng.uniform(0.15, 0.3), rng.uniform(3, 8), rng.uniform(0, 6.28), 1e9)
+        bird = Bird(
+            Vec3(r * math.cos(a), r * math.sin(a), 60 + rng.uniform(-15, 25)),
+            rng.uniform(-math.pi, math.pi),
+            rng.uniform(6, 14),
+            rng.uniform(0.3, 1.0),
+            rng.uniform(0.15, 0.3),
+            rng.uniform(3, 8),
+            rng.uniform(0, 6.28),
+            1e9,
+        )
     out: list[Frame] = []
     t = rng.uniform(0, 100)
     for _ in range(frames):
@@ -65,12 +72,16 @@ def sequence(rng: random.Random, label: int, mode: str = "pixels", frames: int =
                 if t >= turn_at:
                     heading += math.pi / 2
                     turn_at = math.inf
-                pos = Vec3(pos.x + speed * math.cos(heading) * sub,
-                           pos.y + speed * math.sin(heading) * sub, pos.z)
+                pos = Vec3(
+                    pos.x + speed * math.cos(heading) * sub, pos.y + speed * math.sin(heading) * sub, pos.z
+                )
             else:
                 bird.heading += rng.gauss(0, math.radians(25) * math.sqrt(sub))
-                bird.pos = Vec3(bird.pos.x + bird.speed * math.cos(bird.heading) * sub,
-                                bird.pos.y + bird.speed * math.sin(bird.heading) * sub, bird.pos.z)
+                bird.pos = Vec3(
+                    bird.pos.x + bird.speed * math.cos(bird.heading) * sub,
+                    bird.pos.y + bird.speed * math.sin(bird.heading) * sub,
+                    bird.pos.z,
+                )
             t += sub
         app = drone_appearance(pos, obs, ifov) if bird is None else bird.appearance(obs, t, ifov)
         pixels = render_chip(rng, app)

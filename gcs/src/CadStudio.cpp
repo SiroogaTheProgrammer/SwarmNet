@@ -1,4 +1,5 @@
 #include "CadStudio.h"
+#include "FlightPose.h"
 #include <QSet>
 
 #include "Plate.h"
@@ -9,6 +10,7 @@
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QDate>
+#include <QDateTime>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -25,8 +27,10 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QQuaternion>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSlider>
 #include <QSplitter>
 #include <QTextBrowser>
@@ -166,7 +170,7 @@ CadStudio::CadStudio(QWidget *parent) : QWidget(parent) {
     pick->addWidget(model_, 1);
     pick->addWidget(rev_);
     left->body()->addLayout(pick);
-    auto *scroll = new QScrollArea;
+    auto *scroll = editorScroll_ = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     auto *holder = new QWidget;
@@ -362,6 +366,11 @@ CadStudio::CadStudio(QWidget *parent) : QWidget(parent) {
         if (!code_.isEmpty()) open(code_, rev_->currentData().toInt());
     });
     connect(reset_, &QPushButton::clicked, this, [this] {
+        configNotes_.clear();
+        if (original_ != pristine_) {
+            adoptText(pristine_, false);
+            return;
+        }
         loading_ = true;
         for (Edit &e : edits_) {
             if (e.spin) e.spin->setValue(e.initial);
@@ -415,6 +424,7 @@ void CadStudio::setModels(const QStringList &codes) {
 }
 
 void CadStudio::open(const QString &code, int revision) {
+    if (replaying()) stopReplay();
     code_ = code;
     revision_ = revision;
     label_.clear();
@@ -423,14 +433,18 @@ void CadStudio::open(const QString &code, int revision) {
     loading_ = false;
     status_->setText(tr("Loading %1…").arg(code));
     mesh_ = QJsonObject();
+    opening_ = true;
     loadModel();
 }
 
 void CadStudio::openText(const QString &toml, const QString &label) {
+    if (replaying()) stopReplay();
     code_.clear();
     revision_ = 0;
     label_ = label;
-    original_ = toml;
+    original_ = pristine_ = toml;
+    configNotes_.clear();
+    opening_ = false;
     loading_ = true;
     model_->setCurrentIndex(-1);
     rev_->clear();
@@ -465,7 +479,9 @@ void CadStudio::loadModel() {
             status_->setText(tr("cannot read %1").arg(f.fileName()));
             return;
         }
-        original_ = QString::fromUtf8(f.readAll());
+        original_ = pristine_ = QString::fromUtf8(f.readAll());
+        configNotes_.clear();
+        opening_ = false;
         // revisions of this model
         loading_ = true;
         rev_->clear();
@@ -478,6 +494,12 @@ void CadStudio::loadModel() {
         loading_ = false;
         buildEditors(m);
         setDirty(false);
+        if (pendingOp_) {
+            const auto op = std::move(pendingOp_);
+            pendingOp_ = nullptr;
+            op();  // its own re-mesh follows
+            return;
+        }
         remesh();
     });
 }
@@ -491,11 +513,19 @@ void CadStudio::buildEditors(const QJsonObject &model) {
     col->setSpacing(2);
     editorBox_->insertWidget(0, editors_);
 
-    auto section = [&](const QString &title) {
-        auto *l = new QLabel(title);
+    QLabel *heading = nullptr;
+    auto section = [&](const QString &title, QWidget *action = nullptr) {
+        auto *l = heading = new QLabel(title);
         l->setFont(ui(9.5, 600));
         l->setStyleSheet(QStringLiteral("color: %1; padding-top: 10px;").arg(kDim.name()));
-        col->addWidget(l);
+        if (action) {
+            auto *hr = new QHBoxLayout;
+            hr->addWidget(l, 1);
+            hr->addWidget(action, 0, Qt::AlignBottom);
+            col->addLayout(hr);
+        } else {
+            col->addWidget(l);
+        }
         auto *form = new QFormLayout;
         form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         form->setHorizontalSpacing(10);
@@ -522,13 +552,74 @@ void CadStudio::buildEditors(const QJsonObject &model) {
     };
 
     const QJsonArray surfaces = model.value(QStringLiteral("surfaces")).toArray();
+    const bool winged = !surfaces.isEmpty() && model.value(QStringLiteral("type")).toString() != QStringLiteral("multirotor");
+    if (winged) {
+        // the configuration: add a surface sized by the textbook tail volumes, size the tails
+        auto *form = section(tr("Configuration"));
+        auto *row = new QHBoxLayout;
+        row->setSpacing(4);
+        auto *addBtn = button(tr("Add surface"), "secondary");
+        auto *addMenu = new QMenu(addBtn);
+        const std::pair<const char *, QString> kinds[] = {
+            {QT_TR_NOOP("Stabiliser (horizontal tail)"), QStringLiteral("htail")},
+            {QT_TR_NOOP("Fin (vertical tail)"), QStringLiteral("fin")},
+            {QT_TR_NOOP("V-tail (in place of stab and fin)"), QStringLiteral("vtail")},
+            {QT_TR_NOOP("Canard"), QStringLiteral("canard")},
+            {QT_TR_NOOP("Winglets"), QStringLiteral("winglets")},
+        };
+        for (const auto &[label, kind] : kinds)
+            addMenu->addAction(tr(label), this, [this, kind] { configure({QStringLiteral("--add"), kind}, tr("Adding a %1…").arg(kind)); });
+        addBtn->setMenu(addMenu);
+        addBtn->setToolTip(tr("Sized for the textbook tail volumes against this wing, with an estimated mass (weigh it)"));
+        auto *sizeBtn = button(tr("Size tails"), "secondary");
+        auto *sizeMenu = new QMenu(sizeBtn);
+        sizeMenu->addAction(tr("To the textbook volumes (V_h 0.45, V_v 0.035)"), this, [this] {
+            configure({QStringLiteral("--vh"), QStringLiteral("0.45"), QStringLiteral("--vv"), QStringLiteral("0.035")}, tr("Sizing the tails…"));
+        });
+        for (int pct : {8, 10, 15})
+            sizeMenu->addAction(tr("Stab for a %1 % static margin").arg(pct), this, [this, pct] {
+                configure({QStringLiteral("--margin"), QString::number(pct)}, tr("Sizing the stab through the vortex lattice…"));
+            });
+        sizeBtn->setMenu(sizeMenu);
+        // tune: the synthesis optimiser on this design (span, chord, stab, battery station)
+        auto *tuneBtn = button(tr("Tune"), "secondary");
+        auto *tuneMenu = new QMenu(tuneBtn);
+        const std::pair<const char *, QString> goals[] = {
+            {QT_TR_NOOP("For endurance"), QStringLiteral("endurance")},
+            {QT_TR_NOOP("For range"), QStringLiteral("range")},
+            {QT_TR_NOOP("For best glide (L/D)"), QStringLiteral("glide")},
+            {QT_TR_NOOP("For the lowest stall speed"), QStringLiteral("stall")},
+        };
+        for (const auto &[label, goal] : goals)
+            tuneMenu->addAction(tr(label), this, [this, goal] {
+                configure({QStringLiteral("tune"), QStringLiteral("--objective"), goal}, tr("Tuning for %1 through the vortex lattice (about a minute at most)…").arg(goal));
+            });
+        tuneBtn->setMenu(tuneMenu);
+        tuneBtn->setToolTip(tr("Optimise wing span and chord, stab area and battery station for one figure, "
+                               "keeping a 5–15 % static margin, today's stall speed and half the weathercock stability"));
+        row->addWidget(addBtn);
+        row->addWidget(sizeBtn);
+        row->addStretch();
+        form->addRow(row);
+        auto *row2 = new QHBoxLayout;
+        row2->setSpacing(4);
+        row2->addWidget(tuneBtn);
+        row2->addStretch();
+        form->addRow(row2);
+    }
     for (int i = 0; i < surfaces.size(); ++i) {
         const QJsonObject s = surfaces[i].toObject();
         const bool vertical = s.value(QStringLiteral("vertical")).toBool();
         const QString role = s.value(QStringLiteral("role")).toString();
         QString title = s.value(QStringLiteral("name")).toString();
         if (!title.isEmpty()) title[0] = title[0].toUpper();
-        auto *form = section(title);
+        QPushButton *rm = nullptr;
+        if (winged && !(role == QStringLiteral("wing") && i == 0)) {
+            rm = button(tr("Remove"), "secondary");
+            rm->setToolTip(tr("Remove %1 and its estimated mass").arg(s.value(QStringLiteral("name")).toString()));
+            connect(rm, &QPushButton::clicked, this, [this, i, title] { configure({QStringLiteral("--remove"), QString::number(i + 1)}, tr("Removing %1…").arg(title)); });
+        }
+        auto *form = section(title, rm);
         const QString h = QStringLiteral("[[surface]]");
         auto v = [&](const char *k) { return s.value(QLatin1String(k)).toDouble(); };
         spin(form, vertical ? tr("Height") : tr("Span"), h, i, QStringLiteral("span"), v("span"), 0.02, 6, 0.01, 3, tr(" m"));
@@ -561,10 +652,105 @@ void CadStudio::buildEditors(const QJsonObject &model) {
         spin(form, tr("Width"), h, 0, QStringLiteral("width"), fus.value(QStringLiteral("width")).toDouble(), 0.01, 1, 0.005, 3, tr(" m"));
         spin(form, tr("Nose x"), h, 0, QStringLiteral("x"), fus.value(QStringLiteral("x")).toDouble(), -2, 2, 0.005, 3, tr(" m"));
     }
+    const QJsonArray discs = model.value(QStringLiteral("discs")).toArray();
+    if (!discs.isEmpty()) {
+        // where the analyses put the prop (stated, or worked out from the motor); an edit states it
+        const QJsonObject d = discs[0].toObject();
+        const QJsonObject pr = model.value(QStringLiteral("propulsion")).toObject();
+        auto *form = section(discs.size() > 1 ? tr("Propulsion (%1 props)").arg(discs.size()) : tr("Propulsion"));
+        const QString h = QStringLiteral("[propulsion]");
+        auto v = [&](const QJsonObject &o, const char *k) { return o.value(QLatin1String(k)).toDouble(); };
+        spin(form, tr("Prop station x"), h, 0, QStringLiteral("x"), v(d, "x"), -2, 5, 0.005, 3, tr(" m"));
+        spin(form, tr("Prop height z"), h, 0, QStringLiteral("z"), v(d, "z"), -1, 1, 0.005, 3, tr(" m"));
+        spin(form, tr("Prop diameter"), h, 0, QStringLiteral("diameter_m"), v(d, "diameter") * 1000, 50, 1500, 5, 0, tr(" mm"));
+        edits_.last().scale = 1000;
+        spin(form, tr("Down thrust"), h, 0, QStringLiteral("down_thrust_deg"), v(pr, "down_thrust_deg"), -10, 10, 0.5, 1, tr("°"));
+        spin(form, tr("Right thrust"), h, 0, QStringLiteral("right_thrust_deg"), v(pr, "right_thrust_deg"), -10, 10, 0.5, 1, tr("°"));
+        spin(form, tr("Static thrust"), h, 0, QStringLiteral("static_thrust_n"), v(pr, "static_thrust_n"), 0.1, 500, 0.5, 1, tr(" N"));
+        spin(form, tr("Max power"), h, 0, QStringLiteral("max_power_w"), v(pr, "max_power_w"), 1, 20000, 10, 0, tr(" W"));
+    }
     const QJsonObject bat = model.value(QStringLiteral("battery")).toObject();
     if (!bat.isEmpty()) {
         auto *form = section(tr("Battery (moves the CG)"));
         spin(form, tr("Station x"), QStringLiteral("[battery]"), 0, QStringLiteral("x"), bat.value(QStringLiteral("x")).toDouble(), -2, 5, 0.005, 3, tr(" m"));
+    }
+    if (winged) {
+        // the mission it is for ([mission], design/requirements.py): checked under the analysis,
+        // held as constraints by Tune
+        const QJsonObject mis = model.value(QStringLiteral("mission")).toObject();
+        if (mis.isEmpty()) {
+            auto *form = section(tr("Mission"));
+            auto *hold = button(tr("Hold it to today's figures"), "secondary");
+            hold->setToolTip(tr("Record a mission (endurance, stall speed, span, climb, payload) that this design meets "
+                                "today: the analysis then checks every edit against it and Tune keeps to it"));
+            connect(hold, &QPushButton::clicked, this, [this] {
+                configure({QStringLiteral("mission"), QStringLiteral("--from-design")}, tr("Setting the mission…"));
+            });
+            auto *row = new QHBoxLayout;
+            row->addWidget(hold);
+            row->addStretch();
+            form->addRow(row);
+        } else {
+            auto *drop = button(tr("Remove"), "secondary");
+            drop->setToolTip(tr("Remove the mission from this revision"));
+            connect(drop, &QPushButton::clicked, this, [this] {
+                configure({QStringLiteral("mission"), QStringLiteral("--clear")}, tr("Removing the mission…"));
+            });
+            auto *form = section(tr("Mission (what it is for)"), drop);
+            const QString h = QStringLiteral("[mission]");
+            auto mv = [&](const char *k) { return mis.value(QLatin1String(k)).toDouble(); };
+            spin(form, tr("Payload"), h, 0, QStringLiteral("payload_kg"), mv("payload_kg"), 0, 100, 0.01, 2, tr(" kg"));
+            spin(form, tr("Endurance"), h, 0, QStringLiteral("endurance_min"), mv("endurance_min"), 0, 2000, 5, 0, tr(" min"));
+            spin(form, tr("Range"), h, 0, QStringLiteral("range_km"), mv("range_km"), 0, 5000, 1, 0, tr(" km"));
+            spin(form, tr("Cruise (0: loiter)"), h, 0, QStringLiteral("v_cruise_mps"), mv("v_cruise_mps"), 0, 100, 0.5, 1, tr(" m/s"));
+            spin(form, tr("Stall at most"), h, 0, QStringLiteral("v_stall_max_mps"), mv("v_stall_max_mps"), 3.5, 60, 0.5, 1, tr(" m/s"));
+            spin(form, tr("Span at most"), h, 0, QStringLiteral("max_span_m"), mv("max_span_m"), 0.1, 50, 0.05, 2, tr(" m"));
+            spin(form, tr("Climb"), h, 0, QStringLiteral("climb_mps"), mv("climb_mps"), 0, 50, 0.5, 1, tr(" m/s"));
+        }
+    }
+    if (winged) {
+        // landing gear: lay one out, or move the legs of the one it has
+        auto *form = section(tr("Landing gear"));
+        gearSection_ = heading;
+        auto *row = new QHBoxLayout;
+        row->setSpacing(4);
+        const std::pair<const char *, QString> kinds[] = {
+            {QT_TR_NOOP("Tricycle"), QStringLiteral("tricycle")},
+            {QT_TR_NOOP("Tail-dragger"), QStringLiteral("taildragger")},
+            {QT_TR_NOOP("None"), QStringLiteral("none")},
+        };
+        for (const auto &[label, kind] : kinds) {
+            auto *b = button(tr(label), "secondary");
+            b->setToolTip(kind == QStringLiteral("none") ? tr("Remove the landing gear: it lands on its belly")
+                                                         : tr("Lay out a %1 gear for this aircraft: tip-back, nose-over and overturn angles, "
+                                                              "prop and belly clearance, wheel sizes from its weight")
+                                                               .arg(tr(label).toLower()));
+            connect(b, &QPushButton::clicked, this, [this, kind] { layoutGear(kind); });
+            row->addWidget(b);
+        }
+        form->addRow(row);
+        const QJsonArray gear = model.value(QStringLiteral("gear")).toArray();
+        if (gear.isEmpty()) {
+            auto *l = new QLabel(tr("None: it lands on its belly. Lay one out to fly take-offs and landings on wheels."));
+            l->setObjectName(QStringLiteral("dim"));
+            l->setWordWrap(true);
+            form->addRow(l);
+        }
+        const QString h = QStringLiteral("[[gear]]");
+        for (int i = 0; i < gear.size(); ++i) {
+            const QJsonObject g = gear[i].toObject();
+            auto v = [&](const char *k) { return g.value(QLatin1String(k)).toDouble(); };
+            QString name = g.value(QStringLiteral("name")).toString();
+            if (!name.isEmpty()) name[0] = name[0].toUpper();
+            auto *l = new QLabel(name);
+            l->setObjectName(QStringLiteral("dim"));
+            form->addRow(l);
+            spin(form, tr("Station x"), h, i, QStringLiteral("x"), v("x"), -2, 5, 0.005, 3, tr(" m"));
+            spin(form, tr("Axle height z"), h, i, QStringLiteral("z"), v("z"), -2, 1, 0.005, 3, tr(" m"));
+            if (v("y") > 0) spin(form, tr("Half-track y"), h, i, QStringLiteral("y"), v("y"), 0.005, 3, 0.005, 3, tr(" m"));
+            spin(form, tr("Wheel"), h, i, QStringLiteral("wheel_m"), v("wheel_m") * 1000, 10, 400, 5, 0, tr(" mm"));
+            edits_.last().scale = 1000;
+        }
     }
     if (surfaces.isEmpty()) {
         auto *l = new QLabel(tr("No editable fields: save it from Synthesize first to edit it here."));
@@ -580,7 +766,7 @@ QString CadStudio::patched() const {
         QString value;
         if (e.spin) {
             if (std::abs(e.spin->value() - e.initial) < 1e-12) continue;
-            value = QString::number(e.spin->value(), 'g', 8);
+            value = QString::number(e.spin->value() / e.scale, 'g', 8);
             if (!value.contains(QLatin1Char('.')) && !value.contains(QLatin1Char('e'))) value += QStringLiteral(".0");
         } else if (e.combo) {
             if (e.combo->currentText() == e.initialText) continue;
@@ -607,6 +793,103 @@ void CadStudio::remesh() {
                       status_->setStyleSheet(QString());
                       showMesh(doc.object(), keep);
                   });
+}
+
+void CadStudio::adoptText(const QString &toml, bool dirty, bool showGear) {
+    original_ = toml;
+    const int req = ++request_;
+    py::jsonInput(this, QStringLiteral("swarmnet.design"), {QStringLiteral("show"), QStringLiteral("--stdin")}, toml.toUtf8(),
+                  [this, req, dirty, showGear](const QJsonDocument &doc, const QString &err) {
+                      if (req != request_) return;
+                      if (!err.isEmpty()) {
+                          status_->setText(err);
+                          return;
+                      }
+                      buildEditors(doc.object());
+                      setDirty(dirty);
+                      remesh();
+                      if (showGear)  // once the new editors are laid out: the gear's heading at the top
+                          QTimer::singleShot(0, this, [this] {
+                              if (gearSection_) editorScroll_->verticalScrollBar()->setValue(gearSection_->mapTo(editorScroll_->widget(), QPoint()).y() - 4);
+                          });
+                  });
+}
+
+void CadStudio::whenLoaded(const QString &code, int revision, std::function<void()> op) {
+    const bool here = code.isEmpty() || (code == code_ && (revision == 0 || revision == revision_));
+    pendingOp_ = nullptr;
+    if (here && !opening_ && !original_.isEmpty()) {
+        op();
+        return;
+    }
+    pendingOp_ = std::move(op);  // run when its text arrives
+    if (!here) open(code, revision);
+}
+
+void CadStudio::layoutGearFor(const QString &code, const QString &kind, int revision) {
+    whenLoaded(code, revision, [this, kind] { layoutGear(kind); });
+}
+
+void CadStudio::configureFor(const QString &code, const QStringList &args, int revision) {
+    whenLoaded(code, revision, [this, args] { configure(args, tr("Changing the configuration…")); });
+}
+
+void CadStudio::configure(const QStringList &args, const QString &busy) {
+    if (original_.isEmpty()) return;
+    const int req = ++request_;
+    status_->setText(busy);
+    // `tune ...` runs the optimiser and `mission ...` edits the [mission], instead of `configure`
+    const bool other = !args.isEmpty() && (args.first() == QStringLiteral("tune") || args.first() == QStringLiteral("mission"));
+    const QString command = other ? args.first() : QStringLiteral("configure");
+    const QStringList rest = other ? args.mid(1) : args;
+    py::jsonInput(this, QStringLiteral("swarmnet.design"), QStringList{command, QStringLiteral("--stdin"), QStringLiteral("--json")} + rest,
+                  patched().toUtf8(), [this, req](const QJsonDocument &doc, const QString &err) {
+                      if (req != request_) return;
+                      const QJsonObject o = doc.object();
+                      const QString toml = o.value(QStringLiteral("toml")).toString();
+                      QStringList notes;
+                      for (const QJsonValue &n : o.value(QStringLiteral("notes")).toArray()) notes << n.toString();
+                      if (!err.isEmpty() || toml.isEmpty()) {
+                          status_->setText(!err.isEmpty() ? err.section(QLatin1Char('\n'), -1)
+                                           : notes.isEmpty() ? tr("Nothing to change") : notes.join(QStringLiteral("; ")));
+                          status_->setStyleSheet(QStringLiteral("color: %1;").arg(kSignal.name()));
+                          return;
+                      }
+                      status_->setStyleSheet(QString());
+                      const QString verdict = o.value(QStringLiteral("certificate")).toString();
+                      if (!verdict.isEmpty()) notes << tr("optimiser: %1").arg(verdict);
+                      configNotes_ = notes.join(QStringLiteral("; "));
+                      adoptText(toml, toml != pristine_);
+                  });
+}
+
+void CadStudio::layoutGear(const QString &kind) {
+    if (original_.isEmpty()) return;
+    const int req = ++request_;
+    status_->setText(kind == QStringLiteral("none") ? tr("Removing the landing gear…") : tr("Laying out the landing gear…"));
+    py::jsonInput(this, QStringLiteral("swarmnet.design"), {QStringLiteral("gear"), QStringLiteral("--stdin"), QStringLiteral("--layout"), kind},
+                  patched().toUtf8(), [this, req](const QJsonDocument &doc, const QString &err) {
+                      if (req != request_) return;
+                      const QString toml = doc.object().value(QStringLiteral("toml")).toString();
+                      if (!err.isEmpty() || toml.isEmpty()) {
+                          status_->setText(tr("Cannot lay out the gear: %1").arg(err.isEmpty() ? tr("no result") : err));
+                          status_->setStyleSheet(QStringLiteral("color: %1;").arg(kSignal.name()));
+                          return;
+                      }
+                      status_->setStyleSheet(QString());
+                      adoptText(toml, toml != pristine_, true);
+                  });
+}
+
+QString CadStudio::displayName() const {
+    QString n = code_.isEmpty() ? (label_.isEmpty() ? tr("no aircraft") : label_ + tr(" · unsaved")) : tr("%1 rev %2").arg(code_).arg(revision_);
+    if (dirty_) n += tr(" · edited");
+    return n;
+}
+
+void CadStudio::setPickerVisible(bool on) {
+    model_->setVisible(on);
+    rev_->setVisible(on);
 }
 
 void CadStudio::showMesh(const QJsonObject &mesh, bool keepCamera) {
@@ -641,6 +924,7 @@ void CadStudio::showMesh(const QJsonObject &mesh, bool keepCamera) {
                          .arg(st.value(QStringLiteral("triangles")).toInt())
                          .arg(st.value(QStringLiteral("closed")).toBool() ? tr("all solids closed") : tr("open surfaces")));
     if (!view_->selected().isEmpty()) showPart(view_->selected());
+    emit aircraftChanged();
 }
 
 QString CadStudio::resolvePart(const QString &name) const {
@@ -665,6 +949,7 @@ void CadStudio::playActionFor(const QString &code, const QJsonObject &action) {
 }
 
 void CadStudio::playAction(const QJsonObject &action) {
+    if (replaying()) stopReplay();
     QHash<QString, double> target, throttle;
     const QJsonObject sf = action.value(QStringLiteral("surfaces")).toObject();
     for (auto it = sf.begin(); it != sf.end(); ++it) {
@@ -698,6 +983,76 @@ void CadStudio::playAction(const QJsonObject &action) {
         view_->setActuation(now, throttle);
     });
     actionAnim_->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+bool CadStudio::replaying() const { return replayTimer_ && replayTimer_->isActive(); }
+
+void CadStudio::stopReplay() {
+    if (replayTimer_) replayTimer_->stop();
+    replay_ = {};
+    view_->clearPose();
+}
+
+void CadStudio::replayFlight(const QJsonObject &run, const QString &title) {
+    const QJsonArray t = run.value(QStringLiteral("t")).toArray();
+    if (t.size() < 2 || mesh_.isEmpty()) return;
+    if (actionAnim_) actionAnim_->stop();
+    shownDefl_.clear();
+    replay_ = run;
+    replayTitle_ = title;
+    if (!replayTimer_) {
+        replayTimer_ = new QTimer(this);
+        replayTimer_->setInterval(16);
+        connect(replayTimer_, &QTimer::timeout, this, &CadStudio::replayFrame);
+    }
+    replayStartMs_ = QDateTime::currentMSecsSinceEpoch();
+    replayTimer_->start();
+    replayFrame();
+}
+
+void CadStudio::replayFrame() {
+    const QJsonArray t = replay_.value(QStringLiteral("t")).toArray();
+    if (t.size() < 2) return stopReplay();
+    const QJsonObject s = replay_.value(QStringLiteral("series")).toObject();
+    const double end = t.last().toDouble();
+    const double now = (QDateTime::currentMSecsSinceEpoch() - replayStartMs_) / 1000.0;
+    if (now > end + 2.0) return stopReplay();
+    const double at = std::min(now, end);
+    // the sample at or before `at`, and how far towards the next
+    qsizetype i = 0;
+    while (i + 2 < t.size() && t[i + 1].toDouble() <= at) ++i;
+    const double t0 = t[i].toDouble(), t1 = t[i + 1].toDouble();
+    const double f = t1 > t0 ? std::clamp((at - t0) / (t1 - t0), 0.0, 1.0) : 0.0;
+    auto val = [&](const char *key) {
+        const QJsonArray a = s.value(QLatin1String(key)).toArray();
+        if (a.size() <= i + 1) return a.isEmpty() ? 0.0 : a.last().toDouble();
+        return a[i].toDouble() + f * (a[i + 1].toDouble() - a[i].toDouble());
+    };
+    // heading relative to the start, so the model begins as it stands on the screen; the
+    // angles themselves are not interpolated across a wrap
+    const QJsonArray psi = s.value(QStringLiteral("psi")).toArray();
+    const double psi0 = psi.isEmpty() ? 0.0 : psi.first().toDouble();
+    const double yaw = psi.size() > i ? psi[f < 0.5 ? i : std::min(i + 1, psi.size() - 1)].toDouble() - psi0 : 0.0;
+    const double phi = val("phi"), theta = val("theta");
+    const QQuaternion q = flightpose::bodyToEarth(yaw, theta, phi);
+    // height: on the floor grid at rest (where a landing ends, or a take-off starts), up to a
+    // metre above it in the air
+    const QJsonArray alt = s.value(QStringLiteral("alt")).toArray();
+    const QJsonObject td = replay_.value(QStringLiteral("touchdown")).toObject();
+    const bool takeoff = !replay_.value(QStringLiteral("takeoff")).toObject().isEmpty();
+    const double ground = alt.isEmpty() ? val("alt") - 1.0
+                          : takeoff     ? alt.first().toDouble()
+                          : td.isEmpty() ? val("alt") - 1.0
+                                         : alt.last().toDouble();
+    const float lift = float(std::clamp(val("alt") - ground, 0.0, 1.0));
+    const QJsonArray cg = mesh_.value(QStringLiteral("markers")).toObject().value(QStringLiteral("cg")).toArray();
+    const QVector3D pivot = cg.size() == 3 ? QVector3D(float(cg[0].toDouble()), float(cg[1].toDouble()), float(cg[2].toDouble())) : QVector3D();
+    view_->setPose(q, pivot, lift);
+    view_->setChannels({{QStringLiteral("elevator"), val("elevator")}, {QStringLiteral("aileron"), val("aileron")}, {QStringLiteral("rudder"), val("rudder")}},
+                       val("throttle"));
+    view_->setHud(tr("%1 · %2 s · %3 m/s · height %4 m · α %5° · bank %6°")
+                      .arg(replayTitle_, QString::number(at, 'f', 1), QString::number(val("v"), 'f', 1), QString::number(val("alt"), 'f', 1),
+                           QString::number(val("alpha"), 'f', 0), QString::number(phi, 'f', 0)));
 }
 
 void CadStudio::fillParts() {
@@ -776,15 +1131,99 @@ void CadStudio::showAnalysis() {
     const double sm = a.value(QStringLiteral("static_margin")).toDouble();
     row(tr("Static margin"), num(sm * 100, 1) + QStringLiteral(" %"), sm < 0.03 ? QStringLiteral("bad") : sm > 0.25 ? QStringLiteral("warn") : QStringLiteral("ok"));
     row(tr("Neutral point"), num(a.value(QStringLiteral("x_np")).toDouble() * 1000, 0) + tr(" mm"));
+    if (a.contains(QStringLiteral("cn_beta"))) {
+        const double cnb = a.value(QStringLiteral("cn_beta")).toDouble();
+        row(tr("Weathercock Cn_β"), num(cnb, 3) + tr(" /rad"), cnb <= 0 ? QStringLiteral("bad") : QString());
+    }
+    const QJsonObject vol = a.value(QStringLiteral("volumes")).toObject();
+    if (!vol.isEmpty()) {
+        QString t = tr("H %1 · V %2").arg(num(vol.value(QStringLiteral("v_h")).toDouble(), 2), num(vol.value(QStringLiteral("v_v")).toDouble(), 3));
+        if (vol.value(QStringLiteral("v_c")).toDouble() > 0) t += tr(" · canard %1").arg(num(vol.value(QStringLiteral("v_c")).toDouble(), 2));
+        row(tr("Tail volumes"), t);
+    }
     row(tr("Stall"), num(a.value(QStringLiteral("v_stall")).toDouble(), 1) + tr(" m/s"));
     row(tr("Trim speed"), a.value(QStringLiteral("trim_v")).isDouble() ? num(a.value(QStringLiteral("trim_v")).toDouble(), 1) + tr(" m/s") : tr("does not trim"),
         a.value(QStringLiteral("trim_v")).isDouble() ? QString() : QStringLiteral("bad"));
+    if (a.value(QStringLiteral("elevator_loiter_deg")).isDouble()) {
+        const double de = a.value(QStringLiteral("elevator_loiter_deg")).toDouble();
+        row(tr("Loiter elevator"), num(de, 1) + QStringLiteral("°"), std::abs(de) > 10 ? QStringLiteral("warn") : QString());
+    }
     row(tr("Best L/D"), num(a.value(QStringLiteral("ld_max")).toDouble(), 1));
+    // the wing's spar under the lattice's span loading (design/loads.py)
+    const QJsonObject ld = a.value(QStringLiteral("loads")).toObject();
+    if (!ld.isEmpty()) {
+        const double ms = ld.value(QStringLiteral("margin")).toDouble();
+        row(tr("Spar at %1 g").arg(num(ld.value(QStringLiteral("n_limit")).toDouble(), 1)),
+            tr("%1, to %2 g").arg((ms >= 0 ? QStringLiteral("+") : QString()) + num(100 * ms, 0) + QStringLiteral(" %"),
+                                         num(ld.value(QStringLiteral("n_allowable")).toDouble(), 1)),
+            ms < 0 ? QStringLiteral("bad") : (ms < 0.25 ? QStringLiteral("warn") : QString()));
+        const double tip = ld.value(QStringLiteral("tip_deflection_limit_m")).toDouble();
+        const double semi = ld.value(QStringLiteral("semi_span_m")).toDouble();
+        // static aeroelasticity (design/aeroelastic.py): the lower of divergence and aileron reversal
+        if (ld.contains(QStringLiteral("v_clear"))) {
+            auto speed = [&](const char *k) {
+                const QJsonValue v = ld.value(QLatin1String(k));
+                return v.isDouble() ? num(v.toDouble(), 0) + tr(" m/s") : tr("none");
+            };
+            const QString bad = ld.value(QStringLiteral("aeroelastic_ok")).toBool() ? QString() : QStringLiteral("bad");
+            row(tr("Reversal · divergence"), tr("%1 · %2").arg(speed("v_reversal"), speed("v_divergence")), bad);
+            // flutter (design/flutter.py): bending-torsion, Theodorsen strips, root clamped
+            row(tr("Flutter"),
+                ld.value(QStringLiteral("flutter_hz")).isDouble()
+                    ? tr("%1 at %2 Hz").arg(speed("v_flutter"), num(ld.value(QStringLiteral("flutter_hz")).toDouble(), 0))
+                    : speed("v_flutter"),
+                bad);
+            if (ld.value(QStringLiteral("aileron_effectiveness")).isDouble()) {
+                const double eff = ld.value(QStringLiteral("aileron_effectiveness")).toDouble();
+                row(tr("Ailerons at V_C"), num(100 * eff, 0) + QStringLiteral(" %"), eff < 0.7 ? QStringLiteral("warn") : QString());
+            }
+        }
+        // and its elastic twist there, streamwise (a swept wing's bending included), in the pull-up
+        const double twist = ld.value(QStringLiteral("tip_twist_limit_deg")).toDouble();
+        row(tr("Tip deflection"),
+            tr("%1 mm (%2 %) · %3°").arg(num(tip * 1000, 0), num(semi > 0 ? 100 * tip / semi : 0, 1),
+                                        (twist >= 0 ? QStringLiteral("+") : QString()) + num(twist, 2)),
+            (semi > 0 && tip / semi > 0.1) || std::abs(twist) > 2.0 ? QStringLiteral("warn") : QString());
+    }
     row(tr("Endurance"), num(a.value(QStringLiteral("endurance_min")).toDouble(), 0) + tr(" min"));
     row(tr("Range"), num(a.value(QStringLiteral("range_km")).toDouble(), 1) + tr(" km"));
+    // the mission's requirements, met or missed (design/requirements.py)
+    const QJsonArray req = a.value(QStringLiteral("mission")).toArray();
+    if (!req.isEmpty()) {
+        int met = 0;
+        for (const QJsonValue &v : req) met += v.toObject().value(QStringLiteral("ok")).toBool() ? 1 : 0;
+        row(tr("Mission"), tr("%1 of %2 met").arg(met).arg(req.size()), met == req.size() ? QStringLiteral("ok") : QStringLiteral("bad"));
+        for (const QJsonValue &v : req) {
+            const QJsonObject r = v.toObject();
+            const QString unit = QLatin1Char(' ') + r.value(QStringLiteral("unit")).toString();
+            const QString have = r.value(QStringLiteral("have")).isDouble() ? num(r.value(QStringLiteral("have")).toDouble(), 2) : tr("n/a");
+            row(QStringLiteral("  ") + r.value(QStringLiteral("name")).toString(),
+                tr("%1 (need %2)").arg(have + unit, num(r.value(QStringLiteral("need")).toDouble(), 2) + unit),
+                r.value(QStringLiteral("ok")).toBool() ? QString() : QStringLiteral("bad"));
+        }
+    }
     h += QStringLiteral("<tr><td colspan=2 class='dim' style='padding-top:10px'>Geometry</td></tr>");
     row(tr("Wetted area"), num(st.value(QStringLiteral("wetted_area_m2")).toDouble(), 3) + tr(" m²"));
     row(tr("Enclosed volume"), num(st.value(QStringLiteral("enclosed_volume_m3")).toDouble() * 1000, 2) + tr(" L"));
+    QString gearNotes;
+    const QJsonObject g = a.value(QStringLiteral("gear")).toObject();
+    if (!g.isEmpty()) {
+        const bool tri = g.value(QStringLiteral("kind")).toString() == QStringLiteral("tricycle");
+        auto d = [&](const char *k) { return g.value(QLatin1String(k)).toDouble(); };
+        h += QStringLiteral("<tr><td colspan=2 class='dim' style='padding-top:10px'>%1</td></tr>").arg(tri ? tr("Landing gear · tricycle") : tr("Landing gear · tail-dragger"));
+        row(tri ? tr("Nose wheel load") : tr("Tail wheel load"), num(d("single_share") * 100, 0) + QStringLiteral(" %"));
+        row(tri ? tr("Tip-back angle") : tr("CG behind mains"), num(d("cg_angle_deg"), 0) + QStringLiteral("°"));
+        row(tr("Overturn angle"), num(d("overturn_deg"), 0) + QStringLiteral("°"), d("overturn_deg") > 63 ? QStringLiteral("bad") : QString());
+        row(tr("Prop clearance"), num(d("prop_clear_m") * 1000, 0) + tr(" mm"), d("prop_clear_m") <= 0 ? QStringLiteral("bad") : QString());
+        if (tri) row(tr("Tail strikes at"), num(d("tail_strike_deg"), 0) + QStringLiteral("°"));
+        else row(tr("Prop, tail up"), num(d("prop_clear_tail_up_m") * 1000, 0) + tr(" mm"), d("prop_clear_tail_up_m") <= 0 ? QStringLiteral("bad") : QString());
+        row(tr("Wheel drag area"), num(a.value(QStringLiteral("gear_cda_m2")).toDouble() * 1e4, 0) + tr(" cm²"));
+        for (const QJsonValue &fv : g.value(QStringLiteral("findings")).toArray()) {
+            const QJsonArray f = fv.toArray();
+            gearNotes += QStringLiteral("<p class='%1'>%2</p>").arg(f.at(0).toString() == QStringLiteral("error") ? QStringLiteral("bad") : QStringLiteral("warn"),
+                                                                 esc(tr("Landing gear: %1").arg(f.at(1).toString())));
+        }
+    }
     const QJsonObject hz = mesh_.value(QStringLiteral("harness")).toObject();
     QString wiringNotes;
     if (!hz.isEmpty()) {
@@ -808,7 +1247,8 @@ void CadStudio::showAnalysis() {
         }
     }
     h += QStringLiteral("</table>");
-    h += wiringNotes;
+    h += gearNotes + wiringNotes;
+    if (!configNotes_.isEmpty()) h += QStringLiteral("<p class='dim'>%1</p>").arg(esc(configNotes_));
     for (const QJsonValue &w : a.value(QStringLiteral("warnings")).toArray()) h += QStringLiteral("<p class='warn'>%1</p>").arg(esc(w.toString()));
     for (const QJsonValue &w : mesh_.value(QStringLiteral("fit")).toArray()) h += QStringLiteral("<p class='warn'>■ %1</p>").arg(esc(w.toString()));
     for (const QJsonValue &fv : mesh_.value(QStringLiteral("findings")).toArray())

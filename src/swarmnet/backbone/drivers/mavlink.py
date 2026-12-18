@@ -38,22 +38,42 @@ def _d(msg_id: int, fmt: str, fields: str, crc_extra: int) -> MsgDef:
 
 MESSAGES: dict[str, MsgDef] = {
     "HEARTBEAT": _d(0, "IBBBBB", "custom_mode type autopilot base_mode system_status mavlink_version", 50),
-    "SYS_STATUS": _d(1, "IIIHHhHHHHHHb", "present enabled health load voltage_battery current_battery "
-                     "drop_rate_comm errors_comm errors_count1 errors_count2 errors_count3 errors_count4 "
-                     "battery_remaining", 124),
+    "SYS_STATUS": _d(
+        1,
+        "IIIHHhHHHHHHb",
+        "present enabled health load voltage_battery current_battery "
+        "drop_rate_comm errors_comm errors_count1 errors_count2 errors_count3 errors_count4 "
+        "battery_remaining",
+        124,
+    ),
     "PARAM_SET": _d(23, "fBB16sB", "param_value target_system target_component param_id param_type", 168),
-    "GPS_RAW_INT": _d(24, "QiiiHHHHBB",
-                      "time_usec lat lon alt eph epv vel cog fix_type satellites_visible", 24),
+    "GPS_RAW_INT": _d(
+        24, "QiiiHHHHBB", "time_usec lat lon alt eph epv vel cog fix_type satellites_visible", 24
+    ),
     "ATTITUDE": _d(30, "Iffffff", "time_boot_ms roll pitch yaw rollspeed pitchspeed yawspeed", 39),
     "LOCAL_POSITION_NED": _d(32, "Iffffff", "time_boot_ms x y z vx vy vz", 185),
-    "COMMAND_LONG": _d(76, "fffffffHBBB", "param1 param2 param3 param4 param5 param6 param7 command "
-                       "target_system target_component confirmation", 152),
+    "COMMAND_LONG": _d(
+        76,
+        "fffffffHBBB",
+        "param1 param2 param3 param4 param5 param6 param7 command "
+        "target_system target_component confirmation",
+        152,
+    ),
     "COMMAND_ACK": _d(77, "HB", "command result", 143),
-    "SET_POSITION_TARGET_LOCAL_NED": _d(84, "IfffffffffffHBBB", "time_boot_ms x y z vx vy vz afx afy afz yaw "
-                                        "yaw_rate type_mask target_system target_component coordinate_frame",
-                                        143),
-    "HIGHRES_IMU": _d(105, "QfffffffffffffH", "time_usec xacc yacc zacc xgyro ygyro zgyro xmag ymag zmag "
-                      "abs_pressure diff_pressure pressure_alt temperature fields_updated", 93),
+    "SET_POSITION_TARGET_LOCAL_NED": _d(
+        84,
+        "IfffffffffffHBBB",
+        "time_boot_ms x y z vx vy vz afx afy afz yaw "
+        "yaw_rate type_mask target_system target_component coordinate_frame",
+        143,
+    ),
+    "HIGHRES_IMU": _d(
+        105,
+        "QfffffffffffffH",
+        "time_usec xacc yacc zacc xgyro ygyro zgyro xmag ymag zmag "
+        "abs_pressure diff_pressure pressure_alt temperature fields_updated",
+        93,
+    ),
     "STATUSTEXT": _d(253, "B50s", "severity text", 83),
 }
 BY_ID = {d.msg_id: (name, d) for name, d in MESSAGES.items()}
@@ -82,8 +102,9 @@ def crc16(data: bytes, crc: int = 0xFFFF) -> int:
 def encode(name: str, fields: dict, seq: int, sysid: int, compid: int) -> bytes:
     d = MESSAGES[name]
     payload = struct.pack(d.fmt, *(fields.get(f, 0) for f in d.fields)).rstrip(b"\0") or b"\0"
-    header = struct.pack("<BBBBBBBHB", STX, len(payload), 0, 0, seq & 0xFF, sysid, compid,
-                         d.msg_id & 0xFFFF, d.msg_id >> 16)
+    header = struct.pack(
+        "<BBBBBBBHB", STX, len(payload), 0, 0, seq & 0xFF, sysid, compid, d.msg_id & 0xFFFF, d.msg_id >> 16
+    )
     crc = crc16(header[1:] + payload + bytes([d.crc_extra]))
     return header + payload + struct.pack("<H", crc)
 
@@ -108,12 +129,12 @@ def decode_stream(buf: bytes) -> tuple[list[tuple[str, int, dict]], bytes, int]:
             i = j + total  # a message we do not handle: skip it whole
             continue
         name, d = known
-        payload = buf[j + 10:j + 10 + n]
+        payload = buf[j + 10 : j + 10 + n]
         (crc,) = struct.unpack_from("<H", buf, j + 10 + n)
-        if crc16(buf[j + 1:j + 10 + n] + bytes([d.crc_extra])) != crc:
+        if crc16(buf[j + 1 : j + 10 + n] + bytes([d.crc_extra])) != crc:
             bad += 1
             i = j + 1  # resynchronise on the next start byte
             continue
-        payload = (payload + bytes(d.size))[:d.size]
+        payload = (payload + bytes(d.size))[: d.size]
         out.append((name, sysid, dict(zip(d.fields, struct.unpack(d.fmt, payload), strict=True))))
         i = j + total

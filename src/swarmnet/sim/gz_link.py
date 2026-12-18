@@ -35,9 +35,16 @@ def quat_to_euler(q: list[float]) -> tuple[float, float, float]:
 
 
 class GzLink:
-    def __init__(self, node, listen: tuple[str, int] = ("127.0.0.1", 14600), camera_hfov: float = 1.2,
-                 origin: Vec3 | None = None, vio_sigma: float = 0.02, vio_scale_error: float = 0.005,
-                 seed: int = 3) -> None:
+    def __init__(
+        self,
+        node,
+        listen: tuple[str, int] = ("127.0.0.1", 14600),
+        camera_hfov: float = 1.2,
+        origin: Vec3 | None = None,
+        vio_sigma: float = 0.02,
+        vio_scale_error: float = 0.005,
+        seed: int = 3,
+    ) -> None:
         self.node, self.hfov, self.origin = node, camera_hfov, origin or Vec3()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setblocking(False)
@@ -95,8 +102,15 @@ class GzLink:
         # capture minus the motion since (the fix is shifted back by it)
         off = Vec3(fwd * cy - left * sy - moved.x, fwd * sy + left * cy - moved.y, 0.0)
         heading = yaw + self.compass_bias + self.rng.gauss(0, math.radians(0.5))
-        self.node.on_camera(rows, now, heading_rad=heading, height_m=height + self.rng.gauss(0, 0.3),
-                            ifov_rad=self.hfov / w, heading_sigma_rad=math.radians(1.2), ground_offset=off)
+        self.node.on_camera(
+            rows,
+            now,
+            heading_rad=heading,
+            height_m=height + self.rng.gauss(0, 0.3),
+            ifov_rad=self.hfov / w,
+            heading_sigma_rad=math.radians(1.2),
+            ground_offset=off,
+        )
         self.frames += 1
 
     def close(self) -> None:

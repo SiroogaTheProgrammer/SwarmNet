@@ -51,8 +51,9 @@ class Terrain:
         rng = random.Random(scn.seed * 101 + 5)
         scales = ((24, 0.5), (8, 0.3), (3, 0.2))  # (cell size px, weight): fields, woods, detail
         octaves = [(_value_noise(self.rows, self.cols, cell, rng), w) for cell, w in scales]
-        self.world = [[sum(o[r][c] * w for o, w in octaves) for c in range(self.cols)]
-                      for r in range(self.rows)]
+        self.world = [
+            [sum(o[r][c] * w for o, w in octaves) for c in range(self.cols)] for r in range(self.rows)
+        ]
         for z in scn.terrain:
             c0, r0 = self._px(z.min.x, z.min.y)
             c1, r1 = self._px(z.max.x, z.max.y)
@@ -61,12 +62,15 @@ class Terrain:
                     if z.kind == "featureless":
                         self.world[r][c] = 0.3 + 0.01 * rng.random()  # water: flat, faint ripples
                     elif z.kind == "repetitive":  # orchard / housing grid: period 4 px in both axes
-                        self.world[r][c] = (0.5 + 0.25 * math.sin(math.pi * c / 2) * math.sin(math.pi * r / 2)
-                                            + 0.02 * rng.random())
+                        self.world[r][c] = (
+                            0.5
+                            + 0.25 * math.sin(math.pi * c / 2) * math.sin(math.pi * r / 2)
+                            + 0.02 * rng.random()
+                        )
         season = random.Random(scn.seed * 101 + 9)
         self.reference = ReferenceMap(
-            [[0.85 * v + 0.08 + season.gauss(0, 0.02) for v in row] for row in self.world],
-            self.origin, res_m)
+            [[0.85 * v + 0.08 + season.gauss(0, 0.02) for v in row] for row in self.world], self.origin, res_m
+        )
 
     def _px(self, x: float, y: float) -> tuple[float, float]:
         return (x - self.origin.x) / self.res, (y - self.origin.y) / self.res
@@ -82,8 +86,15 @@ class Terrain:
         b = w[ir + 1][ic] + (w[ir + 1][ic + 1] - w[ir + 1][ic]) * fc
         return a + (b - a) * fr
 
-    def camera(self, truth: Vec3, rng: random.Random, yaw: float = math.pi / 2, gsd_m: float | None = None,
-               n: int = 25, gimbal_error_rad: float = 0.005) -> list[list[float]]:
+    def camera(
+        self,
+        truth: Vec3,
+        rng: random.Random,
+        yaw: float = math.pi / 2,
+        gsd_m: float | None = None,
+        n: int = 25,
+        gimbal_error_rad: float = 0.005,
+    ) -> list[list[float]]:
         """Downward frame from a gimballed camera that turns with the airframe.
 
         Row 0 is the bottom of the frame; "up" in the frame is the nose (``yaw``).
@@ -99,6 +110,13 @@ class Terrain:
         cy = truth.y + h * math.tan(rng.gauss(0, gimbal_error_rad))
         rx, ry = math.sin(yaw) * g, -math.cos(yaw) * g  # one pixel to the right
         fx, fy = math.cos(yaw) * g, math.sin(yaw) * g  # one pixel forward
-        return [[gain * self._sample(cx + (c - half) * rx + (r - half) * fx,
-                                     cy + (c - half) * ry + (r - half) * fy)
-                 + offset + rng.gauss(0, 0.03) for c in range(n)] for r in range(n)]
+        return [
+            [
+                gain
+                * self._sample(cx + (c - half) * rx + (r - half) * fx, cy + (c - half) * ry + (r - half) * fy)
+                + offset
+                + rng.gauss(0, 0.03)
+                for c in range(n)
+            ]
+            for r in range(n)
+        ]

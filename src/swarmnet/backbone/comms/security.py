@@ -90,8 +90,9 @@ class Keyring:
     authority: int = AUTHORITY
 
     @staticmethod
-    def provision(node_ids: list[int],
-                  seed: int | None = None) -> tuple[Keyring, dict[int, Ed25519PrivateKey]]:
+    def provision(
+        node_ids: list[int], seed: int | None = None
+    ) -> tuple[Keyring, dict[int, Ed25519PrivateKey]]:
         """Create identities for ``node_ids``. ``seed`` makes keys reproducible (simulation only)."""
         _require_crypto()
         if seed is None:
@@ -100,8 +101,13 @@ class Keyring:
             kek = {n: ChaCha20Poly1305.generate_key() for n in node_ids}
         else:
             import hashlib
-            privs = {n: Ed25519PrivateKey.from_private_bytes(
-                hashlib.sha256(f"swarmnet-sim-{seed}-{n}".encode()).digest()) for n in node_ids}
+
+            privs = {
+                n: Ed25519PrivateKey.from_private_bytes(
+                    hashlib.sha256(f"swarmnet-sim-{seed}-{n}".encode()).digest()
+                )
+                for n in node_ids
+            }
             group = hashlib.sha256(f"swarmnet-sim-group-{seed}".encode()).digest()
             kek = {n: hashlib.sha256(f"swarmnet-sim-kek-{seed}-{n}".encode()).digest() for n in node_ids}
         return Keyring({n: k.public_key() for n, k in privs.items()}, group, kek), privs
@@ -155,10 +161,19 @@ class _ReplayWindow:
 class SecureTransport:
     """Wraps a raw ``Transport`` (which carries opaque frames) for one node."""
 
-    def __init__(self, inner: Transport, node_id: int, private_key: Ed25519PrivateKey, keyring: Keyring,
-                 clock: Clock, max_skew_s: float = 30.0, grace_s: float = 10.0,
-                 rekey_resends: tuple[float, ...] = (1.0, 2.0, 4.0), rekey_resend_every_s: float = 10.0,
-                 rotate_every_s: float | None = None) -> None:
+    def __init__(
+        self,
+        inner: Transport,
+        node_id: int,
+        private_key: Ed25519PrivateKey,
+        keyring: Keyring,
+        clock: Clock,
+        max_skew_s: float = 30.0,
+        grace_s: float = 10.0,
+        rekey_resends: tuple[float, ...] = (1.0, 2.0, 4.0),
+        rekey_resend_every_s: float = 10.0,
+        rotate_every_s: float | None = None,
+    ) -> None:
         _require_crypto()
         self.inner, self.node_id, self.key = inner, node_id, private_key
         self.keyring, self.clock = keyring, clock
@@ -219,8 +234,9 @@ class SecureTransport:
             nonce = os.urandom(12)
             ct = ChaCha20Poly1305(kek).encrypt(nonce, new_key, _wrap_aad(epoch, n))
             wrapped[str(n)] = (nonce + ct).hex()
-        self._rekey_payload = json.dumps({"epoch": epoch, "revoked": sorted(self.revoked),
-                                          "keys": wrapped}, separators=(",", ":")).encode()
+        self._rekey_payload = json.dumps(
+            {"epoch": epoch, "revoked": sorted(self.revoked), "keys": wrapped}, separators=(",", ":")
+        ).encode()
         self._install(epoch, new_key, now)
         self._rekey_t, self._rekey_sent, self._last_resend = now, set(), now
         self.rotations.append((now, epoch, tuple(sorted(self.revoked))))
@@ -284,7 +300,7 @@ class SecureTransport:
             st.rejected_malformed += 1
             return None
         body, sig = bytes(frame[:-SIG_LEN]), bytes(frame[-SIG_LEN:])
-        version, kind, src, epoch, counter, stamp, nonce = HEADER.unpack(body[:HEADER.size])
+        version, kind, src, epoch, counter, stamp, nonce = HEADER.unpack(body[: HEADER.size])
         if version != VERSION or kind not in (KIND_DATA, KIND_REKEY):
             st.rejected_malformed += 1
             return None
@@ -311,7 +327,7 @@ class SecureTransport:
             if src != self.keyring.authority:
                 st.rejected_impersonation += 1
             else:
-                self._on_rekey(body[HEADER.size:], now)
+                self._on_rekey(body[HEADER.size :], now)
             return None
         aead = self._aead.get(epoch)
         if aead is None:
@@ -321,7 +337,7 @@ class SecureTransport:
             st.rejected_retired_epoch += 1
             return None
         try:
-            plain = aead.decrypt(nonce, body[HEADER.size:], body[:HEADER.size])
+            plain = aead.decrypt(nonce, body[HEADER.size :], body[: HEADER.size])
             topic, msg = codec.decode(plain)
         except (InvalidTag, codec.CodecError):
             st.rejected_malformed += 1
@@ -374,14 +390,17 @@ def _wrap_aad(epoch: int, node_id: int) -> bytes:
 # Software releases are signed with a separate *release* key held offline by the
 # project, never with a swarm key: a captured drone must not be able to push firmware.
 
+
 def release_keypair(seed: int | None = None) -> tuple[bytes, bytes]:
     """(private, public) raw Ed25519 bytes. ``seed`` makes them reproducible (simulation only)."""
     _require_crypto()
     from cryptography.hazmat.primitives import serialization
+
     if seed is None:
         key = Ed25519PrivateKey.generate()
     else:
         import hashlib
+
         digest = hashlib.sha256(f"swarmnet-release-{seed}".encode()).digest()
         key = Ed25519PrivateKey.from_private_bytes(digest)
     raw = serialization.Encoding.Raw

@@ -82,7 +82,7 @@ class PeerIntegrityObserver(Extension):
         own = self._pose
         pred = (own.position - m.peer_position).norm()
         own_sigma = max(own.sigma.x, own.sigma.y)
-        sigma = math.sqrt(m.sigma ** 2 + own_sigma ** 2 + m.peer_sigma ** 2)
+        sigma = math.sqrt(m.sigma**2 + own_sigma**2 + m.peer_sigma**2)
         resid = pred - m.range_m
         w = self._z.setdefault(m.peer_id, deque())
         w.append((m.stamp, resid / sigma, resid))
@@ -96,11 +96,23 @@ class PeerIntegrityObserver(Extension):
             return
         self._reported[m.peer_id] = m.stamp
         mean_resid = sum(r for _, _, r in w) / len(w)
-        self.ctx.publish(EXT_DETECTIONS, Detection(
-            m.stamp, self.ctx.node_id, self.manifest.name, KIND_SUSPECT,
-            min(1.0, mean_abs / (2 * cfg["threshold"])),
-            sensor_pose=own, attributes={"suspect": m.peer_id, "z": round(mean_abs, 2),
-                                         "residual_m": round(mean_resid, 1), "samples": len(w)}))
+        self.ctx.publish(
+            EXT_DETECTIONS,
+            Detection(
+                m.stamp,
+                self.ctx.node_id,
+                self.manifest.name,
+                KIND_SUSPECT,
+                min(1.0, mean_abs / (2 * cfg["threshold"])),
+                sensor_pose=own,
+                attributes={
+                    "suspect": m.peer_id,
+                    "z": round(mean_abs, 2),
+                    "residual_m": round(mean_resid, 1),
+                    "samples": len(w),
+                },
+            ),
+        )
 
 
 class PeerJudge(Extension):
@@ -142,12 +154,43 @@ class PeerJudge(Extension):
     def _convict(self, suspect: int, reporters: list[int], now: float) -> None:
         ctx = self.ctx
         self.convicted[suspect] = now
-        why = (f"D{suspect} reports positions inconsistent with radio ranges measured by "
-               + ", ".join(f"D{r}" for r in reporters))
-        ctx.publish(EXT_ALERTS, Alert(now, ctx.node_id, self.manifest.name, Severity.CRITICAL,
-                                      f"Lying swarm member: {why}. Quarantine requested."))
-        ctx.publish(EXT_DETECTIONS, Detection(now, ctx.node_id, self.manifest.name, KIND_LIAR, 1.0,
-                                              attributes={"cluster": suspect, "suspect": suspect,
-                                                          "reporters": len(reporters), "ttl_s": 600.0}))
-        ctx.publish(TASK_REQUESTS, TaskRequest(now, ctx.node_id, self.manifest.name, "swarm.quarantine",
-                                               priority=10, details={"suspect": suspect, "reason": why}))
+        why = f"D{suspect} reports positions inconsistent with radio ranges measured by " + ", ".join(
+            f"D{r}" for r in reporters
+        )
+        ctx.publish(
+            EXT_ALERTS,
+            Alert(
+                now,
+                ctx.node_id,
+                self.manifest.name,
+                Severity.CRITICAL,
+                f"Lying swarm member: {why}. Quarantine requested.",
+            ),
+        )
+        ctx.publish(
+            EXT_DETECTIONS,
+            Detection(
+                now,
+                ctx.node_id,
+                self.manifest.name,
+                KIND_LIAR,
+                1.0,
+                attributes={
+                    "cluster": suspect,
+                    "suspect": suspect,
+                    "reporters": len(reporters),
+                    "ttl_s": 600.0,
+                },
+            ),
+        )
+        ctx.publish(
+            TASK_REQUESTS,
+            TaskRequest(
+                now,
+                ctx.node_id,
+                self.manifest.name,
+                "swarm.quarantine",
+                priority=10,
+                details={"suspect": suspect, "reason": why},
+            ),
+        )

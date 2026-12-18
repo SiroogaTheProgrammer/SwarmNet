@@ -45,8 +45,13 @@ def _attitude(m: Multirotor) -> list[list[float]]:
 
 
 class FakePx4:
-    def __init__(self, bridge_address: tuple[str, int], start: Vec3 | None = None, seed: int = 0,
-                 wind: Vec3 | None = None) -> None:
+    def __init__(
+        self,
+        bridge_address: tuple[str, int],
+        start: Vec3 | None = None,
+        seed: int = 0,
+        wind: Vec3 | None = None,
+    ) -> None:
         self.link = UdpLink(connect=bridge_address, sysid=1, compid=1)
         self.drone = Multirotor(1, start or Vec3(), wind=wind, seed=seed)
         self.rng = random.Random(seed)
@@ -106,30 +111,61 @@ class FakePx4:
             armed = mav.MAV_MODE_FLAG_SAFETY_ARMED if self.armed else 0
             base = mav.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | armed
             mode = (mav.PX4_MAIN_MODE_OFFBOARD if self.offboard else 3) << 16  # 3 = POSCTL
-            self.link.send("HEARTBEAT", custom_mode=mode, type=2, autopilot=12, base_mode=base,
-                           system_status=4, mavlink_version=3)
+            self.link.send(
+                "HEARTBEAT",
+                custom_mode=mode,
+                type=2,
+                autopilot=12,
+                base_mode=base,
+                system_status=4,
+                mavlink_version=3,
+            )
         if self._due("att", 0.02):
             r = _attitude(d)
-            roll, pitch, yaw = math.atan2(r[2][1], r[2][2]), -math.asin(max(-1, min(1, r[2][0]))), \
-                math.atan2(r[1][0], r[0][0])
+            roll, pitch, yaw = (
+                math.atan2(r[2][1], r[2][2]),
+                -math.asin(max(-1, min(1, r[2][0]))),
+                math.atan2(r[1][0], r[0][0]),
+            )
             self.link.send("ATTITUDE", time_boot_ms=ms, roll=roll, pitch=pitch, yaw=yaw)
             a = d.accel if self.armed else Vec3()
             a_ned = (a.y, a.x, -a.z - G)  # specific force = acceleration - gravity (NED, gravity +z)
             fb = [sum(r[k][i] * a_ned[k] for k in range(3)) + self.rng.gauss(0, 0.03) for i in range(3)]
-            self.link.send("HIGHRES_IMU", time_usec=int(self.t * 1e6), xacc=fb[0], yacc=fb[1], zacc=fb[2],
-                           fields_updated=0x07)
+            self.link.send(
+                "HIGHRES_IMU",
+                time_usec=int(self.t * 1e6),
+                xacc=fb[0],
+                yacc=fb[1],
+                zacc=fb[2],
+                fields_updated=0x07,
+            )
         if self._due("pos", 1 / 30):
-            self.link.send("LOCAL_POSITION_NED", time_boot_ms=ms, x=d.pos.y, y=d.pos.x, z=-d.pos.z,
-                           vx=d.vel.y, vy=d.vel.x, vz=-d.vel.z)
+            self.link.send(
+                "LOCAL_POSITION_NED",
+                time_boot_ms=ms,
+                x=d.pos.y,
+                y=d.pos.x,
+                z=-d.pos.z,
+                vx=d.vel.y,
+                vy=d.vel.x,
+                vz=-d.vel.z,
+            )
         if self._due("gps", 0.2):
             g = self.rng.gauss
             lat = HOME_LAT + math.degrees((d.pos.y + g(0, 0.8)) / EARTH_R)
             east_r = EARTH_R * math.cos(math.radians(HOME_LAT))
             lon = HOME_LON + math.degrees((d.pos.x + g(0, 0.8)) / east_r)
-            self.link.send("GPS_RAW_INT", time_usec=int(self.t * 1e6), lat=round(lat * 1e7),
-                           lon=round(lon * 1e7),
-                           alt=round((HOME_ALT + d.pos.z) * 1000), eph=80, epv=120, fix_type=3,
-                           satellites_visible=14)
+            self.link.send(
+                "GPS_RAW_INT",
+                time_usec=int(self.t * 1e6),
+                lat=round(lat * 1e7),
+                lon=round(lon * 1e7),
+                alt=round((HOME_ALT + d.pos.z) * 1000),
+                eph=80,
+                epv=120,
+                fix_type=3,
+                satellites_visible=14,
+            )
 
     def close(self) -> None:
         self.link.close()

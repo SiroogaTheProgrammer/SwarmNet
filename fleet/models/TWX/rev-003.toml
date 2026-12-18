@@ -142,6 +142,10 @@ max_power_w = 220          # both motors, ~10 A each on 3S
 static_thrust_n = 12       # both motors, ~0.6 kg each (published 9x5 / 3S figures for this motor class)
 prop_efficiency = 0.62
 motor_efficiency = 0.80
+x = 0.183                  # prop discs (cad/twx: 100 mm plate ahead of the wing LE, 30 mm motor, 7 mm to the prop)
+y = 0.30                   # nacelles at +-300 mm
+z = 0.065
+rotation = "outboard"      # counter-rotating, tops moving outboard (as cad/twx draws them)
 
 [battery]
 name = "3S 4200 mAh LiPo (about 140 x 45 x 25 mm; weigh it)"

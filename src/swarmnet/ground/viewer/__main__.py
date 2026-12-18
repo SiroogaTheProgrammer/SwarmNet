@@ -58,8 +58,9 @@ def main(argv: list[str] | None = None) -> int:
     if run_file and not run_file.exists():
         print(f"no such file: {run_file}", file=sys.stderr)
         return 2
-    server = http.server.ThreadingHTTPServer((args.host, args.port),
-                                             functools.partial(Handler, run_file=run_file))
+    server = http.server.ThreadingHTTPServer(
+        (args.host, args.port), functools.partial(Handler, run_file=run_file)
+    )
     url = f"http://{args.host}:{args.port}/"
     print(f"SwarmNet viewer on {url}  (Ctrl+C to stop)")
     if not args.no_browser:

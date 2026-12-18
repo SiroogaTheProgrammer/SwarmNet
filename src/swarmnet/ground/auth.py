@@ -50,8 +50,9 @@ def hash_password(password: str, salt: bytes | None = None, iterations: int = IT
 
 
 def check_password(password: str, record: dict) -> bool:
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(record["salt"]),
-                                 int(record["iterations"]))
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), bytes.fromhex(record["salt"]), int(record["iterations"])
+    )
     return hmac.compare_digest(digest.hex(), record["hash"])
 
 
@@ -69,7 +70,7 @@ def totp(secret: str, t: float, step_offset: int = 0) -> str:
     counter = int(t // TOTP_STEP_S) + step_offset
     mac = hmac.new(key, struct.pack("!Q", counter), hashlib.sha1).digest()
     off = mac[-1] & 0x0F
-    value = (struct.unpack("!I", mac[off:off + 4])[0] & 0x7FFFFFFF) % 10 ** TOTP_DIGITS
+    value = (struct.unpack("!I", mac[off : off + 4])[0] & 0x7FFFFFFF) % 10**TOTP_DIGITS
     return f"{value:0{TOTP_DIGITS}d}"
 
 
@@ -88,8 +89,12 @@ class Session:
 
 
 class Authenticator:
-    def __init__(self, users: dict[str, dict] | None = None, clock=time.time,
-                 require_2fa: tuple[str, ...] = ("operator", "commander")) -> None:
+    def __init__(
+        self,
+        users: dict[str, dict] | None = None,
+        clock=time.time,
+        require_2fa: tuple[str, ...] = ("operator", "commander"),
+    ) -> None:
         self.users = users or {}
         self.sessions: dict[str, Session] = {}
         self.require_2fa = require_2fa
@@ -101,8 +106,14 @@ class Authenticator:
     def from_file(cls, path: str | Path, **kwargs) -> Authenticator:
         return cls(json.loads(Path(path).read_text(encoding="utf-8")), **kwargs)
 
-    def add_user(self, user: str, password: str, role: str, iterations: int = ITERATIONS,
-                 totp_secret: str | None = None) -> None:
+    def add_user(
+        self,
+        user: str,
+        password: str,
+        role: str,
+        iterations: int = ITERATIONS,
+        totp_secret: str | None = None,
+    ) -> None:
         if role not in ROLES:
             raise ValueError(f"role must be one of {ROLES}")
         if len(password) < 10:

@@ -242,9 +242,7 @@ def mesh_properties(triangles: list[Tri] | tuple[Tri, ...]) -> dict:
             w = area / 12.0
             for i in range(3):
                 for j in range(3):
-                    cov_sh[i][j] += w * (
-                        v0[i] * v0[j] + v1[i] * v1[j] + v2[i] * v2[j] + svec[i] * svec[j]
-                    )
+                    cov_sh[i][j] += w * (v0[i] * v0[j] + v1[i] * v1[j] + v2[i] * v2[j] + svec[i] * svec[j])
 
         # Signed tetrahedron (origin, v0, v1, v2) volume*6
         v6 = _dot(v0, _cross(v1, v2))
@@ -265,9 +263,7 @@ def mesh_properties(triangles: list[Tri] | tuple[Tri, ...]) -> dict:
         svec = (sx, sy, sz)
         for i in range(3):
             for j in range(3):
-                cov_vol[i][j] += w_tet * (
-                    v0[i] * v0[j] + v1[i] * v1[j] + v2[i] * v2[j] + svec[i] * svec[j]
-                )
+                cov_vol[i][j] += w_tet * (v0[i] * v0[j] + v1[i] * v1[j] + v2[i] * v2[j] + svec[i] * svec[j])
 
     orientation_flipped = vol6_sum < 0.0
     sign = -1.0 if orientation_flipped else 1.0
@@ -408,12 +404,10 @@ def analyse_mesh_balance(
             (skin_mass * c_shell[2] + infill_mass * c_solid[2]) / m_air,
         )
         i_skin_c = {
-            k: (v * (skin_mass / area) if area > 0 else 0.0)
-            for k, v in props["unit_shell_inertia"].items()
+            k: (v * (skin_mass / area) if area > 0 else 0.0) for k, v in props["unit_shell_inertia"].items()
         }
         i_core_c = {
-            k: (v * (infill_mass / vol) if vol > 0 else 0.0)
-            for k, v in props["unit_solid_inertia"].items()
+            k: (v * (infill_mass / vol) if vol > 0 else 0.0) for k, v in props["unit_solid_inertia"].items()
         }
         i_air = _add_inertia(
             _parallel_axis(i_skin_c, skin_mass, c_shell, c_air),

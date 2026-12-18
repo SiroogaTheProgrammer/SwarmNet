@@ -142,8 +142,16 @@ def resolve(spec: str | type[Extension]) -> type[Extension]:
 
 
 class ExtensionRuntime:
-    def __init__(self, bus: Bus, clock: Clock, node_id: int, *, budget_window_s: float = 10.0,
-                 enforce_budgets: bool = False, cpu_clock: Callable[[], float] = time.perf_counter) -> None:
+    def __init__(
+        self,
+        bus: Bus,
+        clock: Clock,
+        node_id: int,
+        *,
+        budget_window_s: float = 10.0,
+        enforce_budgets: bool = False,
+        cpu_clock: Callable[[], float] = time.perf_counter,
+    ) -> None:
         self.bus = bus
         self.clock = clock
         self.node_id = node_id
@@ -154,11 +162,19 @@ class ExtensionRuntime:
         self._window_start = clock.now()
         self._log = logging.getLogger("swarmnet.runtime")
 
-    def load(self, spec: str | type[Extension], config: dict[str, Any] | None = None, *,
-             isolated: bool = False, call_timeout_s: float = 2.0, memory_mb: int | None = 1024) -> Handle:
+    def load(
+        self,
+        spec: str | type[Extension],
+        config: dict[str, Any] | None = None,
+        *,
+        isolated: bool = False,
+        call_timeout_s: float = 2.0,
+        memory_mb: int | None = 1024,
+    ) -> Handle:
         instance: Extension | None = None
         if isolated:
             from .sandbox import spawn  # imported lazily: most nodes never isolate anything
+
             instance = spawn(spec, call_timeout_s=call_timeout_s, memory_mb=memory_mb)
             cls = type(instance)
         else:
@@ -222,9 +238,14 @@ class ExtensionRuntime:
                     self._fail(h, f"health(): {exc!r}")
             if health is Health.OK and h.over_budget:
                 health = Health.DEGRADED
-            out[name] = {"state": h.state.value, "health": health.value, "error": h.error,
-                         "cpu_fraction": round(h.cpu_fraction, 4), "over_budget": h.over_budget,
-                         "shed": h.shed}
+            out[name] = {
+                "state": h.state.value,
+                "health": health.value,
+                "error": h.error,
+                "cpu_fraction": round(h.cpu_fraction, 4),
+                "over_budget": h.over_budget,
+                "shed": h.shed,
+            }
         return out
 
     def tick(self, now: float) -> None:
@@ -242,8 +263,12 @@ class ExtensionRuntime:
                 h.over_budget = h.throttled or h.cpu_fraction > h.ext.manifest.max_cpu_fraction
                 h.throttled = False
                 if h.over_budget and not was:
-                    self._log.warning("extension %s over CPU budget: %.0f%% > %.0f%%", h.name,
-                                      100 * h.cpu_fraction, 100 * h.ext.manifest.max_cpu_fraction)
+                    self._log.warning(
+                        "extension %s over CPU budget: %.0f%% > %.0f%%",
+                        h.name,
+                        100 * h.cpu_fraction,
+                        100 * h.ext.manifest.max_cpu_fraction,
+                    )
                 h.cpu_window = 0.0
             self._window_start = now
 

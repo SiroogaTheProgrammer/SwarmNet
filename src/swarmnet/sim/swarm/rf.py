@@ -87,6 +87,7 @@ class Receiver:
 
     def receive(self, e: Emitter, t: float, rx_pos: Vec3, rx_vel: Vec3) -> IqBurst | None:
         import numpy as np
+
         if self._np_rng is None:
             self._np_rng = np.random.default_rng(self.rng.randrange(1 << 30))
         g = self._np_rng
@@ -96,8 +97,9 @@ class Receiver:
         if snr_db < 6.0:
             return None
         n_pay = PAYLOAD_LEN
-        sym = np.concatenate([np.array(PREAMBLE), (g.choice([-1, 1], n_pay) + 1j * g.choice([-1, 1], n_pay))
-                              / math.sqrt(2)])
+        sym = np.concatenate(
+            [np.array(PREAMBLE), (g.choice([-1, 1], n_pay) + 1j * g.choice([-1, 1], n_pay)) / math.sqrt(2)]
+        )
         mu = math.sqrt(1 - abs(e.nu) ** 2)
         tx = mu * sym + e.nu * np.conj(sym) + e.dc
         los = rx_pos - e.position

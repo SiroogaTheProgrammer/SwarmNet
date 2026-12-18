@@ -131,7 +131,7 @@ class GnssIntegrityMonitor:
 
     def drift_sigma(self, distance_m: float, elapsed_s: float) -> float:
         c = self.cfg
-        return math.sqrt((c.vio_scale_sigma * distance_m) ** 2 + c.vio_random_walk ** 2 * max(0.0, elapsed_s))
+        return math.sqrt((c.vio_scale_sigma * distance_m) ** 2 + c.vio_random_walk**2 * max(0.0, elapsed_s))
 
     # ------------------------------------------------------------------ tests
     def _check_trusted(self, s: _Sample, sigma: float) -> Verdict:
@@ -141,8 +141,9 @@ class GnssIntegrityMonitor:
         if n >= c.min_samples:
             ref = self._recent_mean()
             first = self._samples[0]
-            total = math.sqrt(sigma * sigma * (1 + 1 / n)
-                              + self.drift_sigma(s.path - first.path, s.t - first.t) ** 2)
+            total = math.sqrt(
+                sigma * sigma * (1 + 1 / n) + self.drift_sigma(s.path - first.path, s.t - first.t) ** 2
+            )
             jump = (s.offset - ref).norm_h() / total
             if jump > c.jump_threshold:
                 self._reject(s.t, reference=ref)
@@ -158,7 +159,7 @@ class GnssIntegrityMonitor:
             if a and b:
                 m1, m2 = Vec3.mean([x.offset for x in a]), Vec3.mean([x.offset for x in b])
                 drift = self.drift_sigma((s.path - first.path) / 2, span / 2)
-                total = math.sqrt(sigma * sigma * (1 / len(a) + 1 / len(b)) + drift ** 2)
+                total = math.sqrt(sigma * sigma * (1 / len(a) + 1 / len(b)) + drift**2)
                 stat = (m2 - m1).norm_h() / total
                 if stat > c.drift_threshold:
                     self._reject(s.t, reference=m1)
@@ -177,7 +178,7 @@ class GnssIntegrityMonitor:
         drift = self.drift_sigma(s.path - self._reference_path, s.t - self._reference_t)
         if drift > c.max_readmit_sigma_m:
             return Verdict(None, math.inf, False)  # fail closed: VIO too uncertain to vouch
-        total = math.sqrt(sigma * sigma / n + drift ** 2)
+        total = math.sqrt(sigma * sigma / n + drift**2)
         dev = (self._recent_mean() - self._reference).norm_h() / total
         if dev < c.readmit_threshold:
             self._readmit()

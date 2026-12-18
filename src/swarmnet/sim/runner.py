@@ -73,8 +73,9 @@ def run(scn: Scenario, *, integrity_monitor: bool = True) -> RunResult:
     )
     NavigationEstimator(bus, clock, NODE_ID, nav_cfg)
 
-    res = RunResult(scn.name, integrity_monitor,
-                    first_fault_t=min((f.start for f in scn.faults), default=None))
+    res = RunResult(
+        scn.name, integrity_monitor, first_fault_t=min((f.start for f in scn.faults), default=None)
+    )
 
     def on_pose(p: PoseEstimate) -> None:
         res.errors.append((p.stamp, (p.position - drone.pos).norm_h()))
@@ -110,15 +111,30 @@ def evaluate(scn: Scenario, res: RunResult) -> list[tuple[str, bool, str]]:
     if c.max_error_m is not None:
         out.append(("max_error_m", res.max_error <= c.max_error_m, f"{res.max_error:.1f} <= {c.max_error_m}"))
     if c.max_final_error_m is not None:
-        out.append(("max_final_error_m", res.final_error <= c.max_final_error_m,
-                    f"{res.final_error:.1f} <= {c.max_final_error_m}"))
+        out.append(
+            (
+                "max_final_error_m",
+                res.final_error <= c.max_final_error_m,
+                f"{res.final_error:.1f} <= {c.max_final_error_m}",
+            )
+        )
     if c.detect_within_s is not None:
         lat = res.detection_latency
-        out.append(("detect_within_s", lat is not None and lat <= c.detect_within_s,
-                    f"{'none' if lat is None else f'{lat:.1f}'} <= {c.detect_within_s}"))
+        out.append(
+            (
+                "detect_within_s",
+                lat is not None and lat <= c.detect_within_s,
+                f"{'none' if lat is None else f'{lat:.1f}'} <= {c.detect_within_s}",
+            )
+        )
     if c.max_false_alarms is not None:
-        out.append(("max_false_alarms", res.false_alarms <= c.max_false_alarms,
-                    f"{res.false_alarms} <= {c.max_false_alarms}"))
+        out.append(
+            (
+                "max_false_alarms",
+                res.false_alarms <= c.max_false_alarms,
+                f"{res.false_alarms} <= {c.max_false_alarms}",
+            )
+        )
     failed_ext = [n for n, s in res.extensions.items() if s["state"] == "failed"]
     out.append(("extensions_healthy", not failed_ext, ", ".join(failed_ext) or "all ok"))
     return out

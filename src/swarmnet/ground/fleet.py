@@ -69,9 +69,15 @@ class Campaign:
 
 
 class FleetManager:
-    def __init__(self, station: GroundStation, service_interval_h: float = 50.0, battery_low: float = 0.25,
-                 chunk_size: int = 8192, offer_interval_s: float = 10.0,
-                 activation_timeout_s: float = 240.0) -> None:
+    def __init__(
+        self,
+        station: GroundStation,
+        service_interval_h: float = 50.0,
+        battery_low: float = 0.25,
+        chunk_size: int = 8192,
+        offer_interval_s: float = 10.0,
+        activation_timeout_s: float = 240.0,
+    ) -> None:
         self.station = station
         self.service_interval_s = service_interval_h * 3600
         self.battery_low = battery_low
@@ -88,13 +94,17 @@ class FleetManager:
         if hb.flight_time_s >= self.service_interval_s and hb.node_id not in self.maintenance_due:
             self.maintenance_due.add(hb.node_id)
             hours, limit = hb.flight_time_s / 3600, self.service_interval_s / 3600
-            self._alert(Severity.WARNING, f"D{hb.node_id} maintenance due: {hours:.1f} h airborne since "
-                                          f"its last service (limit {limit:.0f} h)")
+            self._alert(
+                Severity.WARNING,
+                f"D{hb.node_id} maintenance due: {hours:.1f} h airborne since "
+                f"its last service (limit {limit:.0f} h)",
+            )
         low = hb.battery < self.battery_low
         if low and hb.node_id not in self.low_battery:
             self.low_battery.add(hb.node_id)
-            self._alert(Severity.WARNING, f"D{hb.node_id} battery low ({hb.battery:.0%}): "
-                                          "return to base soon")
+            self._alert(
+                Severity.WARNING, f"D{hb.node_id} battery low ({hb.battery:.0%}): return to base soon"
+            )
         elif not low:
             self.low_battery.discard(hb.node_id)
 
@@ -105,30 +115,60 @@ class FleetManager:
         out = []
         for n, e in sorted(self.station.fleet.items()):
             hb_soft = getattr(e, "software", "")
-            out.append({"node": n, "software": hb_soft, "maintenance_due": n in self.maintenance_due,
-                        "battery_low": n in self.low_battery})
+            out.append(
+                {
+                    "node": n,
+                    "software": hb_soft,
+                    "maintenance_due": n in self.maintenance_due,
+                    "battery_low": n in self.low_battery,
+                }
+            )
         return out
 
     # ------------------------------------------------------------------ campaigns
-    def start_campaign(self, image: bytes, version: str, signature: bytes, *, operator: str,
-                       role: str) -> Campaign | None:
+    def start_campaign(
+        self, image: bytes, version: str, signature: bytes, *, operator: str, role: str
+    ) -> Campaign | None:
         st = self.station
         now = st.clock.now()
         allowed = role in CAMPAIGN_ROLES
         from .station import AuditEntry
-        st.audit.append(AuditEntry(now, operator, role, f"update_campaign {version}", 0, allowed,
-                                   "" if allowed else "only a commander may push software"))
+
+        st.audit.append(
+            AuditEntry(
+                now,
+                operator,
+                role,
+                f"update_campaign {version}",
+                0,
+                allowed,
+                "" if allowed else "only a commander may push software",
+            )
+        )
         if not allowed:
             return None
-        targets = tuple(sorted(n for n, e in st.fleet.items()
-                               if n not in st.declared_lost and e.staleness(now) < 30))
+        targets = tuple(
+            sorted(n for n, e in st.fleet.items() if n not in st.declared_lost and e.staleness(now) < 30)
+        )
         cid = len(self.campaigns) + 1
-        offer = UpdateOffer(now, 0, cid, version, len(image), hashlib.sha256(image).hexdigest(), signature,
-                            self.chunk_size, targets)
+        offer = UpdateOffer(
+            now,
+            0,
+            cid,
+            version,
+            len(image),
+            hashlib.sha256(image).hexdigest(),
+            signature,
+            self.chunk_size,
+            targets,
+        )
         c = Campaign(cid, version, image, offer, operator, targets, now)
         self.campaigns.append(c)
-        self._alert(Severity.INFO, f"update campaign #{cid} ({version}) started by {operator} for "
-                                   f"{', '.join(f'D{t}' for t in targets)}")
+        self._alert(
+            Severity.INFO,
+            f"update campaign #{cid} ({version}) started by {operator} for "
+            f"{', '.join(f'D{t}' for t in targets)}",
+        )
         self._send_offer(c, now)
         for i in range(self._n_chunks(c)):
             self._send_chunk(c, i)
@@ -140,11 +180,15 @@ class FleetManager:
     def _send_offer(self, c: Campaign, now: float) -> None:
         c.last_offer = now
         o = c.offer
-        self.station.bus.publish(UPDATE_OFFER, UpdateOffer(now, 0, o.campaign_id, o.version, o.size, o.sha256,
-                                                           o.signature, o.chunk_size, o.targets))
+        self.station.bus.publish(
+            UPDATE_OFFER,
+            UpdateOffer(
+                now, 0, o.campaign_id, o.version, o.size, o.sha256, o.signature, o.chunk_size, o.targets
+            ),
+        )
 
     def _send_chunk(self, c: Campaign, i: int) -> None:
-        data = c.image[i * self.chunk_size:(i + 1) * self.chunk_size]
+        data = c.image[i * self.chunk_size : (i + 1) * self.chunk_size]
         chunk = UpdateChunk(self.station.clock.now(), 0, c.campaign_id, i, data)
         self.station.bus.publish(UPDATE_CHUNK, chunk)
 
@@ -179,8 +223,9 @@ class FleetManager:
         if c.activating is not None:
             s = states.get(c.activating)
             if s == "healthy":
-                self._alert(Severity.INFO,
-                            f"campaign #{c.campaign_id}: D{c.activating} healthy on {c.version}")
+                self._alert(
+                    Severity.INFO, f"campaign #{c.campaign_id}: D{c.activating} healthy on {c.version}"
+                )
                 c.activating = None
                 if c.stage == "canary":
                     c.stage = "rollout"
@@ -193,11 +238,14 @@ class FleetManager:
                 return
             else:
                 return
-        if all(s == "healthy" or s == "rejected" and "not newer" in c.states[t].detail
-               for t, s in states.items()):
+        if all(
+            s == "healthy" or s == "rejected" and "not newer" in c.states[t].detail for t, s in states.items()
+        ):
             c.stage = "done"
-            self._alert(Severity.INFO, f"campaign #{c.campaign_id} complete: {c.version} on "
-                                       f"{', '.join(f'D{t}' for t in live)}")
+            self._alert(
+                Severity.INFO,
+                f"campaign #{c.campaign_id} complete: {c.version} on {', '.join(f'D{t}' for t in live)}",
+            )
             return
         staged = [t for t in live if states[t] == "staged"]
         # drones in good order go first (a canary should not also be due for service)
@@ -211,8 +259,10 @@ class FleetManager:
         if cmd is not None:
             c.activating, c.activating_since = nxt, now
             label = "canary" if c.stage == "canary" else "next"
-            self._alert(Severity.INFO, f"campaign #{c.campaign_id}: {label} D{nxt} flies home to switch to "
-                                       f"{c.version}")
+            self._alert(
+                Severity.INFO,
+                f"campaign #{c.campaign_id}: {label} D{nxt} flies home to switch to {c.version}",
+            )
 
     def _halt(self, c: Campaign, why: str) -> None:
         c.stage, c.detail, c.activating = "halted", why, None

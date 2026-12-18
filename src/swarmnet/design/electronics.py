@@ -724,11 +724,11 @@ def generate_electronics(
     spine_z = round(fc_pos[2], 4)
     pdb_pos = (round((bat_pos[0] + fc_pos[0]) * 0.5, 4), 0.0, round(spine_z - 0.008, 4))
 
-    est_av_cruise = fc_info["cruise_w"] + sum(m["cruise_w"] for _, m in comp_meta) + sum(
-        s["cruise_w"] for s in servos
+    est_av_cruise = (
+        fc_info["cruise_w"] + sum(m["cruise_w"] for _, m in comp_meta) + sum(s["cruise_w"] for s in servos)
     )
-    est_av_peak = fc_info["peak_w"] + sum(m["peak_w"] for _, m in comp_meta) + sum(
-        s["peak_w"] for s in servos
+    est_av_peak = (
+        fc_info["peak_w"] + sum(m["peak_w"] for _, m in comp_meta) + sum(s["peak_w"] for s in servos)
     )
     pack = _infer_pack(model, total_prop_peak_w + est_av_peak, prop_cruise_w + est_av_cruise)
 
@@ -1040,11 +1040,7 @@ def generate_electronics(
     if model.propulsion:
         p = model.propulsion
         n_mot = max(1, len(geo_motors))
-        motor_centers = (
-            [_part_center(mp) for mp in geo_motors]
-            if geo_motors
-            else [(0.03, 0.0, spine_z)]
-        )
+        motor_centers = [_part_center(mp) for mp in geo_motors] if geo_motors else [(0.03, 0.0, spine_z)]
         per_mot_peak_w = p.max_power_w / n_mot
         per_mot_cruise_w = prop_cruise_w / n_mot
         per_mot_a = per_mot_peak_w / max(pack.min_v, 1.0)
@@ -1399,9 +1395,7 @@ def generate_electronics(
         rail_buckets.setdefault(d.rail, []).append(d)
 
     rails: list[PowerRail] = []
-    vbat_cruise = prop_cruise_w + sum(
-        d.cruise_w for d in devices if d.category not in ("battery", "motor")
-    )
+    vbat_cruise = prop_cruise_w + sum(d.cruise_w for d in devices if d.category not in ("battery", "motor"))
     vbat_peak = total_prop_peak_w + sum(
         d.peak_w for d in devices if d.category not in ("battery", "motor", "esc")
     )
@@ -1416,8 +1410,7 @@ def generate_electronics(
             cruise_a=round(vbat_cruise / pack.nominal_v, 2),
             peak_a=round(vbat_peak_a, 2),
             regulator=(
-                f"Direct {pack.cells}S bus via {pm_dev.ref} "
-                f"({pack.connector}, sized at {pack.min_v:.1f}V)"
+                f"Direct {pack.cells}S bus via {pm_dev.ref} ({pack.connector}, sized at {pack.min_v:.1f}V)"
             ),
             rated_a=round(vbat_rated, 1),
             headroom_pct=round(100.0 * (vbat_rated - vbat_peak_a) / vbat_rated, 1),
@@ -1799,9 +1792,7 @@ def evaluate_action(design: ElectronicsDesign, action: str, magnitude: float = 1
                 active_refs.update({"BAT1", "PM1", "PDB1", "FC1", dev.ref, mot_dev.ref})
                 active_pins.append(pin.port)
 
-    active_nets = [
-        w.id for w in design.wires if w.src_ref in active_refs and w.dst_ref in active_refs
-    ]
+    active_nets = [w.id for w in design.wires if w.src_ref in active_refs and w.dst_ref in active_refs]
     return {
         "action": act,
         "magnitude": round(mag, 2),
@@ -2160,9 +2151,7 @@ def render_schematic_svg(design: ElectronicsDesign) -> str:
                 f'<rect x="{cx}" y="{cy}" width="{box_w}" height="{box_h}" rx="10" '
                 'fill="#161920" stroke="#2B313D" stroke-width="1"/>'
             )
-            out.append(
-                f'<rect x="{cx}" y="{cy + 8}" width="3.5" height="{box_h - 16}" rx="2" fill="{col}"/>'
-            )
+            out.append(f'<rect x="{cx}" y="{cy + 8}" width="3.5" height="{box_h - 16}" rx="2" fill="{col}"/>')
             title = f"{d.ref} · {d.name}"
             if len(title) > 31:
                 title = title[:29] + "…"
@@ -2316,8 +2305,9 @@ def main(argv: list[str] | None = None) -> int:
         (ns.export_dir / f"{stem}-bom.csv").write_text(design.to_bom_csv(), encoding="utf-8")
         (ns.export_dir / f"{stem}-ardupilot.param").write_text(design.to_ardupilot_params(), encoding="utf-8")
         (ns.export_dir / f"{stem}-board_pins.h").write_text(design.to_pins_header(), encoding="utf-8")
-        (ns.export_dir / f"{stem}-board_bindings.py").write_text(design.to_python_bindings(),
-                                                                  encoding="utf-8")
+        (ns.export_dir / f"{stem}-board_bindings.py").write_text(
+            design.to_python_bindings(), encoding="utf-8"
+        )
 
     if ns.svg is not None:
         ns.svg.parent.mkdir(parents=True, exist_ok=True)

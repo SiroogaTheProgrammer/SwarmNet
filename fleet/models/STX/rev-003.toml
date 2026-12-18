@@ -122,6 +122,7 @@ max_power_w = 200          # ~18 A on 3S
 static_thrust_n = 7.5      # ~750 g (published 8x4 / 3S figures for 2212 1400 kV)
 prop_efficiency = 0.55
 motor_efficiency = 0.75
+x = -0.042                 # prop disc: 4 mm plate, 30 mm motor, 8 mm to the prop (cad/stx)
 
 [battery]
 name = "3S 4200 mAh LiPo (about 140 x 45 x 25 mm; weigh it)"

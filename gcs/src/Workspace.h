@@ -19,13 +19,17 @@ class QTextBrowser;
 class QTreeWidget;
 class QComboBox;
 class CodeEditor;
+class QStackedWidget;
+class FieldArea;
+class QTabBar;
 
 // ---------------------------------------------------------------- home
 class HomeView : public QWidget {
     Q_OBJECT
 public:
     struct Area { QString key, title, line; };
-    static QList<Area> areas();  // the six areas, in their order on the home panel (keys 1-6)
+    static constexpr int kCards = 4;
+    static QList<Area> areas();  // the four cards, in their order on the home panel (keys 1-4)
     explicit HomeView(QWidget *parent = nullptr);
     void setStatus(int area, const QString &text, bool live = false);
     void setFooter(const QString &text);
@@ -46,9 +50,9 @@ private:
     QStringList status_;
     QList<bool> live_;
     QString footer_;
-    QPixmap cardArt_[6];
+    QPixmap cardArt_[kCards];
     int hover_ = -1;
-    double hoverFrac_[6] = {};
+    double hoverFrac_[kCards] = {};
     QTimer animTimer_;
 };
 
@@ -82,7 +86,6 @@ public:
     explicit SimulatorArea(QWidget *parent = nullptr);
     QString scenario() const;  // repo-relative path of the selected scenario
     double speed() const;
-    void showTestSuite();
 
 signals:
     void startLive(const QString &scenario, double speed);
@@ -90,7 +93,6 @@ signals:
 
 private:
     void load();
-    QTabWidget *tabs_ = nullptr;
     QListWidget *list_;
     QLabel *title_, *desc_;
     QTextBrowser *briefing_ = nullptr;
@@ -116,9 +118,11 @@ class CodeMapArea : public QWidget {
 public:
     explicit CodeMapArea(CodeEditor *editor, QWidget *parent = nullptr);
     void refresh();  // reads the installed extensions and what each needs
+    void showTests();
 
 private:
     CodeEditor *editor_;
+    QTabWidget *tabs_;
 };
 
 // ---------------------------------------------------------------- field (real drones)
@@ -133,4 +137,25 @@ private:
     QComboBox *unit_;
     QLabel *checklist_;
     QJsonObject fleet_;
+};
+
+// ---------------------------------------------------------------- launch: simulated or real, one flow
+class LaunchArea : public QWidget {
+    Q_OBJECT
+public:
+    explicit LaunchArea(QWidget *parent = nullptr);
+    SimulatorArea *simulator() const { return sim_; }
+    FieldArea *field() const { return field_; }
+    void setReal(bool real);
+
+signals:
+    void startLive(const QString &scenario, double speed);
+    void stopLive();
+
+private:
+    SimulatorArea *sim_;
+    FieldArea *field_;
+    QStackedWidget *stack_;
+    QTabBar *mode_;
+    QLabel *note_;
 };

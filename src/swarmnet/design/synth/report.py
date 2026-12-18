@@ -37,8 +37,9 @@ def _table(obj, skip: set[str], defaults: object | None = None) -> list[str]:
     return out
 
 
-def model_toml(m: Model, header: str = "") -> str:
-    """A fleet revision file that ``design.model.load_model`` reads back to the same model."""
+def model_toml(m: Model, header: str = "", mission=None) -> str:
+    """A fleet revision file that ``design.model.load_model`` reads back to the same model;
+    with ``mission``, the ``[mission]`` it was designed for (``design/requirements.py``)."""
     lines = [f"# {line}" for line in header.splitlines()] + ([""] if header else [])
     lines += ["[model]"]
     lines += _table(
@@ -69,7 +70,12 @@ def model_toml(m: Model, header: str = "") -> str:
         lines += ["", "[battery]"] + _table(m.battery, set())
     if m.extensions:
         lines += ["", "[software]", f"extensions = {_fmt(list(m.extensions))}"]
-    return "\n".join(lines) + "\n"
+    out = "\n".join(lines) + "\n"
+    if mission is not None:
+        from ..requirements import mission_toml
+
+        out += "\n" + mission_toml(mission)
+    return out
 
 
 def to_json(syn: Synthesis) -> dict:
@@ -121,7 +127,7 @@ def to_json(syn: Synthesis) -> dict:
         },
         "verification": {k: v for k, v in ver.items() if k != "report"} if ver else None,
         "dynamics": syn.dynamics,
-        "model_toml": model_toml(r.model) if r and r.model else None,
+        "model_toml": model_toml(r.model, mission=syn.mission) if r and r.model else None,
     }
 
 

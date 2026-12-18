@@ -30,6 +30,9 @@ class Plate;
 class HomeView;
 class SimulatorArea;
 class FieldArea;
+class LaunchArea;
+class CodeMapArea;
+class QTabWidget;
 class DesignArea;
 class LiquidBackdrop;
 class QDialog;
@@ -51,7 +54,8 @@ public:
     void synthesize(const QString &cliArgs);  // Design → Synthesize with CLI args
     void openCad(const QString &codename);    // Design → 3D · CAD for this model
     void openAirfoil(const QString &path);    // Design → Airfoils with this .dat file
-    void showDesignTab(int index);           // 0 models, 1 units, 2 aerodynamics, 3 history, 4 synthesize
+    void showDesignTab(int index);           // a DesignArea::Page
+    void showOps(int page);                  // 0 launch, 1 map, 2 rollout, 3 log
     void setReducedMotion(bool on, bool persist = true);
     QString layoutReport() const;            // minimum sizes of the strip and every area (sizing diagnostics)
     // Runs one terminal command line (`;` separates several); `done` gets its output text.
@@ -127,6 +131,9 @@ private:
     HomeView *home_ = nullptr;
     SimulatorArea *simulator_ = nullptr;
     FieldArea *field_ = nullptr;
+    LaunchArea *launch_ = nullptr;
+    CodeMapArea *codeArea_ = nullptr;
+    QTabWidget *ops_ = nullptr;
     DesignArea *design_ = nullptr;
     QDialog *updateDialog_ = nullptr;
     Terminal *terminal_ = nullptr;

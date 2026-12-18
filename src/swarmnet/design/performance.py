@@ -22,14 +22,15 @@ What it reports, and how:
 
 Honest limits: linear aerodynamics (no post-stall), induced drag within about 5 %, the
 fuselage only as an empirical pitching moment (none without ``[fuselage]``; its drag is in
-``parasite_cda_m2``), no elevator or flap model, no propeller slipstream, still air.
+``parasite_cda_m2``; the landing gear's comes from its wheels and struts, ``gear_cda_m2``),
+no elevator or flap model, no propeller slipstream, still air.
 """
 
 from __future__ import annotations
 
 import math
 
-from . import airfoils, vlm
+from . import airfoils, controls, vlm
 from .model import Model
 
 G = 9.81
@@ -65,7 +66,28 @@ def _interp(x: float, xs: list[float], ys: list[float]) -> float:
     return ys[i] + t * (ys[i + 1] - ys[i])
 
 
-def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4) -> dict:
+def analyse(
+    model: Model,
+    alt_m: float = 0.0,
+    n_span: int = 12,
+    n_chord: int = 4,
+    *,
+    refine: bool = False,
+    trimmed: bool = False,
+) -> dict:
+    """The vortex-lattice and performance report. With ``refine`` the stall angle is the
+    interpolated crossing of the first strip's section maximum (not the 0.25 deg step past it)
+    and the speeds for least power, best glide and best range are golden-section optima (not
+    the 0.5 m/s grid point), so every figure varies smoothly with the design: what a
+    gradient-based optimiser (``design/tune.py``) needs.
+
+    With ``trimmed`` the power curve is flown trimmed: at each speed the angle of attack and the
+    elevator (elevons, ruddervators) are solved together for the weight's lift and zero pitching
+    moment about the CG (airfoil and fuselage moments included), and the drag is that of the
+    trimmed circulation: induced from the Trefftz plane, profile strip by strip at each strip's
+    own lift, so a tail carrying a download costs what it costs and the CG moves the figures.
+    Without it the polar is the one at the stab's set incidence. The stall stays untrimmed in
+    both."""
     rho = airfoils.isa_density(alt_m)
     lat = vlm.build(model, n_span, n_chord)
     s, c, b = lat.s_ref, lat.c_ref, lat.b_ref
@@ -117,12 +139,31 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
     v_guess = 12.0
     alpha_stall, stall_strip = 15.0, -1
     for _ in range(3):
-        a = -2.0
+        a, r_prev = -2.0, None
         while a < 25.0:
             r, at = stall_ratio(a, v_guess)
             if r >= 1.0:
                 break
+            r_prev = r
             a += 0.25
+        if refine and r_prev is not None:  # where the ratio crosses 1 (Illinois regula falsi)
+            lo, hi, f_lo, f_hi, side = a - 0.25, a, r_prev - 1.0, r - 1.0, 0
+            for _ in range(40):
+                mid = (lo * f_hi - hi * f_lo) / (f_hi - f_lo)
+                f_mid = stall_ratio(mid, v_guess)[0] - 1.0
+                if abs(f_mid) < 1e-12 or hi - lo < 1e-10:
+                    break
+                if (f_mid > 0) == (f_hi > 0):
+                    hi, f_hi = mid, f_mid
+                    if side == 1:
+                        f_lo /= 2
+                    side = 1
+                else:
+                    lo, f_lo = mid, f_mid
+                    if side == -1:
+                        f_hi /= 2
+                    side = -1
+            a = mid
         alpha_stall, stall_strip = a, at
         cl_max = c0.cl + cl_a * math.radians(alpha_stall)
         v_guess = math.sqrt(2 * weight / (rho * s * max(cl_max, 0.05)))
@@ -153,14 +194,45 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
     v_trim = math.sqrt(2 * weight / (rho * s * cl_trim)) if cl_trim and cl_trim > 0 else None
 
     # ---------------------------------------------------------------- drag at a flight speed
-    parasite = model.parasite_cda_m2
+    parasite = model.parasite_cda_m2 + model.gear_cda_m2
+
+    # the elevator's circulation per radian, and its lift and moment slopes (controls.py)
+    trim_lin = None
+    if trimmed:
+        dtheta = controls.deflection_angles(model, lat, "elevator")
+        if any(dtheta):
+            v4 = vlm.freestream(4.0, 0.0)
+            rhs = [-vlm._dot(v4, controls._chord_dir(p)) * d for p, d in zip(lat.panels, dtheta, strict=True)]
+            dgam = vlm._lu_solve(lat.lu, lat.piv, rhs)
+            de = controls.derivatives(model, lat, 4.0, ref)["elevator"]
+            trim_lin = (dgam, de["cl"], de["cm"])
+    cm0 = c0.cm + cm_foil
+
+    def trim_state(cl: float) -> tuple[float, float, list[float]] | None:
+        """(alpha deg, elevator rad, circulation) for lift coefficient ``cl`` at Cm = 0."""
+        if trim_lin is None:
+            return None
+        dgam, cl_d, cm_d = trim_lin
+        det = cl_a * cm_d - cl_d * cm_a
+        if abs(det) < 1e-12:
+            return None
+        a = ((cl - c0.cl) * cm_d - cl_d * -cm0) / det
+        d = (cl_a * -cm0 - cm_a * (cl - c0.cl)) / det
+        gam = [math.cos(a) * gx[i] + math.sin(a) * gz[i] + d * dgam[i] for i in range(len(gx))]
+        return math.degrees(a), d, gam
 
     def drag_coeffs(speed: float) -> tuple[float, float, float, float]:
         """(CL, alpha, CD induced, CD profile + parasite) in level flight at ``speed``."""
         cl = 2 * weight / (rho * speed * speed * s)
-        alpha = math.degrees((cl - c0.cl) / cl_a)
-        cdi = _interp(cl, cls_p, cdi_p)
-        cls = strip_cls(alpha)
+        ts = trim_state(cl)
+        if ts is not None:
+            alpha, _, gam = ts
+            cdi = vlm.induced_drag(lat, gam) / (0.5 * s)
+            cls = vlm.strip_cl(lat, gam)
+        else:
+            alpha = math.degrees((cl - c0.cl) / cl_a)
+            cdi = _interp(cl, cls_p, cdi_p)
+            cls = strip_cls(alpha)
         cdp = 0.0
         for i, strip in enumerate(lat.strips):
             re = airfoils.reynolds(speed, strip.chord, rho)
@@ -173,35 +245,63 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
     avionics = model.avionics_w
     usable_wh = model.battery.wh * model.battery.usable_fraction if model.battery else 0.0
 
-    curve = []
-    v = 1.05 * v_stall
-    v_top = max(3.5 * v_stall, 30.0)
-    while v <= v_top:
+    def point(v: float, digits: int | None = 2) -> dict:
         cl, alpha, cdi, cdp = drag_coeffs(v)
         cd = cdi + cdp
         d = 0.5 * rho * v * v * s * cd
         p_req = d * v
-        curve.append(
-            {
-                "v": round(v, 2),
-                "cl": cl,
-                "alpha": alpha,
-                "cd": cd,
-                "cdi": cdi,
-                "cdp": cdp,
-                "ld": cl / cd,
-                "drag_n": d,
-                "p_req_w": p_req,
-                "p_elec_w": p_req / eta + avionics,
-                "climb_mps": (p_avail - p_req) / weight,
-            }
-        )
+        return {
+            "v": round(v, digits) if digits is not None else v,
+            "cl": cl,
+            "alpha": alpha,
+            "cd": cd,
+            "cdi": cdi,
+            "cdp": cdp,
+            "ld": cl / cd,
+            "drag_n": d,
+            "p_req_w": p_req,
+            "p_elec_w": p_req / eta + avionics,
+            "climb_mps": (p_avail - p_req) / weight,
+        }
+
+    curve = []
+    v = 1.05 * v_stall
+    v_top = max(3.5 * v_stall, 30.0)
+    while v <= v_top:
+        curve.append(point(v))
         v += 0.5
-    best_glide = max(curve, key=lambda r: r["ld"])
-    min_power = min(curve, key=lambda r: r["p_elec_w"])
+
+    def best(key, sign: float) -> dict:
+        """The grid point that maximises ``sign * key``, or with ``refine`` the golden-section
+        optimum within a grid step of it."""
+        top = max(curve, key=lambda r: sign * key(r))
+        if not refine:
+            return top
+        lo, hi = max(1.05 * v_stall, top["v"] - 0.5), min(v_top, top["v"] + 0.5)
+        g = (math.sqrt(5) - 1) / 2
+        a, b = hi - g * (hi - lo), lo + g * (hi - lo)
+        fa, fb = sign * key(point(a, None)), sign * key(point(b, None))
+        for _ in range(40):
+            if fa > fb:
+                hi, b, fb = b, a, fa
+                a = hi - g * (hi - lo)
+                fa = sign * key(point(a, None))
+            else:
+                lo, a, fa = a, b, fb
+                b = lo + g * (hi - lo)
+                fb = sign * key(point(b, None))
+        return point(0.5 * (lo + hi), None)
+
+    best_glide = best(lambda r: r["ld"], 1.0)
+    min_power = best(lambda r: r["p_elec_w"], -1.0)
     # nobody loiters 5 % above stall: endurance is quoted at a safe loiter speed
-    loiter = min((r for r in curve if r["v"] >= max(min_power["v"], 1.25 * v_stall)), key=lambda r: r["v"])
-    best_range = max(curve, key=lambda r: r["v"] / r["p_elec_w"])
+    if refine:
+        loiter = point(max(min_power["v"], 1.25 * v_stall), None)
+    else:
+        loiter = min(
+            (r for r in curve if r["v"] >= max(min_power["v"], 1.25 * v_stall)), key=lambda r: r["v"]
+        )
+    best_range = best(lambda r: r["v"] / r["p_elec_w"], 1.0)
     flyable = [r for r in curve if r["p_req_w"] <= p_avail]
     v_max = max(r["v"] for r in flyable) if flyable else None
     best_climb = max(curve, key=lambda r: r["climb_mps"])
@@ -220,6 +320,10 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
         "ld_max": best_glide["ld"],
         "sink_mps": best_glide["v"] / best_glide["ld"],
         "v_loiter": loiter["v"],
+        "trimmed": trim_lin is not None,
+        "elevator_loiter_deg": (
+            math.degrees(ts[1]) if (ts := trim_state(loiter["cl"])) is not None else None
+        ),
         "p_cruise_w": loiter["p_elec_w"],
         "endurance_min": 60 * usable_wh / loiter["p_elec_w"] if usable_wh else 0.0,
         "range_km": best_range["v"] * usable_wh * 3.6 / best_range["p_elec_w"] if usable_wh else 0.0,
@@ -227,6 +331,8 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
         "v_climb": best_climb["v"],
         "turns": [turn(30), turn(45)],
         "thrust_to_weight": (prop.static_thrust_n / weight) if prop else 0.0,
+        "parasite_cda_m2": model.parasite_cda_m2,
+        "gear_cda_m2": model.gear_cda_m2,
     }
 
     hover = None
@@ -366,6 +472,15 @@ def summary_lines(report: dict) -> list[str]:
         f"  endurance {p['endurance_min']:.0f} min, range {p['range_km']:.1f} km, max level "
         + (f"{p['v_max_level']:.1f} m/s" if p["v_max_level"] else "n/a"),
     ]
+    if p.get("trimmed"):
+        lines.append(
+            f"  flown trimmed: elevator {p['elevator_loiter_deg']:+.1f} deg at loiter (+ trailing edge down)"
+        )
+    if p.get("gear_cda_m2"):
+        lines.append(
+            f"  drag area: body {p['parasite_cda_m2'] * 1e4:.0f} cm2 + landing gear "
+            f"{p['gear_cda_m2'] * 1e4:.0f} cm2 (wheels and struts, unfaired)"
+        )
     if report["hover"]:
         h = report["hover"]
         lines.append(f"  hover {h['power_w']:.0f} W, {h['endurance_min']:.1f} min on the battery")

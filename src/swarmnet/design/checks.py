@@ -12,7 +12,16 @@ from functools import cache
 from importlib.metadata import entry_points
 from pathlib import Path
 
-from .model import LOG_KINDS, MODEL_TYPES, SURFACE_ROLES, UNIT_STATUSES, Fleet, Model
+from .model import (
+    LOG_KINDS,
+    MODEL_TYPES,
+    PROP_ROTATIONS,
+    SURFACE_ROLES,
+    UNIT_STATUSES,
+    Fleet,
+    Model,
+    prop_count,
+)
 
 ENTRY_POINT_GROUP = "swarmnet.extensions"  # same registry the onboard runtime resolves names in
 
@@ -94,6 +103,10 @@ def check_model(m: Model) -> list[Finding]:
             f"static thrust to weight {m.propulsion.static_thrust_n / (m.mass_kg * 9.81):.2f}: "
             "weak climb and hand launch",
         )
+    if m.propulsion and m.propulsion.rotation not in PROP_ROTATIONS:
+        add("error", f"[propulsion] rotation is one of {', '.join(r for r in PROP_ROTATIONS if r)}")
+    if m.propulsion and m.propulsion.rotation in ("outboard", "inboard") and prop_count(m.propulsion) < 2:
+        add("error", f"[propulsion] rotation {m.propulsion.rotation!r} is for a pair of props")
     have = m.sensors
     for sensor, (level, why) in CORE_NEEDS.items():
         if sensor not in have:
@@ -106,6 +119,16 @@ def check_model(m: Model) -> list[Finding]:
         missing = [s for s in reqs[ext] if s not in have]
         if missing:
             add("error", f"extension {ext!r} needs {', '.join(missing)}, which no component provides")
+    if m.gear:
+        from .gear import checks as gear_checks
+
+        try:
+            g = gear_checks(m)
+        except (ValueError, ZeroDivisionError) as e:
+            add("error", f"landing gear: {e}")
+        else:
+            for level, text in g["findings"] if g else ():
+                add(level, f"landing gear: {text}")
     return out
 
 

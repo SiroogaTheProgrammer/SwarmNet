@@ -1,4 +1,5 @@
 #include "Viewer3D.h"
+#include "FlightPose.h"
 
 #include "Theme.h"
 
@@ -229,6 +230,7 @@ void Viewer3D::setMesh(const QJsonObject &mesh, bool keepCamera) {
             const bool roll = c == QStringLiteral("aileron") || c == QStringLiteral("elevon") || c == QStringLiteral("flaperon");
             const bool left = p.name.contains(QStringLiteral("(left)"));
             p.sense = (roll && left) ? -1.f : 1.f;
+            p.control = c;
         }
         const QJsonArray hub = meta.value(QStringLiteral("hub")).toArray(), spin = meta.value(QStringLiteral("axis")).toArray();
         if ((p.kind == QStringLiteral("prop") || p.kind == QStringLiteral("rotor")) && hub.size() == 3 && spin.size() == 3) {
@@ -322,6 +324,37 @@ void Viewer3D::setActuation(const QHash<QString, double> &surfaces, const QHash<
         spinTimer_->start();
     }
     update();
+}
+
+void Viewer3D::setPose(const QQuaternion &bodyToEarth, const QVector3D &pivot, float lift) {
+    QMatrix4x4 m;
+    m.translate(pivot + QVector3D(0, 0, lift));
+    m.rotate(flightpose::modelFrame(bodyToEarth));
+    m.translate(-pivot);
+    poseM_ = m;
+    posed_ = true;
+    update();
+}
+
+void Viewer3D::setChannels(const QHash<QString, double> &deg, double throttle) {
+    channels_ = deg;
+    QHash<QString, double> spin;
+    if (throttle > 0)
+        for (const Part &p : parts_)
+            if (p.hand != 0) spin.insert(p.name, throttle);
+    setActuation({}, spin);
+}
+
+void Viewer3D::setHud(const QString &text) {
+    hud_ = text;
+    update();
+}
+
+void Viewer3D::clearPose() {
+    posed_ = false;
+    channels_.clear();
+    hud_.clear();
+    setActuation({}, {});
 }
 
 void Viewer3D::setDeflection(double deg) {
@@ -490,6 +523,7 @@ QColor Viewer3D::colorOf(const Part &p) const {
         return QColor(0x3A, 0x3F, 0x45);  // blades: dark composite
     }
     if (p.kind == QStringLiteral("control")) return QColor(0xB4, 0xBE, 0xC6);
+    if (p.kind == QStringLiteral("gear")) return QColor(0x2F, 0x33, 0x38);  // tyres and steel struts
     if (p.group == QStringLiteral("body")) return QColor(0xA9, 0xB1, 0xB8);
     return QColor(0xC9, 0xCF, 0xD4);
 }
@@ -539,11 +573,13 @@ void Viewer3D::paintGL() {
             m.translate(p.hub);
             m.rotate(p.spin, p.spinAxis);
             m.translate(-p.hub);
-            return m;
+            return posed_ ? poseM_ * m : m;
         }
         const auto own = partDefl_.constFind(p.name);
-        const double deg = own != partDefl_.cend() ? own.value() : deflection_ * p.sense;
-        if (p.sense == 0 || deg == 0) return m;
+        const double deg = !channels_.isEmpty()   ? flightpose::surfaceDeflection(p.control, p.sense, channels_)
+                           : own != partDefl_.cend() ? own.value()
+                                                     : deflection_ * p.sense;
+        if (p.sense == 0 || deg == 0) return posed_ ? poseM_ * m : m;
         QVector3D axis = (p.hingeB - p.hingeA).normalized();
         const QVector3D aft(1, 0, 0);
         // rotating about +axis by +angle moves an aft point by axis x aft: make that point down
@@ -554,7 +590,7 @@ void Viewer3D::paintGL() {
         m.translate(p.hingeA);
         m.rotate(float(deg), axis);
         m.translate(-p.hingeA);
-        return m;
+        return posed_ ? poseM_ * m : m;
     };
     auto drawParts = [&](bool internalPass, bool ghost) {
         solid_->bind();
@@ -670,6 +706,7 @@ void Viewer3D::drawOverlay(QPainter &p) {
             chip(p, s + QPointF(9, 6), QStringLiteral("NP"), kCyan);
         }
     }
+    if (!hud_.isEmpty()) chip(p, QPointF(18, 86), hud_, kBone);  // a flight replay's clock and state, under the size line
     // axis triad, top right under the tools pill (the bottom carries the mode and control pills)
     const QPointF o(width() - 46, 104);
     const QMatrix4x4 v = viewMatrix();

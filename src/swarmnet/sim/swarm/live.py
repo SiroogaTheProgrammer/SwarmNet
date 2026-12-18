@@ -75,28 +75,63 @@ class LiveRun:
         with self.lock:
             g = self.sim.ground
             out: dict[str, Any] = {
-                "live": True, "done": self.done, "paused": self.paused, "t": round(self.sim.clock.now(), 1),
-                "frames": self.rec.frames[since:], "next": len(self.rec.frames),
+                "live": True,
+                "done": self.done,
+                "paused": self.paused,
+                "t": round(self.sim.clock.now(), 1),
+                "frames": self.rec.frames[since:],
+                "next": len(self.rec.frames),
                 "events": sorted(self.rec.events, key=lambda e: e["t"]),
-                "tasks": [{"id": t.task_id, "status": t.status, "requester": t.request.requester,
-                           "capability": t.request.capability,
-                           "reason": str(t.request.details.get("reason", "")),
-                           "x": t.request.position.x if t.request.position else None,
-                           "y": t.request.position.y if t.request.position else None,
-                           "by": t.decided_by, "drone": t.assigned_to} for t in g.tasks],
-                "audit": [{"t": round(a.t, 1), "operator": a.operator, "role": a.role, "action": a.action,
-                           "target": a.target, "allowed": a.allowed, "detail": a.detail}
-                          for a in g.audit[-30:]],
-                "campaigns": [{"id": c.campaign_id, "version": c.version, "stage": c.stage,
-                               "detail": c.detail, "operator": c.operator,
-                               "states": {str(n): st.state for n, st in c.states.items()}}
-                              for c in g.fleet_manager.campaigns],
-                "fleet": [{"node": n, "software": e.software, "flight_h": round(e.flight_time_s / 3600, 2),
-                           "battery": round(e.battery, 3),
-                           "stale": round(e.staleness(self.sim.clock.now()), 1),
-                           "maintenance_due": n in g.fleet_manager.maintenance_due,
-                           "battery_low": n in g.fleet_manager.low_battery,
-                           "lost": n in g.declared_lost} for n, e in sorted(g.fleet.items())],
+                "tasks": [
+                    {
+                        "id": t.task_id,
+                        "status": t.status,
+                        "requester": t.request.requester,
+                        "capability": t.request.capability,
+                        "reason": str(t.request.details.get("reason", "")),
+                        "x": t.request.position.x if t.request.position else None,
+                        "y": t.request.position.y if t.request.position else None,
+                        "by": t.decided_by,
+                        "drone": t.assigned_to,
+                    }
+                    for t in g.tasks
+                ],
+                "audit": [
+                    {
+                        "t": round(a.t, 1),
+                        "operator": a.operator,
+                        "role": a.role,
+                        "action": a.action,
+                        "target": a.target,
+                        "allowed": a.allowed,
+                        "detail": a.detail,
+                    }
+                    for a in g.audit[-30:]
+                ],
+                "campaigns": [
+                    {
+                        "id": c.campaign_id,
+                        "version": c.version,
+                        "stage": c.stage,
+                        "detail": c.detail,
+                        "operator": c.operator,
+                        "states": {str(n): st.state for n, st in c.states.items()},
+                    }
+                    for c in g.fleet_manager.campaigns
+                ],
+                "fleet": [
+                    {
+                        "node": n,
+                        "software": e.software,
+                        "flight_h": round(e.flight_time_s / 3600, 2),
+                        "battery": round(e.battery, 3),
+                        "stale": round(e.staleness(self.sim.clock.now()), 1),
+                        "maintenance_due": n in g.fleet_manager.maintenance_due,
+                        "battery_low": n in g.fleet_manager.low_battery,
+                        "lost": n in g.declared_lost,
+                    }
+                    for n, e in sorted(g.fleet.items())
+                ],
             }
             if since == 0:
                 out["meta"], out["static"] = self.rec.meta, self.rec.static
@@ -110,19 +145,32 @@ class LiveRun:
 
             from ..gz_world import png_bytes
             from .terrain import Terrain
+
             t = self.sim.terrain or Terrain(self.scn)
-            self._terrain = {"png_b64": base64.b64encode(png_bytes(t.world)).decode(),
-                             "origin": [t.origin.x, t.origin.y], "res_m": t.res,
-                             "cols": t.cols, "rows": t.rows}
+            self._terrain = {
+                "png_b64": base64.b64encode(png_bytes(t.world)).decode(),
+                "origin": [t.origin.x, t.origin.y],
+                "res_m": t.res,
+                "cols": t.cols,
+                "rows": t.rows,
+            }
         return self._terrain
 
-    def command(self, command: str, target: int, position: Vec3 | None, user: str, role: str,
-                args: dict[str, float] | None = None) -> bool:
+    def command(
+        self,
+        command: str,
+        target: int,
+        position: Vec3 | None,
+        user: str,
+        role: str,
+        args: dict[str, float] | None = None,
+    ) -> bool:
         with self.lock:
             c = self.sim.ground.command(command, target, position, operator=user, role=role, args=args)
             if c:
-                self.rec.event(self.sim.clock.now(), "operator", target, f"{user}: {command} D{target}",
-                               "info")
+                self.rec.event(
+                    self.sim.clock.now(), "operator", target, f"{user}: {command} D{target}", "info"
+                )
             return c is not None
 
     def release(self, image: bytes, version: str, signature: bytes, user: str, role: str) -> dict:
@@ -131,8 +179,13 @@ class LiveRun:
             c = fm.start_campaign(image, version, signature, operator=user, role=role)
             if c is None:
                 return {"ok": False, "error": "only a commander may push software"}
-            self.rec.event(self.sim.clock.now(), "fleet", 0, f"{user}: update campaign #{c.campaign_id} "
-                                                             f"({version}) started", "info")
+            self.rec.event(
+                self.sim.clock.now(),
+                "fleet",
+                0,
+                f"{user}: update campaign #{c.campaign_id} ({version}) started",
+                "info",
+            )
             return {"ok": True, "campaign": c.campaign_id, "targets": list(c.targets)}
 
     def decide(self, task_id: int, approve: bool, user: str, role: str) -> bool:
@@ -141,8 +194,13 @@ class LiveRun:
             if approve:
                 c = g.approve(task_id, operator=user, role=role)
                 if c:
-                    self.rec.event(self.sim.clock.now(), "operator", c.target,
-                                   f"{user} approved task #{task_id}: D{c.target} investigates", "info")
+                    self.rec.event(
+                        self.sim.clock.now(),
+                        "operator",
+                        c.target,
+                        f"{user} approved task #{task_id}: D{c.target} investigates",
+                        "info",
+                    )
                 return c is not None
             return g.reject(task_id, operator=user, role=role)
 
@@ -168,19 +226,30 @@ def make_self_signed(directory: Path) -> tuple[Path, Path]:
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "SwarmNet localhost")])
     now = datetime.datetime.now(datetime.UTC)
-    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-            .serial_number(x509.random_serial_number())
-            .not_valid_before(now - datetime.timedelta(minutes=5))
-            .not_valid_after(now + datetime.timedelta(days=30))
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost"),
-                                                        x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
-                           critical=False)
-            .sign(key, hashes.SHA256()))
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+            ),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
     cert_path, key_path = directory / "live-cert.pem", directory / "live-key.pem"
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     key_path.touch(mode=0o600)
-    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                           serialization.NoEncryption()))
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+    )
     return cert_path, key_path
 
 
@@ -250,8 +319,9 @@ class Handler(HardenedHandler):
             return
         if self.path == "/api/login":
             code = body.get("code")
-            s, why = self.auth.attempt(str(body.get("user", "")), str(body.get("password", "")),
-                                       str(code) if code else None)
+            s, why = self.auth.attempt(
+                str(body.get("user", "")), str(body.get("password", "")), str(code) if code else None
+            )
             if s is None:
                 self._json(401, {"error": LOGIN_MESSAGES.get(why, "login failed"), "reason": why})
             else:
@@ -283,6 +353,7 @@ class Handler(HardenedHandler):
         elif self.path == "/api/update":
             import base64
             import binascii
+
             try:
                 image = base64.b64decode(str(body.get("image_b64", "")), validate=True)
                 sig = base64.b64decode(str(body.get("signature_b64", "")), validate=True)
@@ -306,13 +377,17 @@ class Handler(HardenedHandler):
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="swarmnet-live", description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        prog="swarmnet-live", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("scenario", type=Path)
     ap.add_argument("--speed", type=float, default=5.0, help="simulated seconds per real second")
     ap.add_argument("--users", type=Path, help="users file from `python -m swarmnet.ground.auth add`")
-    ap.add_argument("--demo-users", action="store_true",
-                    help="throw-away 'operator' (with authenticator secret) and 'viewer' accounts, printed")
+    ap.add_argument(
+        "--demo-users",
+        action="store_true",
+        help="throw-away 'operator' (with authenticator secret) and 'viewer' accounts, printed",
+    )
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8766)
     ap.add_argument("--tls-cert", type=Path)
@@ -320,10 +395,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--self-signed", action="store_true", help="generate a localhost certificate in out/tls/")
     ap.add_argument("--insecure-http", action="store_true", help="allow plain HTTP on a non-loopback address")
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--release-pub", type=Path,
-                    help="release public key (tools/sign_release.py keygen) the drones trust")
-    ap.add_argument("--demo-users-file", type=Path, help="with --demo-users: also write the throw-away "
-                                                         "credentials here (0600), for a GUI to read")
+    ap.add_argument(
+        "--release-pub", type=Path, help="release public key (tools/sign_release.py keygen) the drones trust"
+    )
+    ap.add_argument(
+        "--demo-users-file",
+        type=Path,
+        help="with --demo-users: also write the throw-away credentials here (0600), for a GUI to read",
+    )
     args = ap.parse_args(argv)
     if args.self_signed:
         args.tls_cert, args.tls_key = make_self_signed(Path("out/tls"))
@@ -346,8 +425,10 @@ def main(argv: list[str] | None = None) -> int:
                 secret = auth.enroll_totp(user)
                 demo[user]["totp"] = secret
                 pad = "\n" + " " * 14
-                line += (f"{pad}authenticator secret: {secret}{pad}{totp_uri(secret, user)}"
-                         f"{pad}current code: python -m swarmnet.ground.auth code {secret}")
+                line += (
+                    f"{pad}authenticator secret: {secret}{pad}{totp_uri(secret, user)}"
+                    f"{pad}current code: python -m swarmnet.ground.auth code {secret}"
+                )
             print(line, flush=True)
         if args.demo_users_file:
             fd = os.open(args.demo_users_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -359,8 +440,9 @@ def main(argv: list[str] | None = None) -> int:
     release_public = args.release_pub.read_bytes() if args.release_pub else None
     live = LiveRun(load_swarm(args.scenario), args.speed, release_public)
     live.start()
-    server = http.server.ThreadingHTTPServer((args.host, args.port),
-                                             functools.partial(Handler, live=live, auth=auth, tls=tls))
+    server = http.server.ThreadingHTTPServer(
+        (args.host, args.port), functools.partial(Handler, live=live, auth=auth, tls=tls)
+    )
     if tls:
         ctx = server_context(args.tls_cert, args.tls_key)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)

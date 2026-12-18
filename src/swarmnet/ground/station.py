@@ -51,8 +51,16 @@ from .fleet import FleetManager
 GROUND_ID = 0
 GROUND_DOWNLINK = {MISSION: 0.0, COMMANDS: 0.0, UPDATE_OFFER: 0.0, UPDATE_CHUNK: 0.0}
 COMMAND_ROLES = ("operator", "commander")
-COMMANDS_KNOWN = ("rtb", "resume", "investigate", "goto", "hold", "set_flight", "declare_lost",
-                  "update_activate")
+COMMANDS_KNOWN = (
+    "rtb",
+    "resume",
+    "investigate",
+    "goto",
+    "hold",
+    "set_flight",
+    "declare_lost",
+    "update_activate",
+)
 COMMAND_ARGS = ("alt_m", "speed_mps", "radius_m", "duration_s")  # the parameters an operator may set
 COMMANDER_ONLY = ("update_activate",)
 
@@ -104,10 +112,16 @@ class Picture:
 
 
 class GroundStation:
-    def __init__(self, clock: Clock, transport: Transport, mission: Mission | None = None,
-                 extensions: tuple[tuple, ...] = (),
-                 mission_interval_s: float = 5.0, command_resends: int = 5,
-                 command_resend_interval_s: float = 4.0) -> None:
+    def __init__(
+        self,
+        clock: Clock,
+        transport: Transport,
+        mission: Mission | None = None,
+        extensions: tuple[tuple, ...] = (),
+        mission_interval_s: float = 5.0,
+        command_resends: int = 5,
+        command_resend_interval_s: float = 4.0,
+    ) -> None:
         self.node_id = GROUND_ID
         self.clock = clock
         self.bus = Bus()
@@ -175,26 +189,48 @@ class GroundStation:
         for t in self.tasks:  # one open request per requester/capability/place/subject
             if t.request.details.get("suspect") != r.details.get("suspect"):
                 continue
-            same_place = (r.position is None or t.request.position is None
-                          or (t.request.position - r.position).norm_h() < 200)
-            if (t.status == "pending" and t.request.requester == r.requester
-                    and t.request.capability == r.capability and same_place):
+            same_place = (
+                r.position is None
+                or t.request.position is None
+                or (t.request.position - r.position).norm_h() < 200
+            )
+            if (
+                t.status == "pending"
+                and t.request.requester == r.requester
+                and t.request.capability == r.capability
+                and same_place
+            ):
                 t.request = r
                 return
         self.tasks.append(PendingTask(len(self.tasks) + 1, r))
 
     # ------------------------------------------------------------------ operator actions
-    def command(self, command: str, target: int = 0, position: Vec3 | None = None, *, operator: str,
-                role: str, args: dict[str, float] | None = None) -> Command | None:
+    def command(
+        self,
+        command: str,
+        target: int = 0,
+        position: Vec3 | None = None,
+        *,
+        operator: str,
+        role: str,
+        args: dict[str, float] | None = None,
+    ) -> Command | None:
         """Issue an operator command. Refused (and audited) unless ``role`` may command."""
         now = self.clock.now()
-        allowed = (role in COMMAND_ROLES and command in COMMANDS_KNOWN
-                   and (command not in COMMANDER_ONLY or role == "commander"))
+        allowed = (
+            role in COMMAND_ROLES
+            and command in COMMANDS_KNOWN
+            and (command not in COMMANDER_ONLY or role == "commander")
+        )
         detail = ""
         if not allowed:
-            detail = ("unknown command" if command not in COMMANDS_KNOWN
-                      else "commander only" if command in COMMANDER_ONLY and role in COMMAND_ROLES
-                      else "role may not command")
+            detail = (
+                "unknown command"
+                if command not in COMMANDS_KNOWN
+                else "commander only"
+                if command in COMMANDER_ONLY and role in COMMAND_ROLES
+                else "role may not command"
+            )
         revoke = getattr(self.transport, "revoke", None)
         if allowed and command == "declare_lost" and revoke is not None and target != GROUND_ID:
             detail = f"keys revoked, group key rotated to epoch {revoke(target)}"
@@ -210,8 +246,9 @@ class GroundStation:
         self._resend.append([c, self.command_resends, now])
         return c
 
-    def approve(self, task_id: int, *, operator: str, role: str, duration_s: float = 120.0,
-                radius_m: float = 300.0) -> Command | None:
+    def approve(
+        self, task_id: int, *, operator: str, role: str, duration_s: float = 120.0, radius_m: float = 300.0
+    ) -> Command | None:
         """Approve an extension's task request: the nearest fresh, live drone investigates; a
         quarantine request declares the suspect lost."""
         task = next((t for t in self.tasks if t.task_id == task_id and t.status == "pending"), None)
@@ -226,14 +263,25 @@ class GroundStation:
         if task.request.position is None:
             return None
         now, pos = self.clock.now(), task.request.position
-        candidates = [e for e in self.fleet.values()
-                      if e.pose is not None and e.node_id not in self.declared_lost and e.staleness(now) < 30
-                      and self.fleet_manager.fit_for_tasking(e.node_id)]
+        candidates = [
+            e
+            for e in self.fleet.values()
+            if e.pose is not None
+            and e.node_id not in self.declared_lost
+            and e.staleness(now) < 30
+            and self.fleet_manager.fit_for_tasking(e.node_id)
+        ]
         if not candidates:
             return None
         drone = min(candidates, key=lambda e: (e.pose.position - pos).norm_h())
-        c = self.command("investigate", drone.node_id, pos, operator=operator, role=role,
-                         args={"duration_s": duration_s, "radius_m": radius_m})
+        c = self.command(
+            "investigate",
+            drone.node_id,
+            pos,
+            operator=operator,
+            role=role,
+            args={"duration_s": duration_s, "radius_m": radius_m},
+        )
         if c is not None:
             task.status, task.decided_by, task.assigned_to = "approved", operator, drone.node_id
         return c
@@ -241,16 +289,18 @@ class GroundStation:
     def reject(self, task_id: int, *, operator: str, role: str) -> bool:
         task = next((t for t in self.tasks if t.task_id == task_id and t.status == "pending"), None)
         allowed = task is not None and role in COMMAND_ROLES
-        self.audit.append(AuditEntry(self.clock.now(), operator, role, "reject_task", 0, allowed,
-                                     f"task {task_id}"))
+        self.audit.append(
+            AuditEntry(self.clock.now(), operator, role, "reject_task", 0, allowed, f"task {task_id}")
+        )
         if allowed:
             task.status, task.decided_by = "rejected", operator
         return allowed
 
     def current_estimates(self, now: float) -> list[Detection]:
         """Fused products still within their time-to-live (``attributes['ttl_s']``)."""
-        return [d for d in self.picture.estimates.values()
-                if now - d.stamp <= d.attributes.get("ttl_s", 30.0)]
+        return [
+            d for d in self.picture.estimates.values() if now - d.stamp <= d.attributes.get("ttl_s", 30.0)
+        ]
 
     # ------------------------------------------------------------------ periodic
     def tick(self, now: float) -> None:
@@ -269,8 +319,9 @@ class GroundStation:
             self._last_mission = now
             # re-sent periodically: drones that were out of range or lost a packet still get it
             m = self.mission
-            self.bus.publish(MISSION, Mission(now, GROUND_ID, m.mission_id, m.sectors, m.altitude,
-                                              m.lane_spacing_m))
+            self.bus.publish(
+                MISSION, Mission(now, GROUND_ID, m.mission_id, m.sectors, m.altitude, m.lane_spacing_m)
+            )
 
     def shutdown(self) -> None:
         self.runtime.shutdown_all()

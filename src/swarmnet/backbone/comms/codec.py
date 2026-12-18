@@ -25,7 +25,8 @@ MAX_FRAME_BYTES = 64 * 1024
 
 _TOPICS = {t.name: t for t in ALL_TOPICS}
 _TYPES: dict[str, type] = {
-    name: obj for name, obj in vars(_messages).items()
+    name: obj
+    for name, obj in vars(_messages).items()
     if isinstance(obj, type) and (dataclasses.is_dataclass(obj) or issubclass(obj, Enum))
 } | {"Vec3": Vec3}
 

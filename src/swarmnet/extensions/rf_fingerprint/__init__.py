@@ -102,13 +102,13 @@ def fingerprint(burst: IqBurst) -> tuple[list[float], list[float]] | None:
     ramp = np.exp(-1j * w_coarse * np.arange(n_pre))
     best_k, best_c = k, -1.0
     for kk in range(0, min(len(r) - n_pre, k + lag) + 1):
-        c = abs(np.vdot(pre, r[kk:kk + n_pre] * ramp))
+        c = abs(np.vdot(pre, r[kk : kk + n_pre] * ramp))
         if c > best_c:
             best_k, best_c = kk, c
     # fine CFO with lag 64 on the aligned, coarsely derotated preamble
-    seg = r[best_k:best_k + n_pre] * ramp
+    seg = r[best_k : best_k + n_pre] * ramp
     w = w_coarse + np.angle(np.sum(seg[64:] * np.conj(seg[:-64]))) / 64
-    seg = r[best_k:best_k + n_pre] * np.exp(-1j * w * np.arange(n_pre))
+    seg = r[best_k : best_k + n_pre] * np.exp(-1j * w * np.arange(n_pre))
     # 3. least squares: seg = a * s + b * conj(s) + c
     x = np.stack([pre, np.conj(pre), np.ones(n_pre)], axis=1)
     coef, *_ = np.linalg.lstsq(x, seg, rcond=None)
@@ -132,7 +132,7 @@ def _floored(sig: list[float]) -> list[float]:
 
 
 def _d2(m1, s1, m2, s2) -> float:
-    return sum((a - b) ** 2 / (sa ** 2 + sb ** 2) for a, sa, b, sb in zip(m1, s1, m2, s2, strict=True))
+    return sum((a - b) ** 2 / (sa**2 + sb**2) for a, sa, b, sb in zip(m1, s1, m2, s2, strict=True))
 
 
 class _Acc:
@@ -174,8 +174,13 @@ class RfFingerprinter(Extension):
         produces=(EXT_DETECTIONS,),
         requires_sensors=("sdr",),
         capabilities=("rf.fingerprint",),
-        config_schema={"report_interval_s": 4.0, "min_bursts": 3, "gate": 20.5, "lo_sigma_gnss_ppm": 0.03,
-                       "lo_drift_ppm_per_sqrt_min": 0.05},
+        config_schema={
+            "report_interval_s": 4.0,
+            "min_bursts": 3,
+            "gate": 20.5,
+            "lo_sigma_gnss_ppm": 0.03,
+            "lo_drift_ppm_per_sqrt_min": 0.05,
+        },
     )
 
     def configure(self, ctx) -> None:
@@ -244,14 +249,32 @@ class RfFingerprinter(Extension):
                 pose = self._pose
                 if g.where:
                     w = g.where
-                    pose = dataclasses.replace(pose, position=Vec3(sum(p.x for p in w) / len(w),
-                                                                   sum(p.y for p in w) / len(w),
-                                                                   sum(p.z for p in w) / len(w)))
-                ctx.publish(EXT_DETECTIONS, Detection(
-                    ctx.now(), ctx.node_id, self.manifest.name, KIND_FINGERPRINT, 1.0, sensor_pose=pose,
-                    attributes={**{f: round(v, 6) for f, v in zip(FEATURES, mean, strict=True)},
-                                **{f"{f}_sigma": round(v, 6) for f, v in zip(FEATURES, sigma, strict=True)},
-                                "lo_sigma_ppm": round(lo, 4), "bursts": g.n, "rssi_dbm": round(rssi, 2)}))
+                    pose = dataclasses.replace(
+                        pose,
+                        position=Vec3(
+                            sum(p.x for p in w) / len(w),
+                            sum(p.y for p in w) / len(w),
+                            sum(p.z for p in w) / len(w),
+                        ),
+                    )
+                ctx.publish(
+                    EXT_DETECTIONS,
+                    Detection(
+                        ctx.now(),
+                        ctx.node_id,
+                        self.manifest.name,
+                        KIND_FINGERPRINT,
+                        1.0,
+                        sensor_pose=pose,
+                        attributes={
+                            **{f: round(v, 6) for f, v in zip(FEATURES, mean, strict=True)},
+                            **{f"{f}_sigma": round(v, 6) for f, v in zip(FEATURES, sigma, strict=True)},
+                            "lo_sigma_ppm": round(lo, 4),
+                            "bursts": g.n,
+                            "rssi_dbm": round(rssi, 2),
+                        },
+                    ),
+                )
         self._groups = []
 
 
@@ -276,9 +299,17 @@ class RfRegistry(Extension):
         consumes=(EXT_DETECTIONS,),
         produces=(EXT_DETECTIONS, EXT_ALERTS),
         capabilities=("rf.identify", "rf.geolocate"),
-        config_schema={"gate": 25.0, "confirm_reports": 3, "rssi_sigma_db": 2.0, "grid_m": 20.0,
-                       "search_m": 1500.0, "update_interval_s": 4.0, "report_ttl_s": 120.0,
-                       "tentative_ttl_s": 60.0, "min_drones": 2},
+        config_schema={
+            "gate": 25.0,
+            "confirm_reports": 3,
+            "rssi_sigma_db": 2.0,
+            "grid_m": 20.0,
+            "search_m": 1500.0,
+            "update_interval_s": 4.0,
+            "report_ttl_s": 120.0,
+            "tentative_ttl_s": 60.0,
+            "min_drones": 2,
+        },
     )
 
     def configure(self, ctx) -> None:
@@ -297,8 +328,9 @@ class RfRegistry(Extension):
         s = [float(a[f"{f}_sigma"]) for f in FEATURES]
         s[0] = math.hypot(s[0], float(a.get("lo_sigma_ppm", 0.0)))  # receiver oscillator uncertainty
         gate = self.ctx.config["gate"]
-        matches = sorted((_d2(i.acc.mean, _floored(i.acc.sigma), m, s), k)
-                         for k, i in enumerate(self.identities))
+        matches = sorted(
+            (_d2(i.acc.mean, _floored(i.acc.sigma), m, s), k) for k, i in enumerate(self.identities)
+        )
         matches = [(d2, k) for d2, k in matches if d2 <= gate]
         if len(matches) > 1:
             # fits two identities (e.g. a jammed drone's drifting oscillator blurs two units of one
@@ -337,8 +369,9 @@ class RfRegistry(Extension):
                 x = cx - half + i * step
                 for j in range(n):
                     y = cy - half + j * step
-                    pl = [rssi + 20 * math.log10(max(1.0, math.hypot(p.x - x, p.y - y)))
-                          for p, rssi, _ in pts]
+                    pl = [
+                        rssi + 20 * math.log10(max(1.0, math.hypot(p.x - x, p.y - y))) for p, rssi, _ in pts
+                    ]
                     p_hat = sum(pl) / len(pl)  # best transmit power for this cell
                     out.append((sum((v - p_hat) ** 2 for v in pl) / sig2, x, y))
             return out
@@ -368,8 +401,9 @@ class RfRegistry(Extension):
 
     def _update(self) -> None:
         cfg, ctx, now = self.ctx.config, self.ctx, self.ctx.now()
-        self.identities = [i for i in self.identities
-                           if i.confirmed or now - i.first <= cfg["tentative_ttl_s"]]
+        self.identities = [
+            i for i in self.identities if i.confirmed or now - i.first <= cfg["tentative_ttl_s"]
+        ]
         for ident in self.identities:
             ident.reports = [r for r in ident.reports if now - r[2] <= cfg["report_ttl_s"]]
             if not ident.confirmed or not ident.reports or len(ident.reporters) < cfg["min_drones"]:
@@ -382,11 +416,32 @@ class RfRegistry(Extension):
             fp = ident.acc.mean
             if not was_located:
                 where = f"({ident.position.x:.0f}, {ident.position.y:.0f}) ±{ident.sigma_m:.0f} m"
-                ctx.publish(EXT_ALERTS, Alert(now, ctx.node_id, self.manifest.name, Severity.WARNING,
-                                              f"Emitter E{ident.iid} identified near {where}: CFO "
-                                              f"{fp[0]:+.2f} ppm, IQ |{math.hypot(fp[1], fp[2]):.3f}|"))
-            ctx.publish(EXT_DETECTIONS, Detection(
-                now, ctx.node_id, self.manifest.name, KIND_EMITTER, min(1.0, ident.windows / 10),
-                position=ident.position, sigma=Vec3(ident.sigma_m, ident.sigma_m, 0.0),
-                attributes={"cluster": ident.iid, "ttl_s": 30.0, "reports": ident.windows,
-                            **{f: round(v, 5) for f, v in zip(FEATURES, fp, strict=True)}}))
+                ctx.publish(
+                    EXT_ALERTS,
+                    Alert(
+                        now,
+                        ctx.node_id,
+                        self.manifest.name,
+                        Severity.WARNING,
+                        f"Emitter E{ident.iid} identified near {where}: CFO "
+                        f"{fp[0]:+.2f} ppm, IQ |{math.hypot(fp[1], fp[2]):.3f}|",
+                    ),
+                )
+            ctx.publish(
+                EXT_DETECTIONS,
+                Detection(
+                    now,
+                    ctx.node_id,
+                    self.manifest.name,
+                    KIND_EMITTER,
+                    min(1.0, ident.windows / 10),
+                    position=ident.position,
+                    sigma=Vec3(ident.sigma_m, ident.sigma_m, 0.0),
+                    attributes={
+                        "cluster": ident.iid,
+                        "ttl_s": 30.0,
+                        "reports": ident.windows,
+                        **{f: round(v, 5) for f, v in zip(FEATURES, fp, strict=True)},
+                    },
+                ),
+            )
