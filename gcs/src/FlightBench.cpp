@@ -35,6 +35,7 @@ const struct { const char *key, *label, *tip; double seconds; } kManeuvers[] = {
     {"rudder-doublet", QT_TR_NOOP("Rudder doublet"), QT_TR_NOOP("Dutch roll: yaw and roll oscillation after a rudder kick"), 12},
     {"throttle-step", QT_TR_NOOP("Throttle step"), QT_TR_NOOP("20 % more power: the aircraft climbs through a phugoid"), 30},
     {"stall", QT_TR_NOOP("Stall and release"), QT_TR_NOOP("Power off, full up elevator for 4 s, then let go: the lift break and the recovery"), 20},
+    {"landing", QT_TR_NOOP("Glide to land"), QT_TR_NOOP("From the steady power-off glide at 8 m, hands off to the ground: ground effect cushions the touchdown or drops the nose"), 20},
     {"spin", QT_TR_NOOP("Spin entry"), QT_TR_NOOP("Power off, full up elevator and full rudder for 4 s, then let go: wing drop, an incipient spin and the hands-off recovery"), 15},
     {"none", QT_TR_NOOP("Hands off"), QT_TR_NOOP("Trimmed and left alone (add turbulence to see the gust response)"), 30},
 };
@@ -141,8 +142,9 @@ FlightBench::FlightBench(QWidget *parent) : QWidget(parent) {
     left->body()->addWidget(status_);
     auto *about = new QLabel(tr("Rigid-body 6-DOF from this design's own vortex-lattice derivatives, drag polar, inertia and "
                                 "propulsion. Past the stall each wing and tail strip stalls on its own (Viterna), so wings drop "
-                                "and spins start. Not modelled: fin stall and a developed spin, the elevator's effect on tail "
-                                "stall, propeller torque and slipstream, ground effect."));
+                                "and spins start; near the ground the lattice's image vortices give ground effect. Not modelled: "
+                                "fin stall and a developed spin, the elevator's effect on tail stall, propeller torque and "
+                                "slipstream, landing gear."));
     about->setObjectName(QStringLiteral("dim"));
     about->setWordWrap(true);
     left->body()->addStretch();
@@ -401,6 +403,29 @@ void FlightBench::showCard(const QJsonObject &c) {
                                            : tr("not recovered within 10 s · %1 m lost").arg(num(sp.value(QStringLiteral("height_lost_m")).toDouble(), 0)),
             rec.isDouble() ? QString() : QStringLiteral("bad"));
         h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("An entry only: the fin and fuselage stay linear, so a developed or flat spin is not predicted."));
+    }
+    const QJsonObject gd = c.value(QStringLiteral("ground")).toObject();
+    if (!gd.isEmpty()) {
+        h += QStringLiteral("<h3>%1</h3><table>").arg(tr("GROUND EFFECT · LEVEL AT %1 M/S").arg(num(gd.value(QStringLiteral("v")).toDouble(), 1)));
+        const QJsonObject fr = gd.value(QStringLiteral("free")).toObject();
+        row(tr("free air"), tr("α %1° · elevator %2°").arg(num(fr.value(QStringLiteral("alpha_deg")).toDouble(), 1), num(fr.value(QStringLiteral("elevator_deg")).toDouble(), 1)));
+        for (const QJsonValue &tv : gd.value(QStringLiteral("trims")).toArray()) {
+            const QJsonObject t = tv.toObject();
+            row(tr("CG at %1 span (%2 m)").arg(num(t.value(QStringLiteral("h_over_b")).toDouble()), num(t.value(QStringLiteral("h_m")).toDouble())),
+                tr("drag %1 % · α %2° · elevator %3° · throttle %4 %")
+                    .arg(num(100.0 * t.value(QStringLiteral("drag_change")).toDouble(), 0), num(t.value(QStringLiteral("alpha_deg")).toDouble(), 1),
+                         num(t.value(QStringLiteral("elevator_deg")).toDouble(), 1), num(100.0 * t.value(QStringLiteral("throttle")).toDouble(), 0)));
+        }
+        const QJsonObject gl = gd.value(QStringLiteral("glide")).toObject();
+        const QJsonObject g = gl.value(QStringLiteral("ground")).toObject(), f = gl.value(QStringLiteral("free")).toObject();
+        const bool noseDrops = g.value(QStringLiteral("theta_deg")).toDouble() < f.value(QStringLiteral("theta_deg")).toDouble() - 1.0;
+        row(tr("hands-off glide from %1 m").arg(num(gd.value(QStringLiteral("glide_from_m")).toDouble(), 0)),
+            tr("touchdown sink %1 m/s (free air %2) · pitch %3° (%4°)%5")
+                .arg(num(g.value(QStringLiteral("sink_mps")).toDouble()), num(f.value(QStringLiteral("sink_mps")).toDouble()),
+                     num(g.value(QStringLiteral("theta_deg")).toDouble(), 1), num(f.value(QStringLiteral("theta_deg")).toDouble(), 1),
+                     noseDrops ? tr(" · nose drops: hold the flare") : QString()),
+            noseDrops ? QStringLiteral("warn") : QString());
+        h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("From the vortex lattice with its image in the ground (Wieselsberger's induced-drag factor, checked). Elevator negative is trailing edge up. Touchdown is the CG reaching the ground: no landing gear is modelled."));
     }
     h += QStringLiteral("<p class='dim'>%1</p>").arg(tr("Modes from the nonlinear model linearised about trim. The specification is written for piloted aircraft; an autopilot tolerates a mildly unstable spiral, and the control-anticipation parameter always reads high on a small airframe (frequencies grow as 1/√size)."));
     card_->setHtml(h);

@@ -13,6 +13,11 @@ moderate angles, blind to stall, viscosity and thickness (``airfoils`` adds thos
 Because the boundary condition is linear in the free stream, the system is solved once for
 each free-stream component (x, y, z); any angle of attack and sideslip is a combination.
 
+Ground effect: built with ``ground_z``, every horseshoe gets a mirror image of opposite
+strength below the plane z = ground_z, so no flow crosses the ground (the method of images,
+Katz & Plotkin 12.4). The plane is parallel to the model's x-y plane: the aircraft is level
+over it and the wake runs along x, the usual small-angle ground-effect lattice.
+
 Axes: x aft, y right, z up (the model's axes). Coefficients are reported in the usual
 flight-mechanics sense: Cm positive nose up, Cl (roll) positive right wing down, Cn (yaw)
 positive nose right. Stable aircraft have Cm_alpha < 0, Cn_beta > 0, Cl_beta < 0.
@@ -113,6 +118,7 @@ class Lattice:
     unit_solutions: dict[str, list[float]] = field(default_factory=dict)  # free stream along x, y, z
     w_mid: list[list[Vec]] = field(default_factory=list)  # induced velocity at bound midpoints
     trefftz: list[list[float]] = field(default_factory=list)  # strip normal wash per unit strip circulation
+    ground_z: float | None = None  # z of a ground plane (model axes), mirrored by images; None: free air
 
 
 def _sides(s: Surface) -> list[tuple[int, Vec, Vec]]:
@@ -129,9 +135,11 @@ def _sides(s: Surface) -> list[tuple[int, Vec, Vec]]:
     return [right, (-1, (s.x, -s.y, s.z), (0.0, -math.cos(g), math.sin(g)))]
 
 
-def build(model: Model, n_span: int = 12, n_chord: int = 4) -> Lattice:
+def build(model: Model, n_span: int = 12, n_chord: int = 4, ground_z: float | None = None) -> Lattice:
+    """The lattice of ``model``, solved; ``ground_z`` adds a ground plane at that z (model axes,
+    below every panel)."""
     wing = model.wing
-    lat = Lattice([], [], s_ref=wing.area, b_ref=wing.span, c_ref=wing.mac)
+    lat = Lattice([], [], s_ref=wing.area, b_ref=wing.span, c_ref=wing.mac, ground_z=ground_z)
     x_hat = (1.0, 0.0, 0.0)
     for s in model.surfaces:
         foil = airfoils.get(s.airfoil)
@@ -185,17 +193,42 @@ def build(model: Model, n_span: int = 12, n_chord: int = 4) -> Lattice:
                         Panel(a, b, cp, _unit(_cross(chord_dir, sdir)), corners, len(lat.strips) - 1)
                     )
                     strip.panels.append(len(lat.panels) - 1)
+    if ground_z is not None and any(min(p.a[2], p.b[2], p.cp[2]) <= ground_z for p in lat.panels):
+        raise ValueError("the ground plane cuts the aircraft")
     _solve(lat)
     return lat
 
 
-def _legs(p: Vec, pan: Panel, far: float, core: float = 0.0) -> Vec:
+@dataclass(frozen=True)
+class _Image:
+    """A bound vortex mirrored in the ground plane: z -> 2 z_g - z (run with -Gamma)."""
+
+    a: Vec
+    b: Vec
+
+
+def _mirror(p: Vec, gz: float) -> Vec:
+    return (p[0], p[1], 2.0 * gz - p[2])
+
+
+def _influence(p: Vec, pan: Panel, far: float, core: float, gz: float | None) -> Vec:
+    """Velocity at ``p`` from panel ``pan``'s horseshoe at unit circulation, with its ground
+    image (opposite strength, same core, so the pair is exactly symmetric about the ground)
+    when there is a ground."""
+    v = _horseshoe(p, pan, far, core)
+    if gz is None:
+        return v
+    img = _Image(_mirror(pan.a, gz), _mirror(pan.b, gz))
+    return _sub(v, _horseshoe(p, img, far, core))
+
+
+def _legs(p: Vec, pan: Panel | _Image, far: float, core: float = 0.0) -> Vec:
     a_far = (pan.a[0] + far, pan.a[1], pan.a[2])
     b_far = (pan.b[0] + far, pan.b[1], pan.b[2])
     return _add(_segment(p, a_far, pan.a, core), _segment(p, pan.b, b_far, core))
 
 
-def _horseshoe(p: Vec, pan: Panel, far: float, core: float = 0.0) -> Vec:
+def _horseshoe(p: Vec, pan: Panel | _Image, far: float, core: float = 0.0) -> Vec:
     return _add(_legs(p, pan, far, core), _segment(p, pan.a, pan.b, core))
 
 
@@ -247,8 +280,9 @@ def _solve(lat: Lattice) -> None:
     far = 1000.0 * max(lat.b_ref, 1.0)
     pans = lat.panels
     cores = _cores(lat)
+    gz = lat.ground_z
     aic = [
-        [_dot(_horseshoe(pi.cp, pj, far, cores[i][j]), pi.n) for j, pj in enumerate(pans)]
+        [_dot(_influence(pi.cp, pj, far, cores[i][j], gz), pi.n) for j, pj in enumerate(pans)]
         for i, pi in enumerate(pans)
     ]
     lat.lu, lat.piv = _lu(aic)
@@ -256,7 +290,7 @@ def _solve(lat: Lattice) -> None:
         lat.unit_solutions[name] = _lu_solve(lat.lu, lat.piv, [-p.n[k] for p in pans])
     mids = [_mul(_add(p.a, p.b), 0.5) for p in pans]
     lat.w_mid = [
-        [_horseshoe(m, pj, far, cores[i][j]) for j, pj in enumerate(pans)] for i, m in enumerate(mids)
+        [_influence(m, pj, far, cores[i][j], gz) for j, pj in enumerate(pans)] for i, m in enumerate(mids)
     ]
     lat.trefftz = _trefftz(lat)
 
@@ -275,6 +309,7 @@ def _trefftz(lat: Lattice) -> list[list[float]]:
     lattice's wake (Katz & Plotkin 12.3), whatever the sweep; the near-field sum is not."""
     pts = [_strip_edges(lat, st) for st in lat.strips]
     rc2 = (VORTEX_CORE * lat.c_ref) ** 2
+    gz = lat.ground_z
     out = []
     for si, (a, b) in zip(lat.strips, pts, strict=True):
         my, mz = (a[1] + b[1]) / 2, (a[2] + b[2]) / 2
@@ -284,9 +319,12 @@ def _trefftz(lat: Lattice) -> list[list[float]]:
         row = []
         for sj, (qa, qb) in zip(lat.strips, pts, strict=True):
             w = 0.0
-            for q, sign in ((qb, 1.0), (qa, -1.0)):
+            legs = [(qb, 1.0, si.surface != sj.surface), (qa, -1.0, si.surface != sj.surface)]
+            if gz is not None:  # the wake's images, opposite in sense, below the ground
+                legs += [(_mirror(qb, gz), -1.0, True), (_mirror(qa, gz), 1.0, True)]
+            for q, sign, cored in legs:
                 ry, rz = my - q[1], mz - q[2]
-                r2 = ry * ry + rz * rz + (rc2 if si.surface != sj.surface else 0.0)
+                r2 = ry * ry + rz * rz + (rc2 if cored else 0.0)
                 if r2 < 1e-14:
                     continue
                 w += sign * (-rz * ny + ry * nz) / (2 * math.pi * r2)

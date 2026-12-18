@@ -240,12 +240,15 @@ def _fly(a: argparse.Namespace, m: Model, out) -> int:
         out(card, card["lines"])
         return 0
     am = sixdof.aero_model(m, a.alt)
+    glide = "landing" in (x.strip() for x in a.maneuver.split(","))
+    height = a.height if a.height is not None else sixdof.GLIDE_START_M if glide else 150.0
     res = sixdof.simulate(
         am,
         a.speed,
         a.duration,
         _inputs(a),
-        alt_m=a.alt + 150.0,
+        alt_m=height,
+        glide=glide,
         turbulence=a.turbulence,
         seed=a.seed,
         flap_deg=a.flap,
@@ -265,6 +268,13 @@ def _fly(a: argparse.Namespace, m: Model, out) -> int:
         f"  height change {sm['alt_change_m']:+.1f} m   stalled {sm['stalled_s']:.1f} s",
         *[f"  {e}" for e in res.events],
     ]
+    if any("ground" in e for e in res.events) and len(res.t) > 2:
+        s, k = res.series, min(5, len(res.t) - 1)
+        sink = (s["alt"][-1 - k] - s["alt"][-1]) / (res.t[-1] - res.t[-1 - k])
+        lines.append(
+            f"  touchdown {s['v'][-1]:.1f} m/s, sinking {sink:.2f} m/s, pitch {s['theta'][-1]:+.1f} deg, "
+            f"{s['north'][-1]:.0f} m along (CG at ground level: no landing gear modelled)"
+        )
     d["lines"] = lines
     out(d, lines)
     return 0
@@ -343,6 +353,12 @@ def main(argv: list[str] | None = None) -> int:
         help="fly: extra input, e.g. aileron:step:5:2 (degrees; throttle as a fraction)",
     )
     ap.add_argument("--duration", type=float, default=20.0, help="fly: seconds")
+    ap.add_argument(
+        "--height",
+        type=float,
+        help="fly: CG height above the ground, m (default 150; landing: 8); below a span or two "
+        "ground effect acts",
+    )
     ap.add_argument(
         "--turbulence", default="none", help="fly/flighttest: " + ", ".join(sixdof.TURBULENCE_W20)
     )

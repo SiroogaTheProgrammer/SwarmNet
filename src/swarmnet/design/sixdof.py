@@ -31,7 +31,9 @@ seeded random stream so a run repeats exactly.
 Honest limits: quasi-steady aerodynamics (no unsteady lift or dynamic stall beyond the
 alpha-dot terms); fins and fuselage stay linear (no fin stall or body cross-flow, so a developed
 or flat spin is not predicted, only the entry); the tail strips stall on the aircraft's angle,
-not the elevator's; propeller torque and slipstream ignored; no ground. The linear modes in
+not the elevator's; propeller torque and slipstream ignored; ground effect (``ground``: the
+lattice with its image in the ground) acts within a span or two of it, level, with no landing
+gear, so touchdown is the CG reaching the ground. The linear modes in
 ``synth.dynamics`` come from the same derivatives; the tests check the nonlinear response
 against them.
 """
@@ -42,7 +44,7 @@ import math
 import random
 from dataclasses import asdict, dataclass, field
 
-from . import airfoils, controls, vlm
+from . import airfoils, controls, ground, vlm
 from .model import Model
 from .performance import analyse
 from .synth import dynamics
@@ -127,6 +129,10 @@ class AeroModel:
     strip_shift: float = 0.0  # rad, common shift of the strip stall angles, so the lift peak is cl_max
     strip_margin: float = 0.0  # rad, smallest (stall onset - zero-lift offset) over the strips
     strip_reach: float = 0.0  # m, farthest strip from the CG
+    # ground effect (design/ground.py): rows of (CG height / span, d_cl0, cl_alpha ratio, phi,
+    # d_cm0, d_cm_alpha), and the wing's free-air induced-drag factor CDi / CL^2
+    ground: tuple[tuple[float, float, float, float, float, float], ...] = ()
+    k_induced: float = 0.0
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -185,6 +191,11 @@ def aero_model(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int 
     prop = model.propulsion
     eta = prop.prop_efficiency * prop.motor_efficiency if prop else 0.0
     strips = _stall_strips(model, lat, rho, rep["performance"]["v_stall"], iner["cg_z_m"])
+    ge = ground.ground_effect(model, iner["cg_z_m"])
+    ge_rows = tuple(
+        (r["h_over_b"], r["d_cl0"], r["cl_alpha_ratio"], r["phi"], r["d_cm0"], r["d_cm_alpha"])
+        for r in ge["rows"]
+    )
     shift = _strip_shift(stab["cl0"], stab["cl_alpha"], rep["stall"]["cl_max"], strips) if strips else 0.0
     return AeroModel(
         codename=model.codename,
@@ -233,6 +244,8 @@ def aero_model(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int 
         strip_shift=shift,
         strip_margin=min((st.stall + shift - STRIP_BLEND - st.offset for st in strips), default=0.0),
         strip_reach=max((math.sqrt(st.x**2 + st.y**2 + st.z**2) for st in strips), default=0.0),
+        ground=ge_rows,
+        k_induced=ge["k_induced"],
     )
 
 
@@ -498,6 +511,32 @@ class Aero:
     stalled: float
 
 
+GROUND_FADE = 2.0  # above the table's top row the effect fades to nothing by this many times it
+
+
+def ground_factors(am: AeroModel, h_agl: float) -> tuple[float, float, float, float, float] | None:
+    """(d_cl0, cl_alpha ratio, phi, d_cm0, d_cm_alpha) at CG height ``h_agl`` (m) above the
+    ground, interpolated in the design's ground-effect table; held at the lowest row below it,
+    faded linearly to free air above the top row; None in free air."""
+    rows = am.ground
+    if not rows:
+        return None
+    hb = max(0.0, h_agl) / am.b
+    top = rows[-1]
+    if hb >= top[0] * GROUND_FADE:
+        return None
+    if hb >= top[0]:
+        f = 1.0 - (hb - top[0]) / (top[0] * (GROUND_FADE - 1.0))
+        return (f * top[1], 1.0 + f * (top[2] - 1.0), 1.0 + f * (top[3] - 1.0), f * top[4], f * top[5])
+    if hb <= rows[0][0]:
+        return rows[0][1:]
+    for lo, hi in zip(rows, rows[1:], strict=False):
+        if lo[0] <= hb <= hi[0]:
+            t = (hb - lo[0]) / (hi[0] - lo[0])
+            return tuple(a + t * (b - a) for a, b in zip(lo[1:], hi[1:], strict=True))
+    return None
+
+
 def aero_forces(
     am: AeroModel,
     vb: tuple[float, float, float],
@@ -505,15 +544,20 @@ def aero_forces(
     surf: dict[str, float],
     throttle: float,
     alpha_dot: float = 0.0,
+    h_agl: float | None = None,
 ) -> Aero:
     """Body-axis force and moment from the relative wind ``vb`` (body axes), body rates and
-    surface deflections (radians)."""
+    surface deflections (radians); ``h_agl``, the CG's height above the ground (m), adds ground
+    effect (None: free air)."""
     u, v, w = vb
     p, q, r = rates
     vt = math.sqrt(u * u + v * v + w * w)
     vt = max(vt, 0.1)
     alpha = math.atan2(w, u)
     beta = math.asin(max(-1.0, min(1.0, v / vt)))
+    ge = ground_factors(am, h_agl) if h_agl is not None else None
+    # near the ground: more lift at the same alpha (the images cut the downwash)
+    ge_cl = ge[0] + (ge[1] - 1.0) * am.cl_alpha * alpha if ge else 0.0
     ph, qh, rh = p * am.b / (2 * vt), q * am.c / (2 * vt), r * am.b / (2 * vt)
     adh = alpha_dot * am.c / (2 * vt)
     ctl = am.control
@@ -574,14 +618,14 @@ def aero_forces(
             extra_m[1] += st.z * fx - (st.x - cp) * fz - s_i * lin * st.x
             extra_m[2] += (st.x - cp) * fy - st.y * fx
         sig /= area or 1.0
-        cl = am.cl0 + am.cl_alpha * alpha + am.cl_q * qh + am.cl_alpha_dot * adh + dc("cl")
+        cl = am.cl0 + am.cl_alpha * alpha + ge_cl + am.cl_q * qh + am.cl_alpha_dot * adh + dc("cl")
         cd = drag_coefficient(am, cl + d_lift)  # attached-flow drag of what still lifts
         cl_log = cl + d_lift
         cm_stall = am.cm_alpha * alpha
         d_roll = d_yaw = 0.0
     else:
         sig = _stall_blend(alpha, am.alpha_blend)
-        cl_lin = am.cl0 + am.cl_alpha * alpha
+        cl_lin = am.cl0 + am.cl_alpha * alpha + ge_cl
         cl_flat = 2.0 * math.copysign(1.0, alpha) * math.sin(alpha) ** 2 * math.cos(alpha)
         cl = (1 - sig) * cl_lin + sig * cl_flat + am.cl_q * qh + am.cl_alpha_dot * adh + dc("cl")
         cd_att = drag_coefficient(am, cl)
@@ -593,6 +637,10 @@ def aero_forces(
         cm_stall = am.cm_alpha * ((1 - sig) * alpha + sig * math.sin(alpha))
         cl_log = cl
     cm = am.cm0 + cm_stall + am.cm_q * qh + am.cm_alpha_dot * adh + dc("cm")
+    if ge:
+        # less induced drag for the lift (Wieselsberger's phi), and less downwash at the tail
+        cd = max(am.cd0 * 0.5, cd - (1.0 - ge[2]) * am.k_induced * cl_log * cl_log)
+        cm += ge[3] + ge[4] * alpha
     cy = am.cy_beta * beta + am.cy_p * ph + am.cy_r * rh + dc("cy")
     croll = am.croll_beta * beta + am.croll_p * ph + am.croll_r * rh + dc("croll") + d_roll
     cn = am.cn_beta * beta + am.cn_p * ph + am.cn_r * rh + dc("cn") + d_yaw
@@ -618,7 +666,12 @@ ALPHA_DOT_ITERATIONS = 3
 
 
 def _derivative(
-    am: AeroModel, x: list[float], cmd: dict[str, float], throttle: float, wind_ned: tuple
+    am: AeroModel,
+    x: list[float],
+    cmd: dict[str, float],
+    throttle: float,
+    wind_ned: tuple,
+    ground: bool = False,
 ) -> list[float]:
     """State derivative. The alpha-dot terms make the vertical force depend on its own result
     (w-dot), so it is solved by fixed-point iteration: the loop gain is
@@ -633,7 +686,7 @@ def _derivative(
     gb = (rm[2][0] * G, rm[2][1] * G, rm[2][2] * G)  # gravity (0, 0, g) NED, in body axes
     alpha_dot = 0.0
     for _ in range(ALPHA_DOT_ITERATIONS):
-        a = aero_forces(am, (ur, vr, wr), (p, q, r), surf, throttle, alpha_dot)
+        a = aero_forces(am, (ur, vr, wr), (p, q, r), surf, throttle, alpha_dot, -x[2] if ground else None)
         du = r * v - q * w + gb[0] + a.force[0] / m
         dw = q * u - p * v + gb[2] + a.force[2] / m
         alpha_dot = (ur * dw - wr * du) / max(1e-6, ur * ur + wr * wr)
@@ -678,20 +731,35 @@ class Trim:
         return asdict(self)
 
 
-def _trim_residual(am: AeroModel, v: float, gamma: float, alpha: float, de: float, thr: float, df: float):
+def _trim_residual(
+    am: AeroModel,
+    v: float,
+    gamma: float,
+    alpha: float,
+    de: float,
+    thr: float,
+    df: float,
+    h_agl: float | None = None,
+):
     theta = alpha + gamma
-    x = _state(0.0, v, alpha, theta, 0.0, {"elevator": de, "flap": df})
-    d = _derivative(am, x, {"elevator": de, "flap": df}, thr, (0.0, 0.0, 0.0))
+    x = _state(h_agl or 0.0, v, alpha, theta, 0.0, {"elevator": de, "flap": df})
+    d = _derivative(am, x, {"elevator": de, "flap": df}, thr, (0.0, 0.0, 0.0), h_agl is not None)
     return d[3], d[5], d[11]
 
 
 def trim(
-    am: AeroModel, v: float, gamma_deg: float = 0.0, flap_deg: float = 0.0, throttle: float | None = None
+    am: AeroModel,
+    v: float,
+    gamma_deg: float = 0.0,
+    flap_deg: float = 0.0,
+    throttle: float | None = None,
+    h_agl: float | None = None,
 ) -> Trim:
     """Steady straight flight at airspeed ``v`` and flight-path angle ``gamma_deg``: solves
     angle of attack, elevator and throttle (or, with ``throttle`` given, the flight path:
     ``trim(am, v, throttle=0)`` is the steady glide). Newton iteration on the nonlinear
-    equations of motion with a finite-difference Jacobian."""
+    equations of motion with a finite-difference Jacobian. ``h_agl`` (CG height above the
+    ground, m) trims in ground effect; None is free air."""
     df = math.radians(flap_deg)
     gamma = math.radians(gamma_deg)
     # linear first guess: CL for the weight, then the elevator that zeroes Cm
@@ -709,8 +777,8 @@ def trim(
 
         def res(a: float, e: float, t: float) -> tuple[float, float, float]:
             if free_gamma:
-                return _trim_residual(am, v, t, a, e, throttle, df)
-            return _trim_residual(am, v, gamma, a, e, t, df)
+                return _trim_residual(am, v, t, a, e, throttle, df, h_agl)
+            return _trim_residual(am, v, gamma, a, e, t, df, h_agl)
 
         r0 = res(alpha, de, third)
         if max(abs(r0[0]), abs(r0[1]), abs(r0[2])) < 1e-7:
@@ -732,13 +800,13 @@ def trim(
         alpha, de, third = alpha + step[0], de + step[1], third + step[2]
     if not free_gamma and third < 0.0:
         # no power needed at this speed: the steady state is a glide on idle
-        g = trim(am, v, flap_deg=flap_deg, throttle=0.0)
+        g = trim(am, v, flap_deg=flap_deg, throttle=0.0, h_agl=h_agl)
         note = "; ".join(x for x in (g.note, f"needs no power: glides at {g.gamma_deg:.1f} deg on idle") if x)
         return Trim(g.v, g.gamma_deg, g.alpha_deg, g.elevator_deg, 0.0, flap_deg, g.cl, g.cd, g.ok, note)
     r0 = (
-        _trim_residual(am, v, third, alpha, de, throttle, df)
+        _trim_residual(am, v, third, alpha, de, throttle, df, h_agl)
         if free_gamma
-        else _trim_residual(am, v, gamma, alpha, de, third, df)
+        else _trim_residual(am, v, gamma, alpha, de, third, df, h_agl)
     )
     thr = throttle if free_gamma else third
     gam = third if free_gamma else gamma
@@ -759,6 +827,7 @@ def trim(
         (0.0, 0.0, 0.0),
         {"elevator": de, "flap": df},
         thr,
+        h_agl=h_agl,
     )
     return Trim(
         v,
@@ -824,6 +893,8 @@ MANEUVERS: dict[str, list[Input]] = {
     "rudder-doublet": [Input("rudder", "doublet", 8.0, 1.0, 0.5)],
     "throttle-step": [Input("throttle", "step", 0.2, 1.0)],
     "stall": [Input("elevator", "pulse", -12.0, 1.0, 4.0), Input("throttle", "pulse", -1.0, 1.0, 6.0)],
+    # from the steady power-off glide at GLIDE_START_M, hands off to the ground (ground effect)
+    "landing": [],
     # full up elevator and full rudder for 4 s, power off, then hands off
     "spin": [
         Input("elevator", "pulse", -25.0, 1.0, SPIN_HOLD_S),
@@ -927,13 +998,19 @@ def simulate(
     flap_deg: float = 0.0,
     autopilot: bool = False,
     discrete_gust: tuple[float, float, float] | None = None,
+    ground_effect: bool = True,
+    glide: bool = False,
 ) -> Result:
     """Trim at ``v`` (default: the design's trim speed), then fly ``duration`` seconds with the
     given inputs added to the trim controls. ``discrete_gust`` is a discrete vertical "1 - cos" gust
     (start time s, gradient distance H m, peak upward speed m/s) as in the certification
-    specifications: the air rises over 2H of flight path and falls back."""
+    specifications: the air rises over 2H of flight path and falls back. Within a span or two
+    of the ground (``alt_m`` is the CG's height above it) ground effect acts, from the trim on;
+    ``ground_effect=False`` flies the same run as if in free air. ``glide`` starts in the steady
+    power-off glide at ``v`` instead of level flight."""
     v = v or am.v_trim
-    tr = trim(am, v, flap_deg=flap_deg)
+    near = ground_effect and ground_factors(am, alt_m) is not None
+    tr = trim(am, v, flap_deg=flap_deg, h_agl=alt_m if near else None, throttle=0.0 if glide else None)
     alpha, de, thr0 = (
         math.radians(tr.alpha_deg),
         math.radians(tr.elevator_deg),
@@ -1013,7 +1090,14 @@ def simulate(
             rm = _rot(*x[6:10])
             wb = tuple(rm[0][i] * wind[0] + rm[1][i] * wind[1] + rm[2][i] * wind[2] for i in range(3))
             surf = {ch: x[i] for ch, i in CHANNEL_INDEX.items()}
-            a = aero_forces(am, (x[3] - wb[0], x[4] - wb[1], x[5] - wb[2]), tuple(x[10:13]), surf, thr)
+            a = aero_forces(
+                am,
+                (x[3] - wb[0], x[4] - wb[1], x[5] - wb[2]),
+                tuple(x[10:13]),
+                surf,
+                thr,
+                h_agl=-x[2] if ground_effect else None,
+            )
             phi, theta, psi = quat_to_euler(*x[6:10])
             nz = -a.force[2] / (am.mass * G)
             row = (
@@ -1048,10 +1132,11 @@ def simulate(
                 break
         if n == steps:
             break
-        k1 = _derivative(am, x, cmd, thr, wind)
-        k2 = _derivative(am, [a + 0.5 * dt * b for a, b in zip(x, k1, strict=True)], cmd, thr, wind)
-        k3 = _derivative(am, [a + 0.5 * dt * b for a, b in zip(x, k2, strict=True)], cmd, thr, wind)
-        k4 = _derivative(am, [a + dt * b for a, b in zip(x, k3, strict=True)], cmd, thr, wind)
+        ge = ground_effect
+        k1 = _derivative(am, x, cmd, thr, wind, ge)
+        k2 = _derivative(am, [a + 0.5 * dt * b for a, b in zip(x, k1, strict=True)], cmd, thr, wind, ge)
+        k3 = _derivative(am, [a + 0.5 * dt * b for a, b in zip(x, k2, strict=True)], cmd, thr, wind, ge)
+        k4 = _derivative(am, [a + dt * b for a, b in zip(x, k3, strict=True)], cmd, thr, wind, ge)
         x = [a + dt / 6 * (b + 2 * c + 2 * d + e) for a, b, c, d, e in zip(x, k1, k2, k3, k4, strict=True)]
         qn = math.sqrt(sum(c * c for c in x[6:10]))
         x[6:10] = [c / qn for c in x[6:10]]
@@ -1327,13 +1412,60 @@ def spin_entry(am: AeroModel, v: float, alt_m: float = 300.0) -> dict:
     }
 
 
+GROUND_HEIGHTS = (0.1, 0.25, 0.5)  # CG height over span for the ground-effect trims
+GLIDE_START_M = 8.0
+
+
+def ground_run(am: AeroModel, v: float) -> dict:
+    """Ground effect on the card: level trim at ``v`` with the CG at a tenth, a quarter and half
+    a span above the ground against free air (drag, angle of attack, the elevator to hold it,
+    throttle), and a hands-off power-off glide from GLIDE_START_M to the ground, flown with and
+    without ground effect: the sink rate and pitch at touchdown (CG at ground level: no landing
+    gear is modelled) show whether the ground cushions the aircraft or drops its nose."""
+    free = trim(am, v)
+    trims = []
+    for hb in GROUND_HEIGHTS:
+        t = trim(am, v, h_agl=hb * am.b)
+        trims.append(
+            {
+                "h_over_b": hb,
+                "h_m": round(hb * am.b, 3),
+                "drag_change": round(t.cd / free.cd - 1.0, 4),
+                "alpha_deg": round(t.alpha_deg, 2),
+                "elevator_deg": round(t.elevator_deg, 2),
+                "throttle": round(t.throttle, 3),
+            }
+        )
+    glides = {}
+    for key, ge in (("ground", True), ("free", False)):
+        r = simulate(am, v, 60.0, [], alt_m=GLIDE_START_M, glide=True, ground_effect=ge, log_every=0.01)
+        s, t = r.series, r.t
+        k = min(5, len(t) - 1)
+        glides[key] = {
+            "t_s": round(t[-1], 2),
+            "distance_m": round(s["north"][-1], 1),
+            "sink_mps": round((s["alt"][-1 - k] - s["alt"][-1]) / (t[-1] - t[-1 - k]), 2) if k else 0.0,
+            "theta_deg": round(s["theta"][-1], 1),
+            "alpha_deg": round(s["alpha"][-1], 1),
+            "v": round(s["v"][-1], 1),
+            "reached_ground": any("ground" in e for e in r.events),
+        }
+    return {
+        "v": round(v, 2),
+        "free": {"alpha_deg": round(free.alpha_deg, 2), "elevator_deg": round(free.elevator_deg, 2)},
+        "trims": trims,
+        "glide": glides,
+        "glide_from_m": GLIDE_START_M,
+    }
+
+
 def flight_test(
     model: Model, alt_m: float = 0.0, v: float | None = None, turbulence: str = "moderate", seed: int = 1
 ) -> dict:
     """The full card: aero model, trim, envelope, linear modes and handling qualities, and the
     standard manoeuvres flown in the nonlinear simulation, hands off (elevator doublet, phugoid,
     aileron and rudder doublets, a stall entry and release), a minute in turbulence with the
-    attitude-hold autopilot on, two discrete gusts and a spin entry."""
+    attitude-hold autopilot on, two discrete gusts, a spin entry and ground effect."""
     am = aero_model(model, alt_m)
     v = v or am.v_trim
     tr = trim(am, v)
@@ -1360,6 +1492,7 @@ def flight_test(
     # discrete gusts: a light one (linear range) and the CS-23 rough-air gust (30 ft/s)
     gusts = [gust_response(am, v, u, alt_m + 150.0) for u in (2.0, 9.14)]
     spin = spin_entry(am, v, alt_m + 300.0)
+    near_ground = ground_run(am, v)
     modes = {k: lin[k] for k in ("short_period", "phugoid", "dutch_roll", "roll", "spiral")}
     return {
         "model": f"{model.codename} rev {model.revision}",
@@ -1374,6 +1507,7 @@ def flight_test(
         "runs": runs,
         "gusts": gusts,
         "spin": spin,
+        "ground": near_ground,
     }
 
 
@@ -1426,6 +1560,32 @@ def card_lines(card: dict) -> list[str]:
             f"    {sp['turns']:.2f} turns  yaw {sp['max_yaw_rate_dps']:.0f} deg/s  "
             f"roll {sp['max_roll_rate_dps']:.0f} deg/s  bank {sp['max_bank_deg']:.0f}  "
             f"alpha max {sp['max_alpha_deg']:.0f}  lost {sp['height_lost_m']:.0f} m  {rec}"
+        )
+    gd = card.get("ground")
+    if gd:
+        fr = gd["free"]
+        lines.append(
+            f"  ground effect (level at {gd['v']:.1f} m/s; free air alpha {fr['alpha_deg']:.1f}, "
+            f"elevator {fr['elevator_deg']:+.1f}; elevator - is trailing edge up)"
+        )
+        for tr_ in gd["trims"]:
+            lines.append(
+                f"    CG at {tr_['h_over_b']:.2f} span ({tr_['h_m']:.2f} m)  "
+                f"drag {tr_['drag_change']:+.0%}  alpha {tr_['alpha_deg']:.1f}  "
+                f"elevator {tr_['elevator_deg']:+.1f}  throttle {tr_['throttle']:.0%}"
+            )
+        g, f = gd["glide"]["ground"], gd["glide"]["free"]
+        verdict = (
+            "nose drops near the ground: hold the flare"
+            if g["theta_deg"] < f["theta_deg"] - 1.0
+            else "the ground cushions it"
+            if g["sink_mps"] < f["sink_mps"]
+            else "little change"
+        )
+        lines.append(
+            f"    hands-off glide from {gd['glide_from_m']:.0f} m: touchdown sink {g['sink_mps']:.2f} m/s "
+            f"(free air {f['sink_mps']:.2f}), pitch {g['theta_deg']:+.1f} deg "
+            f"({f['theta_deg']:+.1f}): {verdict}"
         )
     lines.append("  manoeuvres")
     for k, r in card["runs"].items():
