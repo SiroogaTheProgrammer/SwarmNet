@@ -207,6 +207,8 @@ def _loads_summary(m: Model, text: str | None, perf: dict, alt_m: float) -> dict
         "material": ae["material"],
         "v_divergence": ae["v_divergence"],
         "v_reversal": ae["v_reversal"],
+        "v_flutter": ae["v_flutter"],
+        "flutter_hz": ae["omega_flutter"] / 6.283185307179586 if ae["omega_flutter"] else None,
         "v_clear": ae["v_clear"],
         "aeroelastic_ok": ae["ok"],
         "tip_twist_deg": ae["tip_twist_deg"],

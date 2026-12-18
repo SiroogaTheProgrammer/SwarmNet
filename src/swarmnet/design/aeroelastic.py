@@ -28,7 +28,8 @@ wing's bending washes its tips out (no divergence for a sweep past a few degrees
 swept-forward one's washes them in. ``loads.py`` flies its load cases on this flexible wing.
 
 CS-23.629 asks freedom from both to 1.2 V_D; V_D is taken as the larger of 1.4 V_C and 1.25
-times the top speed. Not modelled: the fuselage's flexibility, the skin buckling, the axis's
+times the top speed. Flutter, the dynamic one, comes from ``flutter.py`` on the same sections.
+Not modelled: the fuselage's flexibility, the skin buckling, the axis's
 own dihedral, and flutter (dynamic: it needs the mass and inertia along the span).
 """
 
@@ -37,7 +38,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from . import controls, geometry, vlm
+from . import controls, flutter, geometry, vlm
 from .model import Model
 
 E_CAP = 120e9  # pultruded carbon cap, Pa (as loads.E_CARBON)
@@ -222,6 +223,7 @@ class Flexible:
         self.secs, self.x_ea, self.span_pos = secs, x_ea, span_pos
         n = self.n = len(right)
         self.x_ea_frac = secs[0].x_sc_frac if x_ea_frac is None else x_ea_frac
+        self.x_ea_override, self.cap_area_m2 = x_ea_frac, cap_area_m2
         # the elastic axis's sweep: a least-squares line through the strips' axis points
         ym, xm = sum(span_pos) / n, sum(x_ea) / n
         syy = sum((y - ym) ** 2 for y in span_pos)
@@ -414,6 +416,8 @@ def analyse(
     speed = lambda q: math.sqrt(2 * q / rho) if q else None  # noqa: E731
     v_d = max(1.4 * v_cruise, 1.25 * v_max if v_max else 0.0)
     v_div, v_rev = speed(q_div), speed(reversal)
+    flut = flutter.analyse(model, fw, rho)  # dynamic: the wing's modes in Theodorsen's flow
+    v_fl = flut["v_flutter"]
     need = 1.2 * v_d
     return {
         "material": fw.material,
@@ -427,7 +431,10 @@ def analyse(
         "v_reversal": v_rev,
         "v_dive": v_d,
         "v_clear": need,
-        "ok": (v_div is None or v_div >= need) and (v_rev is None or v_rev >= need),
+        "v_flutter": v_fl,
+        "omega_flutter": flut["omega_flutter"],
+        "frequencies": flut["frequencies"][:3],
+        "ok": all(v is None or v >= need for v in (v_div, v_rev, v_fl)),
         "tip_twist_deg": math.degrees(theta[tip]),
         "aileron_effectiveness": effectiveness,
         "v_cruise": v_cruise,
@@ -439,7 +446,10 @@ def lines(d: dict) -> list[str]:
     out = [
         f"  aeroelastic ({d['material']} skin {d['skin_m'] * 1000:.1f} mm): elastic axis at"
         f" {d['x_ea_frac']:.0%} chord, GJ {d['gj_root_nm2']:.0f} N·m² at the root",
-        f"  divergence {fmt(d['v_divergence'])}, aileron reversal {fmt(d['v_reversal'])};"
+        f"  divergence {fmt(d['v_divergence'])}, aileron reversal {fmt(d['v_reversal'])},"
+        f" flutter {fmt(d['v_flutter'])}"
+        + (f" at {d['omega_flutter'] / (2 * math.pi):.0f} Hz" if d["v_flutter"] else "")
+        + ";"
         f" clear to {d['v_clear']:.0f} m/s (1.2 V_D) {'ok' if d['ok'] else 'NOT MET'}",
         f"  at {d['v_cruise']:.0f} m/s: tip twists {d['tip_twist_deg']:+.2f} deg"
         + (
@@ -448,4 +458,10 @@ def lines(d: dict) -> list[str]:
             else ""
         ),
     ]
+    if d["frequencies"]:
+        out.append(
+            "  wing modes (root clamped): "
+            + ", ".join(f"{w / (2 * math.pi):.0f}" for w in d["frequencies"])
+            + " Hz"
+        )
     return out

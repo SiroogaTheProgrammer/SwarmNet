@@ -1165,8 +1165,14 @@ void CadStudio::showAnalysis() {
                 const QJsonValue v = ld.value(QLatin1String(k));
                 return v.isDouble() ? num(v.toDouble(), 0) + tr(" m/s") : tr("none");
             };
-            row(tr("Reversal · divergence"), tr("%1 · %2").arg(speed("v_reversal"), speed("v_divergence")),
-                ld.value(QStringLiteral("aeroelastic_ok")).toBool() ? QString() : QStringLiteral("bad"));
+            const QString bad = ld.value(QStringLiteral("aeroelastic_ok")).toBool() ? QString() : QStringLiteral("bad");
+            row(tr("Reversal · divergence"), tr("%1 · %2").arg(speed("v_reversal"), speed("v_divergence")), bad);
+            // flutter (design/flutter.py): bending-torsion, Theodorsen strips, root clamped
+            row(tr("Flutter"),
+                ld.value(QStringLiteral("flutter_hz")).isDouble()
+                    ? tr("%1 at %2 Hz").arg(speed("v_flutter"), num(ld.value(QStringLiteral("flutter_hz")).toDouble(), 0))
+                    : speed("v_flutter"),
+                bad);
             if (ld.value(QStringLiteral("aileron_effectiveness")).isDouble()) {
                 const double eff = ld.value(QStringLiteral("aileron_effectiveness")).toDouble();
                 row(tr("Ailerons at V_C"), num(100 * eff, 0) + QStringLiteral(" %"), eff < 0.7 ? QStringLiteral("warn") : QString());
