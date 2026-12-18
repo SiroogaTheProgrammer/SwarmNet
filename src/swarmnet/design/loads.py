@@ -14,16 +14,20 @@ drawn width and ``CAP_THICKNESS`` at ``SPAR_X`` of the chord, as deep as the sec
 Their stress is ``M / (A_cap h)`` and the bending stiffness ``E A_cap h^2 / 2``, so the margin
 and the tip deflection follow at every station (a tapered spar can peak outboard).
 
-Not modelled: inertia relief by the wing's own mass (conservative), webs, buckling, the skin's
-torsional stiffness (the torque is reported, not checked), winglets' side loads, and
-aeroelastic twist (divergence, aileron reversal).
+The wing's own mass (the mass items named "wing...") relieves it: n g times its mass, spread
+along the span in proportion to the chord, pulls against the lift. The skin's torsion, the
+divergence speed, aileron reversal and the twist at cruise come from ``aeroelastic.py`` with the
+same lattice and the same caps.
+
+Not modelled: webs, buckling, winglets' side loads, the relief of fuel-free masses carried in
+the wing (motors on nacelles, batteries), and the twist's feedback on the load cases.
 """
 
 from __future__ import annotations
 
 import math
 
-from . import airfoils, controls, geometry, vlm
+from . import aeroelastic, airfoils, controls, geometry, vlm
 from .model import Model
 
 G = 9.80665
@@ -103,11 +107,21 @@ class _Aero:
         return (cl - self.cl0) / self.cl_a, 0.0
 
 
-def _distribution(model: Model, lat: vlm.Lattice, gam: list[float], q: float, sp: dict | None) -> dict:
+def wing_mass_kg(model: Model) -> float:
+    """The wing's own structure: the mass items whose names start with "wing"."""
+    return sum(i.kg for i in model.mass_items if i.name.lower().startswith("wing"))
+
+
+def _distribution(
+    model: Model, lat: vlm.Lattice, gam: list[float], q: float, sp: dict | None, n_g: float = 0.0
+) -> dict:
     """Shear, bending, torsion (about the spar line), stress and deflection along the right
-    wing half, for circulation ``gam`` (per unit speed) at dynamic pressure ``q``."""
+    wing half, for circulation ``gam`` (per unit speed) at dynamic pressure ``q``, with the
+    wing's own mass at load factor ``n_g`` pulling against it."""
     w = model.wing
     y0 = w.y
+    wing_strips = [st for st in lat.strips if st.role == "wing" and not st.vertical]
+    relief = n_g * G * wing_mass_kg(model) / max(sum(st.chord * st.width for st in wing_strips), 1e-12)
     loads = []  # (y, normal force N, torque about the spar N·m)
     for st in lat.strips:
         if st.role != "wing" or st.vertical or st.side != 1:
@@ -121,6 +135,7 @@ def _distribution(model: Model, lat: vlm.Lattice, gam: list[float], q: float, sp
             f += fj
             t += fj * (x_spar - (p.a[0] + p.b[0]) / 2)  # lift ahead of the spar twists nose up
         t += q * st.airfoil.cm0 * st.chord**2 * st.width
+        f -= relief * st.chord * st.width  # its share of the wing's weight at n g
         loads.append((st.mid[1], f, t))
     semi = w.semi_span
     ys = [y0 + semi * k / (STATIONS - 1) for k in range(STATIONS)]
@@ -158,8 +173,13 @@ def analyse(
     alt_m: float = 0.0,
     n_span: int = 16,
     n_chord: int = 4,
+    *,
+    material: str = "printed",
+    v_max: float | None = None,
 ) -> dict:
-    """The load cases, the spanwise loads of the worst, and the spar's margin."""
+    """The load cases, the spanwise loads of the worst, the spar's margin, and the wing's
+    static aeroelasticity (``aeroelastic.py``: the skin of ``material``; ``v_max`` the top
+    speed, for the dive speed it must be clear to)."""
     if model.type == "multirotor":
         raise ValueError("a multirotor has no wing to load")
     lat = vlm.build(model, n_span, n_chord)
@@ -188,7 +208,7 @@ def analyse(
             a, d = a1 + (cl - weight / (q * s)) / aero.cl_a, d1
         else:
             a, d = aero.trim(cl)
-        dist = _distribution(model, lat, aero.gamma(a, d), q, sp)
+        dist = _distribution(model, lat, aero.gamma(a, d), q, sp, n_case)
         root = dist["rows"][0]
         worst = max(dist["rows"], key=lambda r: r.get("stress_pa", 0.0))
         cases.append(
@@ -198,6 +218,7 @@ def analyse(
                 "v": v,
                 "alpha_deg": math.degrees(a),
                 "elevator_deg": math.degrees(d),
+                "wing_lift_n": dist["lift_n"] + n_case * G * wing_mass_kg(model),  # before relief
                 "root_shear_n": root["shear_n"],
                 "root_moment_nm": root["moment_nm"],
                 "root_torque_nm": root["torque_nm"],
@@ -214,7 +235,7 @@ def analyse(
     case(f"gust +{GUST_MPS:g} m/s at V_C", up, v_c, True)
     case(f"gust -{GUST_MPS:g} m/s at V_C", down, v_c, True)
     q_c = 0.5 * rho * v_c * v_c
-    one_g = _distribution(model, lat, aero.gamma(*aero.trim(weight / (q_c * s))), q_c, sp)
+    one_g = _distribution(model, lat, aero.gamma(*aero.trim(weight / (q_c * s))), q_c, sp, 1.0)
 
     out: dict = {
         "n_limit": n,
@@ -225,6 +246,16 @@ def analyse(
         "gust_stall_limited": 1 + dn > n_stall_c,
         "elliptic_root_moment_nm": geometry.root_bending_moment(model.mass_kg, model.wing.span, n),
         "spar": sp,
+        "wing_mass_kg": wing_mass_kg(model),
+        "aeroelastic": aeroelastic.analyse(
+            model,
+            lat,
+            material=material,
+            cap_area_m2=sp["cap_area_m2"] if sp else 0.0,
+            v_cruise=v_c,
+            v_max=v_max,
+            rho=rho,
+        ),
         "cases": [{k: v for k, v in c.items() if k != "rows"} for c in cases],
     }
     if sp is not None:
@@ -263,11 +294,12 @@ def lines(d: dict, model: Model) -> list[str]:
     out.append(
         f"  root moment {pull['root_moment_nm'] / d['elliptic_root_moment_nm']:.2f}x the elliptic wing's"
         f" ({d['elliptic_root_moment_nm']:.2f} N·m)"
+        + (f", {d['wing_mass_kg']:.2f} kg of wing relieving it" if d["wing_mass_kg"] else "")
     )
     sp = d["spar"]
     if sp is None:
         out.append("  no main spar in the 3D model to check")
-        return out
+        return out + aeroelastic.lines(d["aeroelastic"])
     out.append(
         f"  spar: caps {sp['cap_width_m'] * 1000:.0f} x {sp['cap_thickness_m'] * 1000:.0f} mm carbon at "
         f"{sp['x_frac']:.0%} chord" + (" (minimum gauge)" if sp["minimum_gauge"] else "")
@@ -281,4 +313,4 @@ def lines(d: dict, model: Model) -> list[str]:
         f"{d['tip_deflection_limit_m'] * 1000:.0f} mm"
         f" ({d['tip_deflection_limit_m'] / semi:.1%} of the half-span) at {d['n_limit']:g} g"
     )
-    return out
+    return out + aeroelastic.lines(d["aeroelastic"])

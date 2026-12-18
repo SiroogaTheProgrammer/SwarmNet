@@ -65,6 +65,37 @@ def effectiveness(chord_fraction: float) -> float:
     return 1.0 - (theta - math.sin(theta)) / math.pi
 
 
+def flap_moment(chord_fraction: float) -> float:
+    """Thin-airfoil pitching moment of a flap about the quarter chord, per radian of
+    deflection (Glauert): ``-sin(th) (1 - cos(th)) / 2`` with ``cos(th) = 2 E - 1``. The
+    lattice tilts the whole strip for a control (lift as from an incidence change, centred at
+    the quarter chord), so this is the moment it leaves out: the flap's aft-loaded pressure."""
+    cf = min(1.0, max(0.0, chord_fraction))
+    theta = math.acos(2.0 * cf - 1.0)
+    return -0.5 * math.sin(theta) * (1.0 - math.cos(theta))
+
+
+def strip_moments(model: Model, lat: vlm.Lattice, channel: str) -> list[float]:
+    """Section pitching moment about the quarter chord of every strip, per radian of channel
+    command (``flap_moment`` with the hinge loss), for what the lattice's tilt leaves out."""
+    by_name = {s.name: s for s in model.surfaces}
+    out = [0.0] * len(lat.strips)
+    for k, st in enumerate(lat.strips):
+        surf = by_name.get(st.surface)
+        if surf is None:
+            continue
+        for control in surf.controls:
+            lay = LAYOUT.get(control)
+            if lay is None or not (lay.station0 <= st.station <= lay.station1):
+                continue
+            out[k] += (
+                _strip_gain(control, channel, st.side, st.vertical)
+                * flap_moment(lay.chord_fraction)
+                * HINGE_LOSS
+            )
+    return out
+
+
 def _strip_gain(control: str, channel: str, side: int, vertical: bool) -> float:
     """How far one strip turns, per unit channel command, in panel-normal angle (before tau).
     Positive turns the normal toward the chord direction: more lift on a horizontal surface,

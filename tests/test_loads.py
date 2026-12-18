@@ -106,7 +106,7 @@ def test_the_tails_trim_load_moves_with_the_cg():
     for m in (twx, nose):
         pull = loads.analyse(m)["cases"][0]
         assert pull["elevator_deg"] != 0.0
-        shares.append(2 * pull["root_shear_n"] / (4 * m.mass_kg * G))
+        shares.append(pull["wing_lift_n"] / (4 * m.mass_kg * G))
     aft, fwd = shares
     assert aft < 1.0 < fwd
 
@@ -129,3 +129,19 @@ def test_loads_command():
     d = json.loads(out.stdout)
     assert d["n_limit"] == 4.4 and len(d["cases"]) == 4 and d["rows"]
     assert any(line.strip().startswith("margin of safety") for line in d["lines"])
+
+
+def test_the_wings_own_weight_relieves_the_root_by_its_moment():
+    """A rectangular wing's mass, spread with the chord, pulls down at half the half-span: the
+    root moment drops by n g (m/2)(b/4), exactly (the strips' midpoints integrate y exactly)."""
+    import dataclasses
+
+    bare = _wing(8, 1.0, kg=2.0)
+    relieved = dataclasses.replace(
+        bare, masses=(MassItem("m", 1.0, 0.05), MassItem("wing structure", 1.0, 0.05))
+    )
+    a, b = loads.analyse(bare)["cases"][0], loads.analyse(relieved)["cases"][0]
+    semi = bare.wing.semi_span
+    assert a["root_moment_nm"] - b["root_moment_nm"] == pytest.approx(4 * G * 0.5 * semi / 2, rel=1e-6)
+    assert a["root_shear_n"] - b["root_shear_n"] == pytest.approx(4 * G * 0.5, rel=1e-6)
+    assert b["wing_lift_n"] == pytest.approx(a["wing_lift_n"], rel=1e-9)

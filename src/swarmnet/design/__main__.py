@@ -159,7 +159,7 @@ def _loads(m: Model, a: argparse.Namespace, out) -> int:
     from . import loads
 
     try:
-        d = loads.analyse(m, a.load_factor, a.cruise, a.alt)
+        d = loads.analyse(m, a.load_factor, a.cruise, a.alt, material=a.skin, v_max=a.v_max)
     except ValueError as e:
         raise SystemExit(f"loads: {e}") from None
     lines = loads.lines(d, m)
@@ -181,9 +181,17 @@ def _loads_summary(m: Model, text: str | None, perf: dict, alt_m: float) -> dict
     n = mission.load_factor if mission else geometry.LOAD_FACTOR
     cruise = (mission.v_cruise_mps if mission else 0.0) or perf.get("v_best_range")
     try:
-        d = loads.analyse(m, n, cruise, alt_m)
+        d = loads.analyse(
+            m,
+            n,
+            cruise,
+            alt_m,
+            material=mission.material if mission else "printed",
+            v_max=perf.get("v_max_level"),
+        )
     except ValueError:
         return None
+    ae = d["aeroelastic"]
     if d["spar"] is None:
         return None
     return {
@@ -195,6 +203,13 @@ def _loads_summary(m: Model, text: str | None, perf: dict, alt_m: float) -> dict
         "elliptic_root_moment_nm": d["elliptic_root_moment_nm"],
         "tip_deflection_limit_m": d["tip_deflection_limit_m"],
         "semi_span_m": m.wing.semi_span,
+        "material": ae["material"],
+        "v_divergence": ae["v_divergence"],
+        "v_reversal": ae["v_reversal"],
+        "v_clear": ae["v_clear"],
+        "aeroelastic_ok": ae["ok"],
+        "tip_twist_deg": ae["tip_twist_deg"],
+        "aileron_effectiveness": ae["aileron_effectiveness"],
     }
 
 
@@ -692,6 +707,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--clear", action="store_true", help="mission: remove the [mission]")
     ap.add_argument("--load-factor", type=float, default=4.0, help="loads: limit load factor, g")
     ap.add_argument("--cruise", type=float, help="loads: cruise speed V_C, m/s (default V_A)")
+    ap.add_argument(
+        "--skin", default="printed", choices=("printed", "composite", "foam"), help="loads: the wing's skin"
+    )
+    ap.add_argument("--v-max", type=float, help="loads: top speed, m/s, for the dive speed to clear")
     ap.add_argument(
         "--from-design", action="store_true", help="mission: hold the design to what it does today"
     )

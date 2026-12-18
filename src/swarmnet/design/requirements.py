@@ -10,7 +10,9 @@ Requirements checked: endurance (at the cruise speed, else at the loiter speed),
 speed, span limits, sustained climb, top speed above the cruise speed, take-off mass cap, and
 the payload booked in the mass items (items named for it), and the wing's strength at the
 load factor (``loads.py``: the 3D model's spar under the lattice's span loading, manoeuvre and
-gust cases). Not checked: the battery's pack energy, which the revision gives as Wh directly.
+gust cases), and its freedom from divergence and aileron reversal to 1.2 V_D
+(``aeroelastic.py``, the mission's build material as the skin). Not checked: the battery's
+pack energy, which the revision gives as Wh directly.
 """
 
 from __future__ import annotations
@@ -148,6 +150,17 @@ def check(model: Model, mission: Mission, report: dict | None = None) -> list[di
                 True,
                 f"spar of the 3D model; governed by {strength['governing']}",
             )
+            ae = strength["aeroelastic"]
+            speeds = [v for v in (ae["v_divergence"], ae["v_reversal"]) if v is not None]
+            row(
+                "aeroelastic",
+                ae["v_clear"],
+                min(speeds) if speeds else 400.0,
+                "m/s",
+                True,
+                f"divergence and aileron reversal, {mission.material} skin, clear to 1.2 V_D"
+                + ("" if speeds else "; none below 400 m/s"),
+            )
     if mission.payload_kg > 0:
         row(
             "payload",
@@ -182,7 +195,14 @@ def wing_strength(model: Model, mission: Mission, perf: dict | None = None) -> d
     from . import loads
 
     cruise = mission.v_cruise_mps or (perf or {}).get("v_best_range") or None
-    d = loads.analyse(model, mission.load_factor, cruise, mission.alt_m)
+    d = loads.analyse(
+        model,
+        mission.load_factor,
+        cruise,
+        mission.alt_m,
+        material=mission.material,
+        v_max=(perf or {}).get("v_max_level"),
+    )
     return d if d.get("spar") is not None else None
 
 

@@ -1159,6 +1159,19 @@ void CadStudio::showAnalysis() {
             ms < 0 ? QStringLiteral("bad") : (ms < 0.25 ? QStringLiteral("warn") : QString()));
         const double tip = ld.value(QStringLiteral("tip_deflection_limit_m")).toDouble();
         const double semi = ld.value(QStringLiteral("semi_span_m")).toDouble();
+        // static aeroelasticity (design/aeroelastic.py): the lower of divergence and aileron reversal
+        if (ld.contains(QStringLiteral("v_clear"))) {
+            auto speed = [&](const char *k) {
+                const QJsonValue v = ld.value(QLatin1String(k));
+                return v.isDouble() ? num(v.toDouble(), 0) + tr(" m/s") : tr("none");
+            };
+            row(tr("Reversal · divergence"), tr("%1 · %2").arg(speed("v_reversal"), speed("v_divergence")),
+                ld.value(QStringLiteral("aeroelastic_ok")).toBool() ? QString() : QStringLiteral("bad"));
+            if (ld.value(QStringLiteral("aileron_effectiveness")).isDouble()) {
+                const double eff = ld.value(QStringLiteral("aileron_effectiveness")).toDouble();
+                row(tr("Ailerons at V_C"), num(100 * eff, 0) + QStringLiteral(" %"), eff < 0.7 ? QStringLiteral("warn") : QString());
+            }
+        }
         row(tr("Tip deflection"), tr("%1 mm (%2 %)").arg(num(tip * 1000, 0), num(semi > 0 ? 100 * tip / semi : 0, 1)),
             semi > 0 && tip / semi > 0.1 ? QStringLiteral("warn") : QString());
     }
