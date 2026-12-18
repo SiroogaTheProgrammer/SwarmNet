@@ -193,7 +193,7 @@ def test_stall_strips_leave_attached_flight_to_the_lattice(code: str) -> None:
     """Below the stall the strips add nothing: forces and moments are the lattice's own, even
     rolling, pitching and sideslipping (the fast path and the loop agree)."""
     am = _am(code)
-    assert am.strips and all(abs(st.nz) > 0.5 for st in am.strips)  # horizontal surfaces only
+    assert am.strips and all(st.vertical == (abs(st.nz) < 0.5) for st in am.strips)
     bare = dataclasses.replace(am, strips=())
     looped = dataclasses.replace(am, strip_reach=1e9)  # defeats the attached-flow fast path
     for alpha_deg, rates, beta in ((2.0, (0.0, 0.0, 0.0), 0.0), (4.0, (0.4, 0.2, -0.3), 0.05)):
@@ -216,7 +216,8 @@ def test_roll_damping_reverses_just_past_the_stall(code: str) -> None:
     past the stall both wings are deep in it and the damping comes back."""
     am = _am(code)
     stall = math.degrees(am.alpha_stall)
-    assert _clp(am, stall - 3.0) == pytest.approx(am.croll_p, rel=1e-6)  # the lattice's, attached
+    bare = dataclasses.replace(am, body=())  # the fuselage's cross-flow is not the lattice's
+    assert _clp(bare, stall - 3.0) == pytest.approx(am.croll_p, rel=1e-6)  # the lattice's, attached
     assert _clp(am, stall + 4.0) > 0.0
     assert _clp(am, stall + 25.0) < _clp(am, stall + 4.0)
 
@@ -254,12 +255,53 @@ def test_spin_entry_turns_and_recovers_hands_off(code: str) -> None:
     assert 20.0 < sp["height_lost_m"] < 200.0
 
 
-def test_a_developed_spin_is_a_known_blind_spot() -> None:
-    """Only horizontal surfaces get post-stall strips: the fin and fuselage stay linear, so the
-    fin never stalls and the body adds no cross-flow damping. A developed or flat spin (which
-    both decide) is not predicted; the spin entry is. This test pins that down."""
-    for code in WINGED:
-        assert all(abs(st.nz) > 0.5 for st in _am(code).strips)
+@pytest.mark.parametrize("code", TAILED)
+def test_fin_stalls_in_a_large_sideslip(code: str) -> None:
+    """Below its stall the fin is the lattice's (directional stability linear in sideslip);
+    past it (about 15 degrees) the fin's side force and yaw moment stop growing."""
+    am = dataclasses.replace(sixdof.power_off(_am(code)), body=())
+    assert any(st.vertical for st in am.strips)
+
+    def cn(beta_deg: float) -> float:
+        b = math.radians(beta_deg)
+        a = sixdof.aero_forces(am, (12 * math.cos(b), 12 * math.sin(b), 0.0), (0, 0, 0), {}, 0.0)
+        return a.moment[2] / (0.5 * am.rho * 144 * am.s * am.b)
+
+    assert cn(8.0) == pytest.approx(am.cn_beta * math.radians(8.0), rel=1e-6)
+    assert cn(30.0) < 0.7 * am.cn_beta * math.radians(30.0)
+
+
+def test_fuselage_crossflow_damps_a_yawing_body() -> None:
+    """A uniform body of side drag area k per station turning at r, no translation: the yaw
+    moment is -1/2 rho k r|r| sum(x^3 sign x), against the rotation."""
+    am = _am("TWX")
+    body = tuple((0.5 - (i + 0.5) / 20, 0.0, 0.001, 0.001) for i in range(20))
+    am = dataclasses.replace(am, body=body)
+    r = 3.0
+    f, m = sixdof.body_forces(am, 0.0, 0.0, 0.0, 0.0, 0.0, r)
+    want = -0.5 * am.rho * sum(0.001 * (r * x) * abs(r * x) * x for x, *_ in body)
+    assert m[2] == pytest.approx(want) and m[2] < 0.0
+    assert f[1] == pytest.approx(0.0, abs=1e-12)  # symmetric about the CG
+    assert sixdof.crossflow_eta(5.0) == pytest.approx(0.62)
+    assert sixdof.body_crossflow(_model("FWX"), 0.0) == ()  # no [fuselage]
+
+
+@pytest.mark.parametrize("code", TAILED)
+def test_held_pro_spin_settles_and_the_standard_recovery_stops_it(code: str) -> None:
+    """Pro-spin controls held 10 s: a steady autorotation (turn rate steady, wing stalled) whose
+    sink lies between a flat plate falling broadside and the zero-lift dive; the standard
+    recovery stops the rotation within a turn. Known blind spot: the tailplane's wake never
+    blankets the fin and rudder, so the spin stays steep (alpha below 30): a flat spin is not
+    predicted. This test pins that down."""
+    d = sixdof.developed_spin(_am(code), _am(code).v_trim)
+    assert d["spinning"] and d["turn_rate_spread_dps"] < 0.15 * abs(d["turn_rate_dps"])
+    assert d["sink_flat_plate_mps"] < d["sink_mps"] < d["sink_dive_mps"]
+    assert d["recovered_s"] is not None and d["recovery_turns"] < 1.0
+    assert d["type"] == "steep"  # the blind spot
+
+
+def test_no_rudder_no_spin() -> None:
+    assert not sixdof.developed_spin(_am("FLX"), _am("FLX").v_trim)["spinning"]
 
 
 def test_attitude_hold_rides_out_turbulence_the_bare_airframe_does_not() -> None:

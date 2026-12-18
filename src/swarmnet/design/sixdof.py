@@ -33,8 +33,9 @@ surfaces follow their commands through a first-order servo (``SERVO_TAU``) and a
 seeded random stream so a run repeats exactly.
 
 Honest limits: quasi-steady aerodynamics (no unsteady lift or dynamic stall beyond the
-alpha-dot terms); fins and fuselage stay linear (no fin stall or body cross-flow, so a developed
-or flat spin is not predicted, only the entry); the tail strips stall on the aircraft's angle,
+alpha-dot terms); the fins stall in strips like the wing and the fuselage adds its cross-flow
+drag (Allen and Perkins), so a held spin settles and its recovery is flown, but the
+tailplane's wake never blankets the fin and rudder, so a flat spin is not predicted (tested);
 a control surface's deflection moves its strips' zero-lift angle and stall; ground effect (``ground``: the
 lattice with its image in the ground) acts within a span or two of it, level, with no landing
 gear, so touchdown is the CG reaching the ground. The linear modes in
@@ -50,6 +51,7 @@ import random
 from dataclasses import asdict, dataclass, field
 
 from . import airfoils, controls, ground, slipstream, vlm
+from .geometry import body_profile
 from .model import Model, prop_discs
 from .performance import analyse
 from .synth import dynamics
@@ -84,6 +86,9 @@ class StallStrip:
     # zero-lift angle shift per radian of each channel (STRIP_CHANNELS) on this strip: a
     # deflected elevator, aileron or flap moves where its strip stalls
     dzl: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    # a fin strip (normal sideways): stalls on sideslip and yaw rate; the lumped side-force,
+    # roll and yaw derivatives carry it below the stall
+    vertical: bool = False
 
 
 STRIP_CHANNELS = ("elevator", "aileron", "rudder", "flap")
@@ -158,10 +163,13 @@ class AeroModel:
     prop_omega: float = 0.0  # rad/s
     slip: slipstream.Tables | None = None
     asymmetric: bool = False  # torque or swirl that needs aileron and rudder to fly straight
+    # fuselage cross-flow (Allen and Perkins): stations (x, z body axes from the CG, m; and the
+    # side and vertical cross-flow drag areas eta Cdc h dx, eta Cdc w dx, m^2)
+    body: tuple[tuple[float, float, float, float], ...] = ()
 
     def to_dict(self) -> dict:
         d = asdict(self)
-        for k in ("strips", "slip"):  # geometry and tables, not results
+        for k in ("strips", "slip", "body"):  # geometry and tables, not results
             d.pop(k)
         return d
 
@@ -220,13 +228,25 @@ def aero_model(
     polar = tuple(sorted((r["cl"], r["cd"]) for r in rep["curve"]))
     prop = model.propulsion
     eta = prop.prop_efficiency * prop.motor_efficiency if prop else 0.0
-    strips = _stall_strips(model, lat, rho, rep["performance"]["v_stall"], iner["cg_z_m"])
+    strips = _stall_strips(
+        model,
+        lat,
+        rho,
+        rep["performance"]["v_stall"],
+        iner["cg_z_m"],
+        rep["trim"]["alpha_deg"] if rep["trim"]["alpha_deg"] is not None else 2.0,
+    )
     ge = ground.ground_effect(model, iner["cg_z_m"])
     ge_rows = tuple(
         (r["h_over_b"], r["d_cl0"], r["cl_alpha_ratio"], r["phi"], r["d_cm0"], r["d_cm_alpha"])
         for r in ge["rows"]
     )
-    shift = _strip_shift(stab["cl0"], stab["cl_alpha"], rep["stall"]["cl_max"], strips) if strips else 0.0
+    wing_strips = tuple(st for st in strips if not st.vertical)
+    shift = (
+        _strip_shift(stab["cl0"], stab["cl_alpha"], rep["stall"]["cl_max"], wing_strips)
+        if wing_strips
+        else 0.0
+    )
     power = _power_effects(model, lat, rho, alpha_t, v_t, iner["cg_z_m"]) if power_effects and prop else {}
     return AeroModel(
         codename=model.codename,
@@ -273,11 +293,15 @@ def aero_model(
         v_trim=v_t,
         strips=strips,
         strip_shift=shift,
-        strip_margin=min((st.stall + shift - STRIP_BLEND - abs(st.offset) for st in strips), default=0.0),
+        strip_margin=min(
+            (st.stall + (0.0 if st.vertical else shift) - STRIP_BLEND - abs(st.offset) for st in strips),
+            default=0.0,
+        ),
         strip_dz_max=tuple(max((abs(st.dzl[c]) for st in strips), default=0.0) for c in range(4)),  # type: ignore[arg-type]
         strip_reach=max((math.sqrt(st.x**2 + st.y**2 + st.z**2) for st in strips), default=0.0),
         ground=ge_rows,
         k_induced=ge["k_induced"],
+        body=body_crossflow(model, iner["cg_z_m"]),
         **power,
     )
 
@@ -365,36 +389,67 @@ def power_terms(
     )
 
 
-def _stall_strips(model: Model, lat: vlm.Lattice, rho: float, v_stall: float, cg_z: float) -> tuple:
-    """Every horizontal lifting strip (wing, tailplane, canard), each with its lattice lift line
-    (downwash included) and its section CLmax at the stall Reynolds number (the numbers the
-    analysis uses to find where the wing stalls first)."""
-    gx, gz = lat.unit_solutions["x"], lat.unit_solutions["z"]
+def _stall_strips(
+    model: Model, lat: vlm.Lattice, rho: float, v_stall: float, cg_z: float, alpha_t: float = 0.0
+) -> tuple:
+    """Every lifting strip, each with its lattice lift line (downwash and sidewash included) and
+    its section CLmax at the stall Reynolds number (the numbers the analysis uses to find where
+    the wing stalls first): horizontal ones (wing, tailplane, canard) on the angle of attack,
+    fins on the sideslip, both at the trim angle ``alpha_t`` (degrees) for a fin's own loading."""
+    gx, gy, gz = lat.unit_solutions["x"], lat.unit_solutions["y"], lat.unit_solutions["z"]
     a1 = math.radians(4.0)
     cl_a = vlm.strip_cl(lat, gx)
     cl_b = vlm.strip_cl(lat, [math.cos(a1) * gx[i] + math.sin(a1) * gz[i] for i in range(len(gx))])
+    at = math.radians(alpha_t)
+    g_t = [math.cos(at) * gx[i] + math.sin(at) * gz[i] for i in range(len(gx))]
+    cl_t = vlm.strip_cl(lat, g_t)
+    # lattice +y onset is body -v; a fin's angle grows with -v ny (see aero_forces)
+    cl_s = vlm.strip_cl(lat, [math.cos(a1) * g_t[i] + math.sin(a1) * gy[i] for i in range(len(gx))])
     v = v_stall if math.isfinite(v_stall) and v_stall > 0 else 12.0
     cd_max = 1.11 + 0.018 * min(50.0, lat.b_ref**2 / lat.s_ref)
     tilt = {ch: controls.deflection_angles(model, lat, ch) for ch in STRIP_CHANNELS}
-    out = []
+    out, fins = [], []
     for i, st in enumerate(lat.strips):
-        if st.vertical:  # fins: their stall (in a spin) is not modelled
+        pan = lat.panels[st.panels[0]]
+        sx, sy, sz = (pan.b[k] - pan.a[k] for k in range(3))
+        ns = math.sqrt(sy * sy + sz * sz) or 1.0
+        ny, nz = -sz / ns, -sy / ns
+        cl_max = st.airfoil.cl_max_at(airfoils.reynolds(v, st.chord, rho))
+        if st.vertical:
+            if abs(ny) < 0.5:
+                continue
+            slope = (cl_s[i] - cl_t[i]) / (a1 * ny)
+            if slope <= 0.1:
+                continue
+            fins.append(
+                StallStrip(
+                    area=st.chord * st.width / lat.s_ref,
+                    x=model.cg_x - st.mid[0],
+                    y=st.mid[1],
+                    z=-(st.mid[2] - cg_z),
+                    ny=ny,
+                    nz=nz,
+                    slope=slope,
+                    offset=cl_t[i] / slope,
+                    stall=cl_max / slope,
+                    cd_max=cd_max,
+                    chord=st.chord,
+                    dzl=tuple(tilt[ch][st.panels[0]] for ch in STRIP_CHANNELS),  # type: ignore[arg-type]
+                    vertical=True,
+                )
+            )
             continue
         slope = (cl_b[i] - cl_a[i]) / a1
         if slope <= 0.1:
             continue
-        pan = lat.panels[st.panels[0]]
-        sx, sy, sz = (pan.b[k] - pan.a[k] for k in range(3))
-        ns = math.sqrt(sy * sy + sz * sz) or 1.0
-        cl_max = st.airfoil.cl_max_at(airfoils.reynolds(v, st.chord, rho))
         out.append(
             StallStrip(
                 area=st.chord * st.width / lat.s_ref,
                 x=model.cg_x - st.mid[0],
                 y=st.mid[1],
                 z=-(st.mid[2] - cg_z),
-                ny=-sz / ns,
-                nz=-sy / ns,
+                ny=ny,
+                nz=nz,
                 slope=slope,
                 offset=cl_a[i] / slope,
                 stall=cl_max / slope,
@@ -403,8 +458,10 @@ def _stall_strips(model: Model, lat: vlm.Lattice, rho: float, v_stall: float, cg
                 dzl=tuple(tilt[ch][st.panels[0]] for ch in STRIP_CHANNELS),  # type: ignore[arg-type]
             )
         )
-    return _merge_strips(out, STRIPS_PER_SIDE)
+    return _merge_strips(out, STRIPS_PER_SIDE) + _merge_fins(fins, STRIPS_PER_FIN)
 
+
+STRIPS_PER_FIN = 3  # post-stall strips per fin: root, middle, tip
 
 STRIPS_PER_SIDE = 6  # post-stall strips per wing half: enough to tell root from tip
 
@@ -446,6 +503,96 @@ def _merge_strips(strips: list, per_side: int) -> tuple:
                 )
             )
     return tuple(out)
+
+
+def _merge_fins(strips: list, per_fin: int) -> tuple:
+    """Merge each fin's strips (root to tip, one fin after another) into ``per_fin``."""
+    fins: list[list] = []
+    for st in strips:
+        if fins and abs(fins[-1][-1].y - st.y) < 0.02 and st.z < fins[-1][-1].z:
+            fins[-1].append(st)
+        else:
+            fins.append([st])
+    out = []
+    for fin in fins:
+        n = max(1, math.ceil(len(fin) / per_fin))
+        for k in range(0, len(fin), n):
+            g = fin[k : k + n]
+            a = sum(x.area for x in g)
+            out.append(
+                dataclasses.replace(
+                    g[0],
+                    area=a,
+                    **{
+                        f: sum(getattr(x, f) * x.area for x in g) / a
+                        for f in ("x", "y", "z", "ny", "nz", "slope", "offset", "chord")
+                    },
+                    stall=min(x.stall for x in g),
+                    dzl=tuple(sum(x.dzl[c] * x.area for x in g) / a for c in range(4)),
+                )
+            )
+    return tuple(out)
+
+
+# Allen and Perkins' cross-flow drag factor of a finite body against its fineness ratio, for a
+# cylinder's subcritical cross-flow drag coefficient (Hoerner, Fluid-Dynamic Drag, 3-11)
+CROSSFLOW_CD = 1.2
+CROSSFLOW_ETA = ((1.0, 0.53), (2.0, 0.57), (5.0, 0.62), (10.0, 0.66), (20.0, 0.72), (40.0, 0.80))
+BODY_STATIONS = 16
+
+
+def crossflow_eta(fineness: float) -> float:
+    """Allen and Perkins' eta for a body of length / width ``fineness`` (interpolated)."""
+    t = CROSSFLOW_ETA
+    if fineness <= t[0][0]:
+        return t[0][1]
+    for (x0, y0), (x1, y1) in zip(t, t[1:], strict=False):
+        if fineness <= x1:
+            return y0 + (y1 - y0) * (fineness - x0) / (x1 - x0)
+    return t[-1][1]
+
+
+def body_crossflow(model: Model, cg_z: float) -> tuple[tuple[float, float, float, float], ...]:
+    """The fuselage as cross-flow stations: the shape the 3D model draws (geometry.body_profile,
+    height 1.15 x width), each with its side and vertical drag area eta Cdc h dx, eta Cdc w dx.
+    Its viscous cross-flow is quadratic in the cross velocity, so it is nothing in attached
+    flight and the main damping of a spinning body. Empty without a ``[fuselage]``."""
+    f = model.fuselage
+    if f is None or f.length <= 0 or f.width <= 0:
+        return ()
+    k = crossflow_eta(f.length / f.width) * CROSSFLOW_CD
+    dx = f.length / BODY_STATIONS
+    out = []
+    for i in range(BODY_STATIONS):
+        sm = (i + 0.5) / BODY_STATIONS
+        w = f.width * body_profile(sm)
+        out.append((model.cg_x - (f.x + sm * f.length), cg_z, k * 1.15 * w * dx, k * w * dx))
+    return tuple(out)
+
+
+def body_forces(
+    am: AeroModel, u: float, v: float, w: float, p: float, q: float, r: float
+) -> tuple[list[float], list[float]]:
+    """Fuselage cross-flow force and moment (N, N m, body axes) at each station's own cross
+    velocity, rotation included: 1/2 rho Vn^2 per drag area, against the cross flow."""
+    f = [0.0, 0.0, 0.0]
+    m = [0.0, 0.0, 0.0]
+    if not am.body:
+        return f, m
+    h = 0.5 * am.rho
+    for x, z, ky, kz in am.body:
+        vy = v + r * x - p * z
+        vz = w - q * x
+        vn = math.sqrt(vy * vy + vz * vz)
+        if vn == 0.0:
+            continue
+        fy, fz = -h * ky * vn * vy, -h * kz * vn * vz
+        f[1] += fy
+        f[2] += fz
+        m[0] -= z * fy
+        m[1] -= x * fz
+        m[2] += x * fy
+    return f, m
 
 
 def viterna(a: float, a_s: float, cl_s: float, cd_max: float) -> tuple[float, float]:
@@ -712,7 +859,7 @@ def aero_forces(
             # the deflection raises (or lowers) the section's maximum lift by a share of its own
             # lift: the stall moves by the rest, and Viterna joins on at the moved stall point
             ctr = FLAP_CLMAX_GAIN * shift
-            a0 = st.stall + am.strip_shift
+            a0 = st.stall + (0.0 if st.vertical else am.strip_shift)
             s_i = _strip_blend(a_zl - ctr, a0)
             if s_i == 0.0:
                 continue
@@ -733,13 +880,25 @@ def aero_forces(
                 k * (cl_post * uy - cd_post * dy),
                 k * (cl_post * uz - cd_post * dz),
             )
+            fx, fy, fz = s_i * post[0], s_i * post[1], s_i * post[2]
+            # the post-stall force acts aft of the quarter chord: a quarter to half a chord
+            cp = 0.25 * max(0.0, min(1.0, (abs(a_zl - ctr) - a0) / (math.pi / 2 - a0))) * st.chord
+            if st.vertical:
+                # a fin's straight line, as the lumped side-force, roll and yaw derivatives
+                # carry it: along its normal, at its sideslip and rate-induced angle
+                lin = s_i * st.area * st.slope * (st.offset + shift - (sv * st.ny + sw * st.nz) / vt)
+                gy, gz = fy - lin * st.ny, fz - lin * st.nz
+                extra_f[0] += fx
+                extra_f[1] += gy
+                extra_f[2] += gz
+                extra_m[0] += st.y * gz - st.z * gy
+                extra_m[1] += st.z * fx - (st.x - cp) * fz + st.x * lin * st.nz
+                extra_m[2] += (st.x - cp) * fy - st.x * lin * st.ny - st.y * fx
+                continue
             # the lumped straight line for this strip: angle linearised in rates and sideslip
             a_lin = alpha + st.offset + shift - ((sv - v) * st.ny + (sw - w) * st.nz + v * st.ny) / vt
             lin = st.area * st.slope * a_lin
-            fx, fy, fz = s_i * post[0], s_i * post[1], s_i * post[2]
             d_lift += s_i * (cl_post * k - lin)
-            # the post-stall force acts aft of the quarter chord: a quarter to half a chord
-            cp = 0.25 * max(0.0, min(1.0, (abs(a_zl - ctr) - a0) / (math.pi / 2 - a0))) * st.chord
             extra_f[0] += fx - s_i * lin * lx0
             extra_f[1] += fy
             extra_f[2] += fz - s_i * lin * lz0
@@ -782,13 +941,14 @@ def aero_forces(
     lx, lz = math.sin(alpha), -math.cos(alpha)
     thrust = max(0.0, min(1.0, throttle)) * min(am.static_thrust_n, am.thrust_power_w / vt)
     pf, pm, _, _ = power_terms(am, (u, v, w), surf, throttle, thrust)
-    fx = qbar_s * (-cd * vx + cl * lx + extra_f[0]) + pf[0]
-    fy = qbar_s * (-cd * vy + cy + extra_f[1]) + pf[1]
-    fz = qbar_s * (-cd * vz + cl * lz + extra_f[2]) + pf[2]
+    bf, bm = body_forces(am, u, v, w, p, q, r)
+    fx = qbar_s * (-cd * vx + cl * lx + extra_f[0]) + pf[0] + bf[0]
+    fy = qbar_s * (-cd * vy + cy + extra_f[1]) + pf[1] + bf[1]
+    fz = qbar_s * (-cd * vz + cl * lz + extra_f[2]) + pf[2] + bf[2]
     mom = (
-        qbar_s * (am.b * croll + extra_m[0]) + pm[0],
-        qbar_s * (am.c * cm + extra_m[1]) + pm[1],
-        qbar_s * (am.b * cn + extra_m[2]) + pm[2],
+        qbar_s * (am.b * croll + extra_m[0]) + pm[0] + bm[0],
+        qbar_s * (am.c * cm + extra_m[1]) + pm[1] + bm[1],
+        qbar_s * (am.b * cn + extra_m[2]) + pm[2] + bm[2],
     )
     if am.slip is not None:  # the wash's lift and pitch, in the logged coefficients
         dfx, dfz = pf[0] - thrust * am.thrust_dir[0], pf[2] - thrust * am.thrust_dir[2]
@@ -1107,6 +1267,9 @@ class Input:
 
 
 SPIN_HOLD_S = 4.0  # pro-spin controls held this long in the "spin" manoeuvre
+DEVELOPED_HOLD_S = 10.0  # ... and this long in "developed-spin", then the standard recovery
+RECOVERY_RUDDER_S = 3.0  # full opposite rudder held this long in the recovery
+DEVELOPED_RUN_S = 1.0 + DEVELOPED_HOLD_S + RECOVERY_RUDDER_S + 10.0  # and 10 s to recover
 
 MANEUVERS: dict[str, list[Input]] = {
     "none": [],
@@ -1125,6 +1288,15 @@ MANEUVERS: dict[str, list[Input]] = {
         Input("elevator", "pulse", -25.0, 1.0, SPIN_HOLD_S),
         Input("rudder", "pulse", 25.0, 1.0, SPIN_HOLD_S),
         Input("throttle", "pulse", -1.0, 1.0, SPIN_HOLD_S + 6.0),
+    ],
+    # pro-spin held until the spin settles, then the standard recovery (power off, ailerons
+    # neutral, full opposite rudder, elevator forward of neutral) and hands off
+    "developed-spin": [
+        Input("elevator", "pulse", -25.0, 1.0, DEVELOPED_HOLD_S),
+        Input("rudder", "pulse", 25.0, 1.0, DEVELOPED_HOLD_S),
+        Input("rudder", "pulse", -25.0, 1.0 + DEVELOPED_HOLD_S, RECOVERY_RUDDER_S),
+        Input("elevator", "pulse", 5.0, 1.0 + DEVELOPED_HOLD_S, RECOVERY_RUDDER_S),
+        Input("throttle", "pulse", -1.0, 1.0, DEVELOPED_HOLD_S + RECOVERY_RUDDER_S + 6.0),
     ],
 }
 
@@ -1620,8 +1792,9 @@ def spin_entry(am: AeroModel, v: float, alt_m: float = 300.0) -> dict:
     """Fly the "spin" manoeuvre (full up elevator and rudder, power off, held SPIN_HOLD_S, then
     hands off) and report how far it went: turns of heading, peak rates, bank, height lost and
     how long after release the aircraft was flying again (below the stall, every rate under 30
-    deg/s, held for a second; None if not within 10 s). An entry only: the fins and fuselage
-    stay linear, so a developed or flat spin is not predicted."""
+    deg/s in roll and yaw, held for a second: the rotation has stopped and the wing flies; the
+    pitch rate of the dive pull-out that follows is ordinary flight; None if not within 10 s).
+    The spin held until it settles is ``developed_spin``."""
     r = simulate(am, v, 1.0 + SPIN_HOLD_S + 10.0, MANEUVERS["spin"], alt_m=alt_m, log_every=0.05)
     s, t = r.series, r.t
     dt = t[1] - t[0]
@@ -1632,7 +1805,7 @@ def spin_entry(am: AeroModel, v: float, alt_m: float = 300.0) -> dict:
     for i, ti in enumerate(t):
         if ti < release:
             continue
-        flying = abs(s["alpha"][i]) < stall_deg and max(abs(s["p"][i]), abs(s["q"][i]), abs(s["r"][i])) < 30.0
+        flying = abs(s["alpha"][i]) < stall_deg and max(abs(s["p"][i]), abs(s["r"][i])) < 30.0
         calm = calm + dt if flying else 0.0
         if calm >= 1.0:
             recovered = round(ti - 1.0 - release, 2)
@@ -1646,6 +1819,82 @@ def spin_entry(am: AeroModel, v: float, alt_m: float = 300.0) -> dict:
         "max_alpha_deg": round(max(s["alpha"]), 1),
         "height_lost_m": round(s["alt"][0] - min(s["alt"]), 1),
         "recovered_s": recovered,
+        "events": r.events,
+    }
+
+
+def spin_rate(p: float, q: float, r: float, phi: float, theta: float) -> float:
+    """The body rates' component about the vertical (earth axes, positive turning right seen
+    from above), the same units as the rates: how fast a spin turns."""
+    return -p * math.sin(theta) + (q * math.sin(phi) + r * math.cos(phi)) * math.cos(theta)
+
+
+SPIN_TYPES = ((30.0, "steep"), (45.0, "moderate"), (90.0, "flat"))  # mean alpha bands, degrees
+
+
+def developed_spin(am: AeroModel, v: float, alt_m: float = 800.0) -> dict:
+    """Fly "developed-spin": pro-spin controls (full up elevator and rudder, power off) for
+    DEVELOPED_HOLD_S, then the standard recovery. The last three seconds of the hold are the
+    developed spin: its turn rate about the vertical, angle of attack and sideslip, attitude,
+    airspeed and sink rate, how steady it is, and its type by angle of attack (steep below 30
+    degrees, flat above 45). A steady spin's sink must lie between the vertical dive and a
+    flat plate falling broadside (checked). Then the turns and height the recovery takes, to
+    rolling and yawing below 30 deg/s with the wing flying (None: not within 10 s)."""
+    r = simulate(am, v, DEVELOPED_RUN_S, MANEUVERS["developed-spin"], alt_m=alt_m, log_every=0.05)
+    s, t = r.series, r.t
+    dt = t[1] - t[0]
+    d2r = math.radians
+    om = [
+        math.degrees(spin_rate(d2r(p), d2r(q), d2r(rr), d2r(ph), d2r(th)))
+        for p, q, rr, ph, th in zip(s["p"], s["q"], s["r"], s["phi"], s["theta"], strict=True)
+    ]
+    release = 1.0 + DEVELOPED_HOLD_S
+    win = [i for i, ti in enumerate(t) if release - 3.0 <= ti < release]
+    vz = [(s["alt"][i] - s["alt"][i - 1]) / dt for i in win]
+
+    def mean(xs: list[float]) -> float:
+        return sum(xs) / len(xs)
+
+    w_om = [om[i] for i in win]
+    m_om = mean(w_om)
+    alpha = mean([s["alpha"][i] for i in win])
+    spinning = abs(m_om) > 60.0 and alpha > math.degrees(am.alpha_stall)
+    stall_deg = math.degrees(am.alpha_stall)
+    recovered = turns = lost = None
+    calm, ang = 0.0, 0.0
+    h0 = s["alt"][win[-1]] if win else s["alt"][0]
+    for i, ti in enumerate(t):
+        if ti < release:
+            continue
+        ang += om[i] * dt
+        flying = abs(s["alpha"][i]) < stall_deg and max(abs(s["p"][i]), abs(s["r"][i])) < 30.0
+        calm = calm + dt if flying else 0.0
+        if calm >= 0.5:
+            recovered = round(ti - 0.5 - release, 2)
+            turns = round(abs(ang) / 360.0, 2)
+            lost = round(h0 - s["alt"][i], 1)
+            break
+    w, rho, sref = am.mass * G, am.rho, am.s
+    kind = next(k for lim, k in SPIN_TYPES if alpha < lim) if spinning else "none"
+    return {
+        "rudder": "rudder" in am.control,
+        "spinning": spinning,
+        "type": kind,
+        "turn_rate_dps": round(m_om, 1),
+        "seconds_per_turn": round(360.0 / abs(m_om), 2) if m_om else None,
+        "turn_rate_spread_dps": round(max(w_om) - min(w_om), 1),
+        "alpha_deg": round(alpha, 1),
+        "beta_deg": round(mean([s["beta"][i] for i in win]), 1),
+        "pitch_deg": round(mean([s["theta"][i] for i in win]), 1),
+        "bank_deg": round(mean([s["phi"][i] for i in win]), 1),
+        "v": round(mean([s["v"][i] for i in win]), 2),
+        "sink_mps": round(-mean(vz), 2),
+        # a flat plate falling broadside (CD 1.2 on the wing) and a dive at zero lift (CD0)
+        "sink_flat_plate_mps": round(math.sqrt(2 * w / (rho * sref * 1.2)), 2),
+        "sink_dive_mps": round(math.sqrt(2 * w / (rho * sref * am.cd0)), 2),
+        "recovered_s": recovered,
+        "recovery_turns": turns,
+        "recovery_height_m": lost,
         "events": r.events,
     }
 
@@ -1782,8 +2031,8 @@ def flight_test(
     """The full card: aero model, trim, envelope, linear modes and handling qualities, and the
     standard manoeuvres flown in the nonlinear simulation, hands off (elevator doublet, phugoid,
     aileron and rudder doublets, a stall entry and release), a minute in turbulence with the
-    attitude-hold autopilot on, two discrete gusts, a spin entry, ground effect and the
-    props' power effects."""
+    attitude-hold autopilot on, two discrete gusts, a spin entry, a developed spin and its
+    recovery, ground effect and the props' power effects."""
     am = aero_model(model, alt_m)
     v = v or am.v_trim
     tr = trim(am, v)
@@ -1810,6 +2059,7 @@ def flight_test(
     # discrete gusts: a light one (linear range) and the CS-23 rough-air gust (30 ft/s)
     gusts = [gust_response(am, v, u, alt_m + 150.0) for u in (2.0, 9.14)]
     spin = spin_entry(am, v, alt_m + 300.0)
+    developed = developed_spin(am, v, alt_m + 800.0)
     near_ground = ground_run(am, v)
     power = power_run(am, v)
     modes = {k: lin[k] for k in ("short_period", "phugoid", "dutch_roll", "roll", "spiral")}
@@ -1826,6 +2076,7 @@ def flight_test(
         "runs": runs,
         "gusts": gusts,
         "spin": spin,
+        "developed_spin": developed,
         "ground": near_ground,
         "power": power,
     }
@@ -1868,7 +2119,7 @@ def card_lines(card: dict) -> list[str]:
         )
     sp = card.get("spin")
     if sp:
-        lines.append("  spin entry (full up and rudder 4 s, power off, then hands off; entry only)")
+        lines.append("  spin entry (full up and rudder 4 s, power off, then hands off)")
         if not sp["rudder"]:
             lines.append("    no rudder: no yaw to start a spin")
         rec = (
@@ -1881,6 +2132,32 @@ def card_lines(card: dict) -> list[str]:
             f"roll {sp['max_roll_rate_dps']:.0f} deg/s  bank {sp['max_bank_deg']:.0f}  "
             f"alpha max {sp['max_alpha_deg']:.0f}  lost {sp['height_lost_m']:.0f} m  {rec}"
         )
+    ds = card.get("developed_spin")
+    if ds and ds["rudder"]:
+        hold = f"{DEVELOPED_HOLD_S:.0f} s"
+        if not ds["spinning"]:
+            lines.append(f"  developed spin (pro-spin held {hold}): does not spin")
+        else:
+            lines.append(
+                f"  developed spin (pro-spin held {hold}, power off; then opposite rudder, stick forward)"
+            )
+            turn = "right" if ds["turn_rate_dps"] > 0 else "left"
+            lines.append(
+                f"    {ds['type']}, turning {turn} {abs(ds['turn_rate_dps']):.0f} deg/s "
+                f"({ds['seconds_per_turn']:.2f} s a turn)  alpha {ds['alpha_deg']:.0f}  "
+                f"sideslip {ds['beta_deg']:+.0f}  pitch {ds['pitch_deg']:+.0f}  bank {ds['bank_deg']:+.0f}"
+            )
+            lines.append(
+                f"    {ds['v']:.1f} m/s, sinking {ds['sink_mps']:.1f} m/s "
+                f"(flat plate {ds['sink_flat_plate_mps']:.1f}, dive {ds['sink_dive_mps']:.1f})"
+            )
+            rec = (
+                f"recovers in {ds['recovered_s']:.1f} s, {ds['recovery_turns']:.2f} turns, "
+                f"{ds['recovery_height_m']:.0f} m"
+                if ds["recovered_s"] is not None
+                else "DOES NOT RECOVER in 10 s"
+            )
+            lines.append(f"    {rec}")
     gd = card.get("ground")
     if gd:
         fr = gd["free"]

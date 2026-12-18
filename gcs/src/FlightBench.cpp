@@ -38,6 +38,7 @@ const struct { const char *key, *label, *tip; double seconds; } kManeuvers[] = {
     {"stall", QT_TR_NOOP("Stall and release"), QT_TR_NOOP("Power off, full up elevator for 4 s, then let go: the lift break and the recovery"), 20},
     {"landing", QT_TR_NOOP("Glide to land"), QT_TR_NOOP("From the steady power-off glide at 8 m, hands off to the ground: ground effect cushions the touchdown or drops the nose"), 20},
     {"spin", QT_TR_NOOP("Spin entry"), QT_TR_NOOP("Power off, full up elevator and full rudder for 4 s, then let go: wing drop, an incipient spin and the hands-off recovery"), 15},
+    {"developed-spin", QT_TR_NOOP("Developed spin"), QT_TR_NOOP("Pro-spin held 10 s until the spin settles, then the standard recovery: full opposite rudder, stick forward"), 24},
     {"none", QT_TR_NOOP("Hands off"), QT_TR_NOOP("Trimmed and left alone (add turbulence to see the gust response)"), 30},
 };
 
@@ -149,8 +150,9 @@ FlightBench::FlightBench(QWidget *parent) : QWidget(parent) {
                                 "propulsion. Past the stall each wing and tail strip stalls on its own (Viterna), so wings drop "
                                 "and spins start, and a deflected surface moves its strips' stall; near the ground the lattice's "
                                 "image vortices give ground effect; the props' torque, thrust line and slipstream (jet and "
-                                "swirl over the wing and tail) need trimming out. Not modelled: fin stall and a developed "
-                                "spin, landing gear."));
+                                "swirl over the wing and tail) need trimming out; the fins stall in strips and the fuselage's "
+                                "cross-flow damps a spin, so a held spin settles. Not modelled: the tailplane's wake "
+                                "blanketing the fin (a flat spin), landing gear."));
     about->setObjectName(QStringLiteral("dim"));
     about->setWordWrap(true);
     left->body()->addStretch();
@@ -408,7 +410,32 @@ void FlightBench::showCard(const QJsonObject &c) {
         row(tr("recovery"), rec.isDouble() ? tr("flying again %1 s after release · %2 m lost").arg(num(rec.toDouble(), 1), num(sp.value(QStringLiteral("height_lost_m")).toDouble(), 0))
                                            : tr("not recovered within 10 s · %1 m lost").arg(num(sp.value(QStringLiteral("height_lost_m")).toDouble(), 0)),
             rec.isDouble() ? QString() : QStringLiteral("bad"));
-        h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("An entry only: the fin and fuselage stay linear, so a developed or flat spin is not predicted."));
+        h += QStringLiteral("</table>");
+    }
+    const QJsonObject ds = c.value(QStringLiteral("developed_spin")).toObject();
+    if (!ds.isEmpty() && ds.value(QStringLiteral("rudder")).toBool()) {
+        h += QStringLiteral("<h3>%1</h3><table>").arg(tr("DEVELOPED SPIN · HELD 10 S, THEN RECOVERY"));
+        if (!ds.value(QStringLiteral("spinning")).toBool()) {
+            row(tr("spin"), tr("does not develop: the wing unstalls or the rotation dies"), QStringLiteral("dim"));
+        } else {
+            const double om = ds.value(QStringLiteral("turn_rate_dps")).toDouble();
+            row(tr("spin"), tr("%1, turning %2 at %3°/s (%4 s a turn)")
+                                .arg(ds.value(QStringLiteral("type")).toString(), om > 0 ? tr("right") : tr("left"), num(std::abs(om), 0),
+                                     num(ds.value(QStringLiteral("seconds_per_turn")).toDouble())));
+            row(tr("attitude"), tr("α %1° · sideslip %2° · pitch %3° · bank %4°")
+                                    .arg(num(ds.value(QStringLiteral("alpha_deg")).toDouble(), 0), num(ds.value(QStringLiteral("beta_deg")).toDouble(), 0),
+                                         num(ds.value(QStringLiteral("pitch_deg")).toDouble(), 0), num(ds.value(QStringLiteral("bank_deg")).toDouble(), 0)));
+            row(tr("descent"), tr("%1 m/s, sinking %2 m/s (flat plate %3, dive %4)")
+                                   .arg(num(ds.value(QStringLiteral("v")).toDouble(), 1), num(ds.value(QStringLiteral("sink_mps")).toDouble(), 1),
+                                        num(ds.value(QStringLiteral("sink_flat_plate_mps")).toDouble(), 1), num(ds.value(QStringLiteral("sink_dive_mps")).toDouble(), 1)));
+            const QJsonValue rec = ds.value(QStringLiteral("recovered_s"));
+            row(tr("recovery"), rec.isDouble() ? tr("%1 s · %2 turns · %3 m").arg(num(rec.toDouble(), 1), num(ds.value(QStringLiteral("recovery_turns")).toDouble()),
+                                                                                 num(ds.value(QStringLiteral("recovery_height_m")).toDouble(), 0))
+                                               : tr("does not recover within 10 s"),
+                rec.isDouble() ? QString() : QStringLiteral("bad"));
+        }
+        h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("The fins stall in strips and the fuselage's cross-flow damps the rotation; the tailplane's wake never "
+                                                                    "blankets the fin and rudder, so a flat spin is not predicted."));
     }
     const QJsonObject gd = c.value(QStringLiteral("ground")).toObject();
     if (!gd.isEmpty()) {

@@ -240,8 +240,12 @@ def _fly(a: argparse.Namespace, m: Model, out) -> int:
         out(card, card["lines"])
         return 0
     am = sixdof.aero_model(m, a.alt)
-    glide = "landing" in (x.strip() for x in a.maneuver.split(","))
-    height = a.height if a.height is not None else sixdof.GLIDE_START_M if glide else 150.0
+    names = [x.strip() for x in a.maneuver.split(",")]
+    glide = "landing" in names
+    spin = any("spin" in x for x in names)  # a spin loses some 20 m a second
+    height = a.height if a.height is not None else sixdof.GLIDE_START_M if glide else 800.0 if spin else 150.0
+    if a.duration is None:
+        a.duration = sixdof.DEVELOPED_RUN_S if "developed-spin" in names else 20.0
     res = sixdof.simulate(
         am,
         a.speed,
@@ -352,7 +356,9 @@ def main(argv: list[str] | None = None) -> int:
         metavar="CH:KIND:AMP[:T0[:WIDTH]]",
         help="fly: extra input, e.g. aileron:step:5:2 (degrees; throttle as a fraction)",
     )
-    ap.add_argument("--duration", type=float, default=20.0, help="fly: seconds")
+    ap.add_argument(
+        "--duration", type=float, help="fly: seconds (default 20; developed-spin: hold, recovery and 10 s)"
+    )
     ap.add_argument(
         "--height",
         type=float,

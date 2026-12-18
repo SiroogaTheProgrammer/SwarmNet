@@ -106,6 +106,8 @@ private slots:
         QCOMPARE(Agent::toCommand(QStringLiteral("fly_aircraft"), fly), QStringLiteral("fly FWX maneuver stall turbulence light speed 14"));
         QCOMPARE(Agent::toCommand(QStringLiteral("fly_aircraft"), QJsonObject{{"codename", "twx"}, {"maneuver", "spin"}}),
                  QStringLiteral("fly TWX maneuver spin"));
+        QCOMPARE(Agent::toCommand(QStringLiteral("fly_aircraft"), QJsonObject{{"codename", "stx"}, {"maneuver", "developed-spin"}}),
+                 QStringLiteral("fly STX maneuver developed-spin"));
         QCOMPARE(Agent::toCommand(QStringLiteral("fly_aircraft"), QJsonObject{{"codename", "flx"}, {"maneuver", "landing"}}),
                  QStringLiteral("fly FLX maneuver landing"));
         QCOMPARE(Agent::toCommand(QStringLiteral("fly_aircraft"), QJsonObject{{"codename", "FLX"}, {"maneuver", "loop; lost D11"}}),
