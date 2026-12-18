@@ -18,6 +18,8 @@
                                                  # change the configuration: surfaces, tail sizes
     python -m swarmnet.design tune STX --objective endurance   (--vary span,chord,stab,battery)
                                                  # optimise the design on the bench (tune.py)
+    python -m swarmnet.design mission STX --set payload=0.2 --set endurance=60
+                                                 # the requirements it is for, met or missed
     python -m swarmnet.design gear STX --layout tricycle
                                                  # lay out landing gear (or check the one it has)
     python -m swarmnet.design synth --family flying_wing --payload 0.5 --endurance 60
@@ -150,6 +152,71 @@ def _configure(a: argparse.Namespace, fleet: Fleet, out) -> int:
     return 0
 
 
+def _mission_rows(m: Model, text: str | None, report: dict | None = None) -> list | None:
+    """The requirements of the text's ``[mission]`` against ``m``, or None without one."""
+    from . import requirements
+
+    if not text:
+        return None
+    try:
+        mission = requirements.mission_of(text)
+    except (ValueError, tomllib.TOMLDecodeError):
+        return None
+    if mission is None:
+        return None
+    if report is not None and not report["performance"].get("trimmed"):
+        report = None  # the requirements are judged on the trimmed polar
+    return requirements.check(m, mission, report)
+
+
+def _mission(a: argparse.Namespace, fleet: Fleet, out) -> int:
+    """The design against its ``[mission]``; ``--set FIELD=VALUE`` (synth's flag names or the
+    Mission fields) edits the mission, ``--clear`` removes it: ``--json`` then has ``toml``."""
+    from . import requirements
+    from .synth.cli import FLAGS
+    from .synth.mission import Mission
+
+    text = _source(a, fleet)
+    try:
+        m = model_from_toml(text)
+        mission = requirements.mission_of(text)
+        changed = False
+        if a.clear:
+            text, mission, changed = requirements.set_mission(text, None), None, True
+        if a.from_design:
+            mission, changed = requirements.from_design(m), True
+            text = requirements.set_mission(text, mission)
+        if a.set:
+            fields = {f.name: f.type for f in dataclasses.fields(Mission)}
+            vals = dataclasses.asdict(mission or Mission())
+            for item in a.set:
+                key, eq, value = item.partition("=")
+                key = FLAGS.get(key.strip().replace("-", "_"), key.strip())
+                if not eq or key not in fields:
+                    raise ValueError(f"--set {item!r}: use FIELD=VALUE with FIELD one of {', '.join(fields)}")
+                vals[key] = value.strip() if key in ("material", "objective") else float(value)
+            mission = Mission(**vals)
+            problems = mission.problems()
+            if problems:
+                raise ValueError("; ".join(problems))
+            text, changed = requirements.set_mission(text, mission), True
+    except (ValueError, tomllib.TOMLDecodeError) as e:
+        raise SystemExit(f"mission: {e}") from None
+    head = f"{m.codename} rev {m.revision}" + (" (mission changed, unsaved)" if changed else "")
+    if mission is None:
+        lines = [head, "  no [mission]: set one with --set payload=0.3 endurance=60 ..."]
+        d = {"mission": None, "requirements": [], "lines": lines}
+    else:
+        rows = requirements.check(m, mission)
+        lines = [head] + requirements.lines(rows)
+        d = {"mission": dataclasses.asdict(mission), "requirements": rows, "lines": lines}
+    if changed:
+        d["toml"] = text
+        d["notes"] = [lines[-1].strip()] if mission is not None else ["mission removed"]
+    out(d, lines)
+    return 0
+
+
 def _tune(a: argparse.Namespace, fleet: Fleet, out) -> int:
     """Optimise the design for one figure (``tune.py``). ``--json`` has the tuned revision
     text as ``toml`` when it found a better design."""
@@ -189,7 +256,7 @@ def _tune(a: argparse.Namespace, fleet: Fleet, out) -> int:
     return 0
 
 
-def _mesh(m: Model, a: argparse.Namespace) -> int:
+def _mesh(m: Model, a: argparse.Namespace, text: str | None = None) -> int:
     from . import geometry
 
     parts = geometry.build(m)
@@ -237,6 +304,7 @@ def _mesh(m: Model, a: argparse.Namespace) -> int:
                     "range_km": p["range_km"],
                     "trim_v": r["trim"]["v"],
                     "elevator_loiter_deg": p.get("elevator_loiter_deg"),
+                    "mission": _mission_rows(m, text, r),
                     "warnings": r["warnings"],
                 }
                 from .configure import volumes
@@ -471,6 +539,7 @@ def main(argv: list[str] | None = None) -> int:
             "gear",
             "configure",
             "tune",
+            "mission",
         ),
     )
     ap.add_argument("name", nargs="?", help="model code name, unit tail number, or (dat) the .dat file")
@@ -566,6 +635,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-stall", type=float, help="tune: stall speed limit, m/s (default: today's)")
     ap.add_argument("--max-span", type=float, help="tune: span limit, m")
     ap.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="FIELD=VALUE",
+        help="mission: set a requirement (repeat)",
+    )
+    ap.add_argument("--clear", action="store_true", help="mission: remove the [mission]")
+    ap.add_argument(
+        "--from-design", action="store_true", help="mission: hold the design to what it does today"
+    )
+    ap.add_argument(
         "--layout",
         choices=("tricycle", "taildragger", "none"),
         help="gear: lay out a new landing gear (none: remove it); without, check the gear it has",
@@ -583,10 +663,13 @@ def main(argv: list[str] | None = None) -> int:
     def out(obj, text_lines: list[str]) -> None:
         print(json.dumps(obj, default=str) if a.json else "\n".join(text_lines))
 
+    picked: dict[str, str] = {}  # the revision text pick() read from stdin
+
     def pick() -> Model:
         if a.stdin:
             try:
-                return model_from_toml(sys.stdin.read())
+                picked["text"] = sys.stdin.read()
+                return model_from_toml(picked["text"])
             except (ValueError, tomllib.TOMLDecodeError) as e:
                 raise SystemExit(f"model: {e}") from None
         if not a.name or a.name not in fleet.models:
@@ -654,7 +737,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1 if any(f.level == "error" for f in findings) else 0
     if a.command == "mesh":
-        return _mesh(pick(), a)
+        m = pick()
+        text = picked.get("text")
+        if text is None and m.path:
+            text = Path(m.path).read_text()
+        return _mesh(m, a, text)
     if a.command == "actuate":
         from . import actuate
 
@@ -691,9 +778,19 @@ def main(argv: list[str] | None = None) -> int:
         return _configure(a, fleet, out)
     if a.command == "tune":
         return _tune(a, fleet, out)
+    if a.command == "mission":
+        return _mission(a, fleet, out)
     if a.command == "show":
         m = pick()
         d = _model_json(m)
+        text = picked.get("text") or (Path(m.path).read_text() if m.path else "")
+        try:
+            from .requirements import mission_of
+
+            mission = mission_of(text) if text else None
+        except (ValueError, tomllib.TOMLDecodeError):
+            mission = None
+        d["mission"] = dataclasses.asdict(mission) if mission else None
         out(
             d,
             [f"{m.name} ({m.codename} rev {m.revision}), {m.type}, {m.mass_kg:.2f} kg, CG x={m.cg_x:.3f} m"]

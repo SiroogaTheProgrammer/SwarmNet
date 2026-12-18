@@ -14,9 +14,11 @@ rest held in bounds:
   (unless that is the objective), weathercock stability at least half of what it was, a
   horizontal tail volume of at least 0.30 when the stab is sized (the lattice's margin does
   not see the pitch damping and control power a small stab loses), and an optional span
-  limit.
+  limit. An aircraft with a ``[mission]`` (``requirements.py``) is held to it instead: its
+  stall and span limits, and its endurance, range, climb, top speed and mass as constraints
+  (so a design that misses one is first brought back inside).
 
-The figures are ``performance.analyse(..., refine=True)``, smooth in the design, and the
+The figures are ``performance.analyse(..., refine=True, trimmed=True)``, smooth in the design, and the
 solver is synthesis's SQP with its Karush-Kuhn-Tucker certificate (``synth/optimize.py``).
 Structure is estimated as configure does (``synth.mass``: printed skin by area, a
 minimum-gauge spar by span, the tail's estimate), booked as one ``[[mass]]`` item to replace
@@ -31,7 +33,7 @@ import math
 import time
 from dataclasses import dataclass, field
 
-from . import configure
+from . import configure, requirements
 from .model import MassItem, Model, Surface, model_from_toml
 from .performance import analyse
 from .synth.mass import SPAR_MIN_KG_PER_M, WING_AREAL
@@ -102,13 +104,18 @@ def _on_tips(model: Model) -> list[int]:
 
 
 def variables(
-    model: Model, which: tuple[str, ...] = VARIABLES, max_span: float | None = None
+    model: Model,
+    which: tuple[str, ...] = VARIABLES,
+    max_span: float | None = None,
+    min_span: float | None = None,
 ) -> list[Variable]:
     out = []
     w = model.wing
     for name in which:
         if name == "span":
             lo, hi = BOUNDS["span"]
+            if min_span is not None:
+                lo = max(lo, min(min_span / w.span, 1.0))
             if max_span is not None:
                 hi = min(hi, max_span / w.span)
                 if hi <= lo:
@@ -200,10 +207,11 @@ def with_mass(model: Model, kg: float, x: float) -> Model:
     return dataclasses.replace(model, masses=(*model.masses, MassItem(MASS_NAME, kg, x)))
 
 
-def figures(model: Model) -> dict:
+def figures(model: Model, cruise: float = 0.0) -> dict:
+    """The tuned-for figures, trimmed; with ``cruise`` (m/s) the endurance flying at it too."""
     r = analyse(model, refine=True, trimmed=True)
     p, st = r["performance"], r["stability"]
-    return {
+    out = {
         "endurance_min": p["endurance_min"],
         "range_km": p["range_km"],
         "ld_max": p["ld_max"],
@@ -215,7 +223,32 @@ def figures(model: Model) -> dict:
         "span_m": model.wing.span,
         "wing_area_m2": model.wing.area,
         "aspect_ratio": model.wing.aspect_ratio,
+        "climb_mps": p["climb_mps"],
+        "v_max_level": p["v_max_level"] or 0.0,
     }
+    if cruise:
+        out["endurance_cruise_min"] = requirements.endurance_at(model, r, cruise) or 0.0
+    return out
+
+
+def mission_constraints(mission, objective: str, f: dict) -> dict[str, float]:
+    """The ``[mission]``'s requirements as constraints ``g <= 0`` (scaled by the need); the
+    objective's own requirement is left to the objective."""
+    g: dict[str, float] = {}
+    if mission is None:
+        return g
+    if mission.endurance_min > 0 and objective != "endurance":
+        have = f["endurance_cruise_min"] if mission.v_cruise_mps else f["endurance_min"]
+        g["mission_endurance"] = (mission.endurance_min - have) / mission.endurance_min
+    if mission.range_km > 0 and objective != "range":
+        g["mission_range"] = (mission.range_km - f["range_km"]) / mission.range_km
+    if mission.climb_mps > 0:
+        g["mission_climb"] = (mission.climb_mps - f["climb_mps"]) / mission.climb_mps
+    if mission.v_cruise_mps:
+        g["mission_top_speed"] = (mission.v_cruise_mps - f["v_max_level"]) / mission.v_cruise_mps
+    if mission.max_mass_kg > 0:
+        g["mission_mass"] = (f["mass_kg"] - mission.max_mass_kg) / mission.max_mass_kg
+    return g
 
 
 def tune(
@@ -237,10 +270,18 @@ def tune(
         raise ValueError("the static margin band must run from low to high")
     t0 = time.time()
     model = model_from_toml(text)
-    vars_ = variables(model, which, max_span)
+    mission = requirements.mission_of(text)
+    min_span = None
+    if mission is not None:  # the aircraft's own requirements bound it, not today's figures
+        max_span = min(max_span, mission.max_span_m) if max_span is not None else mission.max_span_m
+        min_span = mission.min_span_m
+        if max_stall is None and objective != "stall":
+            max_stall = mission.v_stall_max_mps
+    cruise = mission.v_cruise_mps if mission is not None else 0.0
+    vars_ = variables(model, which, max_span, min_span)
     names = [v.name for v in vars_]
     key, sign, label, unit = OBJECTIVES[objective]
-    base = figures(model)
+    base = figures(model, cruise)
     if base[key] <= 0:
         raise ValueError(f"the aircraft has no {label} to improve (is there a battery?)")
     stall_cap = max_stall if max_stall is not None else (None if objective == "stall" else base["v_stall"])
@@ -252,7 +293,7 @@ def tune(
         m, _, kg, x = apply(model, vals)
         vol = configure.volumes(m, None)
         try:
-            f = figures(with_mass(m, kg, x))
+            f = figures(with_mass(m, kg, x), cruise)
         except (ValueError, ZeroDivisionError):
             return math.inf, {}
         g = {
@@ -265,6 +306,7 @@ def tune(
             g["cn_beta"] = (cnb_min - f["cn_beta"]) / cnb_min
         if vh_min:
             g["tail_volume"] = (vh_min - vol["v_h"]) / vh_min
+        g.update(mission_constraints(mission, objective, f))
         if progress:
             progress({"event": "evaluation", "objective": f[key]})
         return -sign * f[key] / base[key], g
@@ -310,7 +352,7 @@ def tune(
         new_text = configure.append_table(
             new_text, "mass", configure.mass_toml(MassItem(MASS_NAME, round(kg, 3), round(x, 4)))
         )
-    after = figures(model_from_toml(new_text))
+    after = figures(model_from_toml(new_text), cruise)
     notes = [
         f"{label}: {base[key]:.3g} -> {after[key]:.3g} {unit}".rstrip()
         + f" ({(after[key] / base[key] - 1) * 100:+.1f} %)",
@@ -319,6 +361,13 @@ def tune(
         notes.append(f"about {kg * 1000:+.0f} g of structure, estimated: weigh it")
     if model.gear:
         notes.append("the CG or the wing moved: check the landing gear (design gear)")
+    if mission is not None:
+        rows = requirements.check(model_from_toml(new_text), mission)
+        missed = [r["name"] for r in rows if not r["ok"]]
+        notes.append(
+            f"mission: {len(rows) - len(missed)} of {len(rows)} requirements met"
+            + (f" (missed: {', '.join(missed)})" if missed else "")
+        )
     return Tuning(
         new_text,
         objective,

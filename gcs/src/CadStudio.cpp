@@ -675,6 +675,40 @@ void CadStudio::buildEditors(const QJsonObject &model) {
         spin(form, tr("Station x"), QStringLiteral("[battery]"), 0, QStringLiteral("x"), bat.value(QStringLiteral("x")).toDouble(), -2, 5, 0.005, 3, tr(" m"));
     }
     if (winged) {
+        // the mission it is for ([mission], design/requirements.py): checked under the analysis,
+        // held as constraints by Tune
+        const QJsonObject mis = model.value(QStringLiteral("mission")).toObject();
+        if (mis.isEmpty()) {
+            auto *form = section(tr("Mission"));
+            auto *hold = button(tr("Hold it to today's figures"), "secondary");
+            hold->setToolTip(tr("Record a mission (endurance, stall speed, span, climb, payload) that this design meets "
+                                "today: the analysis then checks every edit against it and Tune keeps to it"));
+            connect(hold, &QPushButton::clicked, this, [this] {
+                configure({QStringLiteral("mission"), QStringLiteral("--from-design")}, tr("Setting the mission…"));
+            });
+            auto *row = new QHBoxLayout;
+            row->addWidget(hold);
+            row->addStretch();
+            form->addRow(row);
+        } else {
+            auto *drop = button(tr("Remove"), "secondary");
+            drop->setToolTip(tr("Remove the mission from this revision"));
+            connect(drop, &QPushButton::clicked, this, [this] {
+                configure({QStringLiteral("mission"), QStringLiteral("--clear")}, tr("Removing the mission…"));
+            });
+            auto *form = section(tr("Mission (what it is for)"), drop);
+            const QString h = QStringLiteral("[mission]");
+            auto mv = [&](const char *k) { return mis.value(QLatin1String(k)).toDouble(); };
+            spin(form, tr("Payload"), h, 0, QStringLiteral("payload_kg"), mv("payload_kg"), 0, 100, 0.01, 2, tr(" kg"));
+            spin(form, tr("Endurance"), h, 0, QStringLiteral("endurance_min"), mv("endurance_min"), 0, 2000, 5, 0, tr(" min"));
+            spin(form, tr("Range"), h, 0, QStringLiteral("range_km"), mv("range_km"), 0, 5000, 1, 0, tr(" km"));
+            spin(form, tr("Cruise (0: loiter)"), h, 0, QStringLiteral("v_cruise_mps"), mv("v_cruise_mps"), 0, 100, 0.5, 1, tr(" m/s"));
+            spin(form, tr("Stall at most"), h, 0, QStringLiteral("v_stall_max_mps"), mv("v_stall_max_mps"), 3.5, 60, 0.5, 1, tr(" m/s"));
+            spin(form, tr("Span at most"), h, 0, QStringLiteral("max_span_m"), mv("max_span_m"), 0.1, 50, 0.05, 2, tr(" m"));
+            spin(form, tr("Climb"), h, 0, QStringLiteral("climb_mps"), mv("climb_mps"), 0, 50, 0.5, 1, tr(" m/s"));
+        }
+    }
+    if (winged) {
         // landing gear: lay one out, or move the legs of the one it has
         auto *form = section(tr("Landing gear"));
         gearSection_ = heading;
@@ -804,11 +838,11 @@ void CadStudio::configure(const QStringList &args, const QString &busy) {
     if (original_.isEmpty()) return;
     const int req = ++request_;
     status_->setText(busy);
-    // `tune ...` runs the optimiser instead of `configure`
-    const bool tuning = !args.isEmpty() && args.first() == QStringLiteral("tune");
-    const QStringList rest = tuning ? args.mid(1) : args;
-    py::jsonInput(this, QStringLiteral("swarmnet.design"),
-                  QStringList{tuning ? QStringLiteral("tune") : QStringLiteral("configure"), QStringLiteral("--stdin"), QStringLiteral("--json")} + rest,
+    // `tune ...` runs the optimiser and `mission ...` edits the [mission], instead of `configure`
+    const bool other = !args.isEmpty() && (args.first() == QStringLiteral("tune") || args.first() == QStringLiteral("mission"));
+    const QString command = other ? args.first() : QStringLiteral("configure");
+    const QStringList rest = other ? args.mid(1) : args;
+    py::jsonInput(this, QStringLiteral("swarmnet.design"), QStringList{command, QStringLiteral("--stdin"), QStringLiteral("--json")} + rest,
                   patched().toUtf8(), [this, req](const QJsonDocument &doc, const QString &err) {
                       if (req != request_) return;
                       const QJsonObject o = doc.object();
@@ -1117,6 +1151,21 @@ void CadStudio::showAnalysis() {
     row(tr("Best L/D"), num(a.value(QStringLiteral("ld_max")).toDouble(), 1));
     row(tr("Endurance"), num(a.value(QStringLiteral("endurance_min")).toDouble(), 0) + tr(" min"));
     row(tr("Range"), num(a.value(QStringLiteral("range_km")).toDouble(), 1) + tr(" km"));
+    // the mission's requirements, met or missed (design/requirements.py)
+    const QJsonArray req = a.value(QStringLiteral("mission")).toArray();
+    if (!req.isEmpty()) {
+        int met = 0;
+        for (const QJsonValue &v : req) met += v.toObject().value(QStringLiteral("ok")).toBool() ? 1 : 0;
+        row(tr("Mission"), tr("%1 of %2 met").arg(met).arg(req.size()), met == req.size() ? QStringLiteral("ok") : QStringLiteral("bad"));
+        for (const QJsonValue &v : req) {
+            const QJsonObject r = v.toObject();
+            const QString unit = QLatin1Char(' ') + r.value(QStringLiteral("unit")).toString();
+            const QString have = r.value(QStringLiteral("have")).isDouble() ? num(r.value(QStringLiteral("have")).toDouble(), 2) : tr("n/a");
+            row(QStringLiteral("  ") + r.value(QStringLiteral("name")).toString(),
+                tr("%1 (need %2)").arg(have + unit, num(r.value(QStringLiteral("need")).toDouble(), 2) + unit),
+                r.value(QStringLiteral("ok")).toBool() ? QString() : QStringLiteral("bad"));
+        }
+    }
     h += QStringLiteral("<tr><td colspan=2 class='dim' style='padding-top:10px'>Geometry</td></tr>");
     row(tr("Wetted area"), num(st.value(QStringLiteral("wetted_area_m2")).toDouble(), 3) + tr(" m²"));
     row(tr("Enclosed volume"), num(st.value(QStringLiteral("enclosed_volume_m3")).toDouble() * 1000, 2) + tr(" L"));

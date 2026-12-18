@@ -119,7 +119,7 @@ def main(argv: list[str], default_fleet: Path) -> int:
             f"Mission: {json.dumps(dataclasses.asdict(mission))}\n"
             "Masses are model estimates: weigh real parts and add a new revision."
         )
-        path.write_text(model_toml(model, header), encoding="utf-8")
+        path.write_text(model_toml(model, header, best.mission), encoding="utf-8")
         written = str(path)
 
     if a.json:
