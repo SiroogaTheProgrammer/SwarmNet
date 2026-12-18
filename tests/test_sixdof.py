@@ -306,9 +306,10 @@ def test_fuselage_crossflow_damps_a_yawing_body() -> None:
 def test_held_pro_spin_settles_and_the_standard_recovery_stops_it(code: str) -> None:
     """Pro-spin controls held 10 s: a steady autorotation (turn rate steady, wing stalled) whose
     sink lies between a flat plate falling broadside and the zero-lift dive; the standard
-    recovery stops the rotation within a turn. Known blind spot: the tailplane's wake never
-    blankets the fin and rudder, so the spin stays steep (alpha below 30): a flat spin is not
-    predicted. This test pins that down."""
+    recovery stops the rotation within a turn. Known blind spot: the spin settles steep (alpha
+    below 30), where the stalled tailplane's wake (``tail_shade``, tests/test_tail_wake.py)
+    passes behind the fin, so nothing flattens it: a flat spin is not predicted. This test pins
+    that down."""
     d = sixdof.developed_spin(_am(code), _am(code).v_trim)
     assert d["spinning"] and d["turn_rate_spread_dps"] < 0.15 * abs(d["turn_rate_dps"])
     assert d["sink_flat_plate_mps"] < d["sink_mps"] < d["sink_dive_mps"]

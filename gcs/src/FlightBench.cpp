@@ -160,8 +160,8 @@ FlightBench::FlightBench(QWidget *parent) : QWidget(parent) {
                                 "image vortices give ground effect; the props' torque, thrust line and slipstream (jet and "
                                 "swirl over the wing and tail) need trimming out, and the blades add their normal force, P-factor "
                                 "and gyroscopic moment; the fins stall in strips and the fuselage's "
-                                "cross-flow damps a spin, so a held spin settles. Not modelled: the tailplane's wake "
-                                "blanketing the fin (a flat spin), wheels (it belly-lands on its 3D model's skin)."));
+                                "cross-flow damps a spin, so a held spin settles; a stalled tailplane's wake blankets the fin. "
+                                "Not predicted: a flat spin. Not modelled: wheels (it belly-lands on its 3D model's skin)."));
     about->setObjectName(QStringLiteral("dim"));
     about->setWordWrap(true);
     left->body()->addStretch();
@@ -455,8 +455,9 @@ void FlightBench::showCard(const QJsonObject &c) {
                                                : tr("does not recover within 10 s"),
                 rec.isDouble() ? QString() : QStringLiteral("bad"));
         }
-        h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("The fins stall in strips and the fuselage's cross-flow damps the rotation; the tailplane's wake never "
-                                                                    "blankets the fin and rudder, so a flat spin is not predicted."));
+        h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("The fins stall in strips and the fuselage's cross-flow damps the rotation; a stalled tailplane's wake "
+                                                                    "blankets the fin at high angles of attack, but a steep spin stays below them, so a flat spin "
+                                                                    "is not predicted."));
     }
     const QJsonObject gd = c.value(QStringLiteral("ground")).toObject();
     if (!gd.isEmpty()) {

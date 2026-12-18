@@ -37,8 +37,11 @@ seeded random stream so a run repeats exactly.
 
 Honest limits: quasi-steady aerodynamics (no unsteady lift or dynamic stall beyond the
 alpha-dot terms); the fins stall in strips like the wing and the fuselage adds its cross-flow
-drag (Allen and Perkins), so a held spin settles and its recovery is flown, but the
-tailplane's wake never blankets the fin and rudder, so a flat spin is not predicted (tested);
+drag (Allen and Perkins), so a held spin settles and its recovery is flown. A stalled
+tailplane's wake blankets the fin strips in its path (``tail_shade``: the tail's chord swept
+along the flow, NASA's tail-damping geometry), taking their yaw damping and rudder at spin
+angles of attack; but the fleet's held spins settle steep, at an angle of attack under 30
+degrees where the tailplane's wake passes behind the fin, so no flat spin is predicted (tested);
 a control surface's deflection moves its strips' zero-lift angle and stall; ground effect (``ground``: the
 lattice with its image in the ground) acts within a span or two of it, level. The airframe
 meets the ground at the outermost points of its 3D model (``contact_points``), each a spring
@@ -95,6 +98,10 @@ class StallStrip:
     # a fin strip (normal sideways): stalls on sideslip and yaw rate; the lumped side-force,
     # roll and yaw derivatives carry it below the stall
     vertical: bool = False
+    # a fin strip: its length along the span (m), and the tailplane section beside it (body x
+    # of its leading and trailing edges, z, y; empty: none), whose stalled wake can blanket it
+    span: float = 0.0
+    shade: tuple[float, ...] = ()
 
 
 STRIP_CHANNELS = ("elevator", "aileron", "rudder", "flap")
@@ -487,6 +494,8 @@ def _stall_strips(
                 continue
             fins.append(
                 StallStrip(
+                    span=st.width,
+                    shade=_tail_beside(model, lat, st, cg_z),
                     area=st.chord * st.width / lat.s_ref,
                     x=model.cg_x - st.mid[0],
                     y=st.mid[1],
@@ -593,9 +602,64 @@ def _merge_fins(strips: list, per_fin: int) -> tuple:
                     },
                     stall=min(x.stall for x in g),
                     dzl=tuple(sum(x.dzl[c] * x.area for x in g) / a for c in range(4)),
+                    span=sum(x.span for x in g),
                 )
             )
     return tuple(out)
+
+
+def _tail_beside(model: Model, lat: vlm.Lattice, fin: vlm.Strip, cg_z: float) -> tuple[float, ...]:
+    """The tailplane section at a fin strip's spanwise station, as (leading edge, trailing
+    edge, z, y) in body axes from the CG; empty when no tailplane reaches it."""
+    best, gap = None, math.inf
+    for st in lat.strips:
+        if st.vertical or st.role != "htail":
+            continue
+        d = abs(st.mid[1] - fin.mid[1])
+        if d <= 0.5 * st.width + 0.01 and d < gap:
+            best, gap = st, d
+    if best is None:
+        return ()
+    le = model.cg_x - (best.mid[0] - 0.25 * best.chord)
+    te = model.cg_x - (best.mid[0] + 0.75 * best.chord)
+    return (le, te, -(best.mid[2] - cg_z), best.mid[1])
+
+
+# the fin in a stalled tailplane's wake: the dynamic pressure left there (NASA's spin-tunnel
+# criterion counts the shielded fin and rudder as lost; a wake keeps a little), and the tail's
+# angle of attack over which its wake grows from a thin attached one to a stalled plate's
+FIN_WAKE_Q = 0.2
+TAIL_WAKE_ALPHA = (math.radians(15.0), math.radians(25.0))
+SHADE_SAMPLES = 4  # heights across a fin strip
+
+
+def tail_shade(st: StallStrip, du: float, dw: float) -> float:
+    """Share (0..1) of a fin strip in the wake of the tailplane beside it, with the air passing
+    the tailplane at (-du, -dw) in body x and z: the wake is the tailplane's chord swept
+    downstream along that line (the geometric form of NASA's tail-damping criterion, whose 30
+    and 60 degree lines bound it at those angles of attack), weighted by how stalled the
+    tailplane is. Sampled at ``SHADE_SAMPLES`` heights across the strip's span."""
+    if not st.shade:
+        return 0.0
+    le, te, z_t = st.shade[0], st.shade[1], st.shade[2]
+    a_t = math.atan2(abs(dw), max(1e-9, abs(du))) if du > 0 else math.pi / 2
+    lo_a, hi_a = TAIL_WAKE_ALPHA
+    grow = max(0.0, min(1.0, (a_t - lo_a) / (hi_a - lo_a)))
+    dx, dz = -du, -dw
+    if grow == 0.0 or abs(dz) < 1e-9:
+        return 0.0
+    fin_le, fin_te = st.x + 0.25 * st.chord, st.x - 0.75 * st.chord
+    # the fin strip's span runs along (ny, nz) turned a quarter: (nz, -ny) in y, z
+    total = 0.0
+    for k in range(SHADE_SAMPLES):
+        zp = st.z + (2.0 * (k + 0.5) / SHADE_SAMPLES - 1.0) * 0.5 * st.span * abs(st.ny)
+        t = (zp - z_t) / dz
+        if t <= 0.0:
+            continue
+        lo, hi = max(fin_te - t * dx, te), min(fin_le - t * dx, le)
+        if hi > lo:
+            total += (hi - lo) / (fin_le - fin_te)
+    return grow * total / SHADE_SAMPLES
 
 
 # Allen and Perkins' cross-flow drag factor of a finite body against its fineness ratio, for a
@@ -925,7 +989,11 @@ def aero_forces(
             ctr = FLAP_CLMAX_GAIN * shift
             a0 = st.stall + (0.0 if st.vertical else am.strip_shift)
             s_i = _strip_blend(a_zl - ctr, a0)
-            if s_i == 0.0:
+            keep = 1.0
+            if st.shade:  # a fin strip in the stalled tailplane's wake keeps a little of its q
+                x_t, y_t, z_t = 0.5 * (st.shade[0] + st.shade[1]), st.shade[3], st.shade[2]
+                keep -= (1.0 - FIN_WAKE_Q) * tail_shade(st, u + q * z_t - r * y_t, w + p * y_t - q * x_t)
+            if s_i == 0.0 and keep == 1.0:
                 continue
             sig += st.area * s_i
             a_s = max(math.radians(2.0), a0 + ctr if a_zl >= ctr else a0 - ctr)
@@ -949,8 +1017,12 @@ def aero_forces(
             cp = 0.25 * max(0.0, min(1.0, (abs(a_zl - ctr) - a0) / (math.pi / 2 - a0))) * st.chord
             if st.vertical:
                 # a fin's straight line, as the lumped side-force, roll and yaw derivatives
-                # carry it: along its normal, at its sideslip and rate-induced angle
-                lin = s_i * st.area * st.slope * (st.offset + shift - (sv * st.ny + sw * st.nz) / vt)
+                # carry it: along its normal, at its sideslip and rate-induced angle. The strip
+                # gives keep x (its stalled share's Viterna force + the rest's straight line):
+                # take back what the lumped derivatives gave beyond that
+                fx, fy, fz = keep * fx, keep * fy, keep * fz
+                lin = (1.0 - keep * (1.0 - s_i)) * st.area * st.slope
+                lin *= st.offset + shift - (sv * st.ny + sw * st.nz) / vt
                 gy, gz = fy - lin * st.ny, fz - lin * st.nz
                 extra_f[0] += fx
                 extra_f[1] += gy
