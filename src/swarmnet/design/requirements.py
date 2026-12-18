@@ -8,8 +8,9 @@ margin. ``design mission`` and the app's analysis show it; ``tune`` holds it as 
 
 Requirements checked: endurance (at the cruise speed, else at the loiter speed), range, stall
 speed, span limits, sustained climb, top speed above the cruise speed, take-off mass cap, and
-the payload booked in the mass items (items named for it). Not checked: structure (the load
-factor) and the battery's pack energy, which the revision gives as Wh directly.
+the payload booked in the mass items (items named for it), and the wing's strength at the
+load factor (``loads.py``: the 3D model's spar under the lattice's span loading, manoeuvre and
+gust cases). Not checked: the battery's pack energy, which the revision gives as Wh directly.
 """
 
 from __future__ import annotations
@@ -136,6 +137,17 @@ def check(model: Model, mission: Mission, report: dict | None = None) -> list[di
         row("top speed", mission.v_cruise_mps, p["v_max_level"], "m/s", True, "level, above the cruise speed")
     if mission.max_mass_kg > 0:
         row("take-off mass", mission.max_mass_kg, model.mass_kg, "kg", False)
+    if model.type != "multirotor":
+        strength = wing_strength(model, mission, p)
+        if strength is not None:
+            row(
+                "wing strength",
+                mission.load_factor,
+                strength["n_allowable"],
+                "g",
+                True,
+                f"spar of the 3D model; governed by {strength['governing']}",
+            )
     if mission.payload_kg > 0:
         row(
             "payload",
@@ -162,6 +174,16 @@ def from_design(model: Model, alt_m: float = 0.0) -> Mission:
         alt_m=alt_m,
         climb_mps=float(min(3.0, math.floor(p["climb_mps"] * 2) / 2)),
     )
+
+
+def wing_strength(model: Model, mission: Mission, perf: dict | None = None) -> dict | None:
+    """The wing loads at the mission's load factor and cruise speed (``loads.py``), or None
+    without a spar to check."""
+    from . import loads
+
+    cruise = mission.v_cruise_mps or (perf or {}).get("v_best_range") or None
+    d = loads.analyse(model, mission.load_factor, cruise, mission.alt_m)
+    return d if d.get("spar") is not None else None
 
 
 def lines(rows: list[dict]) -> list[str]:

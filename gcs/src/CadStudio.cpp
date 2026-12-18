@@ -1149,6 +1149,19 @@ void CadStudio::showAnalysis() {
         row(tr("Loiter elevator"), num(de, 1) + QStringLiteral("°"), std::abs(de) > 10 ? QStringLiteral("warn") : QString());
     }
     row(tr("Best L/D"), num(a.value(QStringLiteral("ld_max")).toDouble(), 1));
+    // the wing's spar under the lattice's span loading (design/loads.py)
+    const QJsonObject ld = a.value(QStringLiteral("loads")).toObject();
+    if (!ld.isEmpty()) {
+        const double ms = ld.value(QStringLiteral("margin")).toDouble();
+        row(tr("Spar at %1 g").arg(num(ld.value(QStringLiteral("n_limit")).toDouble(), 1)),
+            tr("%1, to %2 g").arg((ms >= 0 ? QStringLiteral("+") : QString()) + num(100 * ms, 0) + QStringLiteral(" %"),
+                                         num(ld.value(QStringLiteral("n_allowable")).toDouble(), 1)),
+            ms < 0 ? QStringLiteral("bad") : (ms < 0.25 ? QStringLiteral("warn") : QString()));
+        const double tip = ld.value(QStringLiteral("tip_deflection_limit_m")).toDouble();
+        const double semi = ld.value(QStringLiteral("semi_span_m")).toDouble();
+        row(tr("Tip deflection"), tr("%1 mm (%2 %)").arg(num(tip * 1000, 0), num(semi > 0 ? 100 * tip / semi : 0, 1)),
+            semi > 0 && tip / semi > 0.1 ? QStringLiteral("warn") : QString());
+    }
     row(tr("Endurance"), num(a.value(QStringLiteral("endurance_min")).toDouble(), 0) + tr(" min"));
     row(tr("Range"), num(a.value(QStringLiteral("range_km")).toDouble(), 1) + tr(" km"));
     // the mission's requirements, met or missed (design/requirements.py)

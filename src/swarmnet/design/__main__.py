@@ -18,6 +18,7 @@
                                                  # change the configuration: surfaces, tail sizes
     python -m swarmnet.design tune STX --objective endurance   (--vary span,chord,stab,battery)
                                                  # optimise the design on the bench (tune.py)
+    python -m swarmnet.design loads STX --load-factor 4.4  # wing loads and the spar's margin
     python -m swarmnet.design mission STX --set payload=0.2 --set endurance=60
                                                  # the requirements it is for, met or missed
     python -m swarmnet.design gear STX --layout tricycle
@@ -150,6 +151,51 @@ def _configure(a: argparse.Namespace, fleet: Fleet, out) -> int:
         d["toml"] = text
     out(d, lines)
     return 0
+
+
+def _loads(m: Model, a: argparse.Namespace, out) -> int:
+    """Wing loads and the spar's margin (``loads.py``); ``--json`` has the governing case's
+    spanwise rows."""
+    from . import loads
+
+    try:
+        d = loads.analyse(m, a.load_factor, a.cruise, a.alt)
+    except ValueError as e:
+        raise SystemExit(f"loads: {e}") from None
+    lines = loads.lines(d, m)
+    out(d | {"lines": lines}, lines)
+    return 0
+
+
+def _loads_summary(m: Model, text: str | None, perf: dict, alt_m: float) -> dict | None:
+    """The spar's margin for the bench: at the mission's load factor and cruise speed if the
+    text has a ``[mission]``, else at the 3D model's sizing load factor."""
+    from . import geometry, loads, requirements
+
+    if m.type == "multirotor":
+        return None
+    try:
+        mission = requirements.mission_of(text) if text else None
+    except (ValueError, tomllib.TOMLDecodeError):
+        mission = None
+    n = mission.load_factor if mission else geometry.LOAD_FACTOR
+    cruise = (mission.v_cruise_mps if mission else 0.0) or perf.get("v_best_range")
+    try:
+        d = loads.analyse(m, n, cruise, alt_m)
+    except ValueError:
+        return None
+    if d["spar"] is None:
+        return None
+    return {
+        "n_limit": n,
+        "margin": d["margin"],
+        "n_allowable": d["n_allowable"],
+        "governing": d["governing"],
+        "root_moment_nm": d["cases"][0]["root_moment_nm"],
+        "elliptic_root_moment_nm": d["elliptic_root_moment_nm"],
+        "tip_deflection_limit_m": d["tip_deflection_limit_m"],
+        "semi_span_m": m.wing.semi_span,
+    }
 
 
 def _mission_rows(m: Model, text: str | None, report: dict | None = None) -> list | None:
@@ -307,6 +353,7 @@ def _mesh(m: Model, a: argparse.Namespace, text: str | None = None) -> int:
                     "mission": _mission_rows(m, text, r),
                     "warnings": r["warnings"],
                 }
+                d["analysis"]["loads"] = _loads_summary(m, text, p, a.alt)
                 from .configure import volumes
 
                 d["analysis"]["volumes"] = volumes(m)
@@ -540,6 +587,7 @@ def main(argv: list[str] | None = None) -> int:
             "configure",
             "tune",
             "mission",
+            "loads",
         ),
     )
     ap.add_argument("name", nargs="?", help="model code name, unit tail number, or (dat) the .dat file")
@@ -642,6 +690,8 @@ def main(argv: list[str] | None = None) -> int:
         help="mission: set a requirement (repeat)",
     )
     ap.add_argument("--clear", action="store_true", help="mission: remove the [mission]")
+    ap.add_argument("--load-factor", type=float, default=4.0, help="loads: limit load factor, g")
+    ap.add_argument("--cruise", type=float, help="loads: cruise speed V_C, m/s (default V_A)")
     ap.add_argument(
         "--from-design", action="store_true", help="mission: hold the design to what it does today"
     )
@@ -778,6 +828,8 @@ def main(argv: list[str] | None = None) -> int:
         return _configure(a, fleet, out)
     if a.command == "tune":
         return _tune(a, fleet, out)
+    if a.command == "loads":
+        return _loads(pick(), a, out)
     if a.command == "mission":
         return _mission(a, fleet, out)
     if a.command == "show":

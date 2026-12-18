@@ -104,7 +104,7 @@ def test_tune_keeps_to_the_aircrafts_mission(fleet):
     assert t.after["ld_max"] > t.before["ld_max"]
     assert requirements.mission_of(t.text) == requirements.mission_of(text)
     assert all(r["ok"] for r in requirements.check(tuned, requirements.mission_of(t.text)))
-    assert any(n.startswith("mission: 5 of 5 requirements met") for n in t.notes)
+    assert any(n.startswith("mission: 6 of 6 requirements met") for n in t.notes)
 
 
 def test_mission_command_sets_checks_and_clears():
