@@ -12,9 +12,12 @@ changes how the aircraft flies:
 * mass and inertia from the model's mass items (``synth.dynamics.inertia_tensor``);
 * thrust ``throttle x min(static thrust, eta P / V)`` from the propulsion, along the thrust
   line through each prop disc (``model.prop_discs``), with the torque reaction and the
-  slipstream (``slipstream``: each disc's jet and swirl over the wing and tail as onset flow
-  on the lattice). An aircraft whose props do not cancel trims in all six axes (bank, aileron,
-  rudder); ``power_effects=False`` gives the power-off model of ``synth.dynamics``.
+  slipstream (``slipstream``: each disc's jet and swirl over the wing and tail as onset flow on
+  the lattice), and the blades' own loads (``propeller``, blade elements): each prop's normal
+  force and thrust offset (P-factor) when the air crosses its disc, and the gyroscopic moment
+  of its spin; a tractor loses a little static margin, a pusher gains some. An aircraft whose
+  props do not cancel trims in all six axes (bank, aileron, rudder); ``power_effects=False``
+  gives the power-off model of ``synth.dynamics``.
 
 Past the stall each horizontal lifting surface works strip by strip (``StallStrip``, from the
 lattice's own spanwise strips, merged to a few per side): every strip sees its own angle from
@@ -53,7 +56,7 @@ import math
 import random
 from dataclasses import asdict, dataclass, field
 
-from . import airfoils, controls, geometry, ground, slipstream, vlm
+from . import airfoils, controls, geometry, ground, propeller, slipstream, vlm
 from .geometry import body_profile
 from .model import Model, prop_discs
 from .performance import analyse
@@ -165,6 +168,11 @@ class AeroModel:
     shaft_power_w: float = 0.0
     prop_omega: float = 0.0  # rad/s
     slip: slipstream.Tables | None = None
+    # the blades (design/propeller.py): normal force and thrust offset across the disc, and the
+    # spinning prop's gyroscopic moment; None leaves them out
+    prop_table: propeller.Table | None = None
+    prop_diameter: float = 0.0  # m
+    prop_inertia: float = 0.0  # kg m^2, each prop
     asymmetric: bool = False  # torque or swirl that needs aileron and rudder to fly straight
     # fuselage cross-flow (Allen and Perkins): stations (x, z body axes from the CG, m; and the
     # side and vertical cross-flow drag areas eta Cdc h dx, eta Cdc w dx, m^2)
@@ -177,7 +185,7 @@ class AeroModel:
 
     def to_dict(self) -> dict:
         d = asdict(self)
-        for k in ("strips", "slip", "body", "contacts"):  # geometry and tables, not results
+        for k in ("strips", "slip", "body", "contacts", "prop_table"):  # geometry and tables, not results
             d.pop(k)
         return d
 
@@ -343,7 +351,54 @@ def _power_effects(
         "prop_omega": slipstream.prop_speed(p.static_thrust_n / n, dia, rho),
         "slip": tab,
         "asymmetric": asym,
+        "prop_table": propeller.table(propeller.pitch_ratio(p.prop)),
+        "prop_diameter": dia,
+        "prop_inertia": propeller.inertia(dia),
     }
+
+
+def prop_cross(
+    am: AeroModel, vb: tuple[float, float, float], rates: tuple[float, float, float], thrust: float
+) -> tuple[list[float], list[float]]:
+    """Force and moment (body axes, about the CG) of what the blades do beyond thrust and
+    torque: each prop's normal force and thrust offset (P-factor) when its hub moves across
+    the disc, through the air at the CG's speed plus the turn about the CG, and the gyroscopic
+    moment of its spin (the airframe feels -omega x H). The prop's speed follows from its share
+    of the thrust and the axial speed (``propeller.operating_point``); no thrust, no spin."""
+    f = [0.0, 0.0, 0.0]
+    m = [0.0, 0.0, 0.0]
+    tab, n_discs = am.prop_table, len(am.discs)
+    if tab is None or not n_discs:
+        return f, m
+    tk = thrust / n_discs
+    tx, ty, tz = am.thrust_dir
+    p, q, r = rates
+    d, rho = am.prop_diameter, am.rho
+    for x, y, z, hand in am.discs:
+        hx, hy, hz = vb[0] + q * z - r * y, vb[1] + r * x - p * z, vb[2] + p * y - q * x
+        va = hx * tx + hy * ty + hz * tz
+        j, n = propeller.operating_point(tab, tk, va, rho, d)
+        if n <= 0.0:
+            continue
+        cx, cy, cz = hx - va * tx, hy - va * ty, hz - va * tz
+        vc = math.sqrt(cx * cx + cy * cy + cz * cz)
+        if vc > 1e-9:
+            h, mc = propeller.cross_loads(tab, j, n, vc, rho, d)
+            ex, ey, ez = cx / vc, cy / vc, cz / vc
+            fx, fy, fz = h * ex, h * ey, h * ez
+            f[0] += fx
+            f[1] += fy
+            f[2] += fz
+            # at the hub, and the thrust's offset (a left-hand prop's the other way)
+            m[0] += y * fz - z * fy + hand * mc * ex
+            m[1] += z * fx - x * fz + hand * mc * ey
+            m[2] += x * fy - y * fx + hand * mc * ez
+        spin = am.prop_inertia * 2.0 * math.pi * n * hand
+        bx, by, bz = spin * tx, spin * ty, spin * tz
+        m[0] -= q * bz - r * by
+        m[1] -= r * bx - p * bz
+        m[2] -= p * by - q * bx
+    return f, m
 
 
 def power_terms(
@@ -950,6 +1005,10 @@ def aero_forces(
     lx, lz = math.sin(alpha), -math.cos(alpha)
     thrust = max(0.0, min(1.0, throttle)) * min(am.static_thrust_n, am.thrust_power_w / vt)
     pf, pm, _, _ = power_terms(am, (u, v, w), surf, throttle, thrust)
+    if am.prop_table is not None:
+        xf, xm = prop_cross(am, (u, v, w), rates, thrust)
+        pf = [pf[0] + xf[0], pf[1] + xf[1], pf[2] + xf[2]]
+        pm = [pm[0] + xm[0], pm[1] + xm[1], pm[2] + xm[2]]
     bf, bm = body_forces(am, u, v, w, p, q, r)
     fx = qbar_s * (-cd * vx + cl * lx + extra_f[0]) + pf[0] + bf[0]
     fy = qbar_s * (-cd * vy + cy + extra_f[1]) + pf[1] + bf[1]

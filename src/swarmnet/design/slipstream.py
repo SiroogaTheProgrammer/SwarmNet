@@ -22,12 +22,13 @@ coefficients and the flight model adds the products. The tube's shape is taken a
 reference loading (contraction changes slowly with it).
 
 Honest limits: the jet runs along the thrust axis (not bent by the wing's downwash or the angle
-of attack), the propeller's own normal force at an angle of attack and its gyroscopic moment are
-left out, the jet's extra profile drag uses each strip's section drag at a typical lift, and the
-fuselage in the wash is not counted. The jet is frozen: a surface does not weaken the swirl it
-straightens, so one with a chord long against the prop's radius can take back a little more than
-the whole torque (FWX: wing and tail about 1.06 of it). Swirl needs the prop's speed: from the
-static thrust and a static thrust coefficient ``C_T0`` typical of small fixed-pitch props.
+of attack), the propeller's own normal force at an angle of attack, its thrust offset and its
+gyroscopic moment are ``propeller``'s (the 6-DOF model adds them), the jet's extra profile drag
+uses each strip's section drag at a typical lift, and the fuselage in the wash is not counted.
+The jet is frozen: a surface does not weaken the swirl it straightens, so one with a chord long
+against the prop's radius can take back a little more than the whole torque (FWX: wing and tail
+about 1.06 of it). Swirl needs the prop's speed: from the static thrust and a static thrust
+coefficient ``C_T0`` typical of small fixed-pitch props.
 """
 
 from __future__ import annotations

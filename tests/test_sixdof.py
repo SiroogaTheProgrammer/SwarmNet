@@ -94,15 +94,31 @@ def test_trim_balances_and_a_trimmed_aircraft_flies_straight(code: str) -> None:
     am = _am(code)
     tr = sixdof.trim(am, am.v_trim)
     assert tr.ok, tr.note
+    # all six axes at the trimmed state (an asymmetric aircraft trims with bank, aileron and
+    # sideslip, and its P-factor couples them into pitch)
+    lateral = (
+        tuple(math.radians(a) for a in (tr.bank_deg, tr.aileron_deg, tr.rudder_deg, tr.beta_deg))
+        if am.asymmetric
+        else None
+    )
     res = sixdof._trim_residual(
-        am, tr.v, 0.0, math.radians(tr.alpha_deg), math.radians(tr.elevator_deg), tr.throttle, 0.0
+        am,
+        tr.v,
+        0.0,
+        math.radians(tr.alpha_deg),
+        math.radians(tr.elevator_deg),
+        tr.throttle,
+        0.0,
+        lateral=lateral,
     )
     assert max(abs(x) for x in res) < 1e-5
     run = sixdof.simulate(am, duration=20.0)
     s = run.series
     assert abs(s["alt"][-1] - s["alt"][0]) < 0.5
     assert abs(s["v"][-1] - s["v"][0]) < 0.05
-    assert max(abs(x) for x in s["phi"]) < 0.1  # symmetric: no roll appears from nothing
+    # no roll appears from nothing: the bank stays at its trim (wings level unless asymmetric)
+    assert max(abs(x - tr.bank_deg) for x in s["phi"]) < 0.1
+    assert abs(tr.bank_deg) < 0.5
 
 
 def test_glide_trim_sinks_at_the_drag_over_lift_angle() -> None:

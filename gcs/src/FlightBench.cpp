@@ -158,7 +158,8 @@ FlightBench::FlightBench(QWidget *parent) : QWidget(parent) {
                                 "propulsion. Past the stall each wing and tail strip stalls on its own (Viterna), so wings drop "
                                 "and spins start, and a deflected surface moves its strips' stall; near the ground the lattice's "
                                 "image vortices give ground effect; the props' torque, thrust line and slipstream (jet and "
-                                "swirl over the wing and tail) need trimming out; the fins stall in strips and the fuselage's "
+                                "swirl over the wing and tail) need trimming out, and the blades add their normal force, P-factor "
+                                "and gyroscopic moment; the fins stall in strips and the fuselage's "
                                 "cross-flow damps a spin, so a held spin settles. Not modelled: the tailplane's wake "
                                 "blanketing the fin (a flat spin), wheels (it belly-lands on its 3D model's skin)."));
     about->setObjectName(QStringLiteral("dim"));
