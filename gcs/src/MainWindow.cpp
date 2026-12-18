@@ -1160,6 +1160,7 @@ const char *kHelp =
     "           fly <CODE> [maneuver M] [turbulence none|light|moderate|severe] [speed V] [rev N]  6-DOF\n"
     "           gear <CODE> [tricycle|taildragger|none] [rev N]   check the landing gear, or lay one out\n"
     "           configure <CODE> [add htail|fin|vtail|canard|winglets] [remove N] [margin PCT] [vh X] [vv Y]\n"
+    "           tune <CODE> [endurance|range|glide|stall] [rev N]   optimise span, chord, stab, battery station\n"
     "           replay                     the last manoeuvre flown, on the 3D model\n"
     "           electronics <CODE|file.toml> [rev N] [autopilot ardupilot|px4] [redundancy auto|minimal|standard|dual] [export]\n"
     "           synth family <fam> payload <kg> endurance <min> [write CODE]\n"
@@ -1230,7 +1231,7 @@ void MainWindow::setupTerminal() {
                                QStringLiteral("balance"), QStringLiteral("synth"), QStringLiteral("cad"), QStringLiteral("airfoil"),
                                QStringLiteral("build"), QStringLiteral("flighttest"), QStringLiteral("fly"), QStringLiteral("replay"), QStringLiteral("electronics"),
                                QStringLiteral("gear"), QStringLiteral("tricycle"), QStringLiteral("taildragger"),
-                               QStringLiteral("configure"), QStringLiteral("vtail"), QStringLiteral("canard"), QStringLiteral("winglets"),
+                               QStringLiteral("configure"), QStringLiteral("tune"), QStringLiteral("endurance"), QStringLiteral("range"), QStringLiteral("glide"), QStringLiteral("vtail"), QStringLiteral("canard"), QStringLiteral("winglets"),
                                QStringLiteral("maneuver"), QStringLiteral("turbulence"), QStringLiteral("elevator-doublet"), QStringLiteral("aileron-doublet"),
                                QStringLiteral("rudder-doublet"), QStringLiteral("phugoid"), QStringLiteral("stall"), QStringLiteral("spin"), QStringLiteral("developed-spin"), QStringLiteral("landing"), QStringLiteral("takeoff"),
                                QStringLiteral("layer"), QStringLiteral("satellite"), QStringLiteral("truth"), QStringLiteral("sweep"),
@@ -1272,6 +1273,7 @@ void MainWindow::setupTerminal() {
         C{QStringLiteral("replay"), QString(), tr("Replay the last manoeuvre flown on the 3D model")},
         C{QStringLiteral("gear"), QStringLiteral("<CODE> [tricycle|taildragger|none] [rev N]"), tr("check the landing gear, or lay one out in 3D (unsaved)")},
         C{QStringLiteral("configure"), QStringLiteral("<CODE> [add KIND] [remove N] [margin PCT] [vh X] [vv Y]"), tr("tail volumes; add/remove a surface or size the tails in 3D (unsaved)")},
+        C{QStringLiteral("tune"), QStringLiteral("<CODE> [endurance|range|glide|stall] [rev N]"), tr("optimise wing, stab and battery station for one figure, in 3D (unsaved)")},
         C{QStringLiteral("electronics"), QStringLiteral("<CODE|file.toml> [autopilot ...] [redundancy ...] [export]"), tr("power tree, FC pinout, 3D harness, SVG/BOM/KiCad")},
         C{QStringLiteral("build"), QStringLiteral("config <cfg> code <CODE> span <m>"), tr("compose & VLM-balance a complex multi-surface aircraft")},
         C{QStringLiteral("synth"), QStringLiteral("family <fam> payload <kg> endurance <min> [write CODE]"), tr("mathematically optimise & certify a new aircraft")},
@@ -2191,6 +2193,33 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
             QStringList out;
             for (const QJsonValue &l : doc.object().value(QStringLiteral("lines")).toArray()) out << l.toString();
             if (!ops.isEmpty() && !uiTerminal_) out << tr("on the 3D model, unsaved: Save revision keeps it");
+            done(out.join(QLatin1Char('\n')));
+        });
+        return;
+    }
+    if (verb == QStringLiteral("tune")) {
+        // tune <CODE> [endurance|range|glide|stall] [rev N]: the optimiser on the design; in the
+        // app it runs on the 3D model (unsaved, its result under the analysis), else here
+        const QString code = arg(1).toUpper();
+        static const QRegularExpression kCode(QStringLiteral("^[A-Z][A-Z0-9]{1,7}$"));
+        static const QStringList kGoals{QStringLiteral("endurance"), QStringLiteral("range"), QStringLiteral("glide"), QStringLiteral("stall")};
+        QString goal = arg(2).toLower();
+        if (goal.isEmpty() || goal == QStringLiteral("rev")) goal = QStringLiteral("endurance");
+        if (!kCode.match(code).hasMatch() || !kGoals.contains(goal))
+            return done(QStringLiteral("error: tune <CODE> [endurance|range|glide|stall] [rev N]"));
+        const int rev = int(kw(QStringLiteral("rev"), 0));
+        if (!uiTerminal_) {
+            showTab(kTabDesign);
+            design_->configure(code, {QStringLiteral("tune"), QStringLiteral("--objective"), goal}, rev);
+            return done(tr("tuning %1 for %2 on the 3D model (SHAPE · 3D); the result shows under its analysis, unsaved: Save revision keeps it")
+                            .arg(code, goal));
+        }
+        QStringList args{QStringLiteral("tune"), code, QStringLiteral("--objective"), goal, QStringLiteral("--json")};
+        if (rev > 0) args << QStringLiteral("--rev") << QString::number(rev);
+        py::json(this, QStringLiteral("swarmnet.design"), args, [done](const QJsonDocument &doc, const QString &err) {
+            if (doc.isNull()) return done(QStringLiteral("error: ") + err.section(QLatin1Char('\n'), -1));
+            QStringList out;
+            for (const QJsonValue &l : doc.object().value(QStringLiteral("lines")).toArray()) out << l.toString();
             done(out.join(QLatin1Char('\n')));
         });
         return;

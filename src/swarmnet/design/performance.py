@@ -66,7 +66,14 @@ def _interp(x: float, xs: list[float], ys: list[float]) -> float:
     return ys[i] + t * (ys[i + 1] - ys[i])
 
 
-def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4) -> dict:
+def analyse(
+    model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4, *, refine: bool = False
+) -> dict:
+    """The vortex-lattice and performance report. With ``refine`` the stall angle is the
+    interpolated crossing of the first strip's section maximum (not the 0.25 deg step past it)
+    and the speeds for least power, best glide and best range are golden-section optima (not
+    the 0.5 m/s grid point), so every figure varies smoothly with the design: what a
+    gradient-based optimiser (``design/tune.py``) needs."""
     rho = airfoils.isa_density(alt_m)
     lat = vlm.build(model, n_span, n_chord)
     s, c, b = lat.s_ref, lat.c_ref, lat.b_ref
@@ -118,12 +125,31 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
     v_guess = 12.0
     alpha_stall, stall_strip = 15.0, -1
     for _ in range(3):
-        a = -2.0
+        a, r_prev = -2.0, None
         while a < 25.0:
             r, at = stall_ratio(a, v_guess)
             if r >= 1.0:
                 break
+            r_prev = r
             a += 0.25
+        if refine and r_prev is not None:  # where the ratio crosses 1 (Illinois regula falsi)
+            lo, hi, f_lo, f_hi, side = a - 0.25, a, r_prev - 1.0, r - 1.0, 0
+            for _ in range(40):
+                mid = (lo * f_hi - hi * f_lo) / (f_hi - f_lo)
+                f_mid = stall_ratio(mid, v_guess)[0] - 1.0
+                if abs(f_mid) < 1e-12 or hi - lo < 1e-10:
+                    break
+                if (f_mid > 0) == (f_hi > 0):
+                    hi, f_hi = mid, f_mid
+                    if side == 1:
+                        f_lo /= 2
+                    side = 1
+                else:
+                    lo, f_lo = mid, f_mid
+                    if side == -1:
+                        f_hi /= 2
+                    side = -1
+            a = mid
         alpha_stall, stall_strip = a, at
         cl_max = c0.cl + cl_a * math.radians(alpha_stall)
         v_guess = math.sqrt(2 * weight / (rho * s * max(cl_max, 0.05)))
@@ -174,35 +200,63 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
     avionics = model.avionics_w
     usable_wh = model.battery.wh * model.battery.usable_fraction if model.battery else 0.0
 
-    curve = []
-    v = 1.05 * v_stall
-    v_top = max(3.5 * v_stall, 30.0)
-    while v <= v_top:
+    def point(v: float, digits: int | None = 2) -> dict:
         cl, alpha, cdi, cdp = drag_coeffs(v)
         cd = cdi + cdp
         d = 0.5 * rho * v * v * s * cd
         p_req = d * v
-        curve.append(
-            {
-                "v": round(v, 2),
-                "cl": cl,
-                "alpha": alpha,
-                "cd": cd,
-                "cdi": cdi,
-                "cdp": cdp,
-                "ld": cl / cd,
-                "drag_n": d,
-                "p_req_w": p_req,
-                "p_elec_w": p_req / eta + avionics,
-                "climb_mps": (p_avail - p_req) / weight,
-            }
-        )
+        return {
+            "v": round(v, digits) if digits is not None else v,
+            "cl": cl,
+            "alpha": alpha,
+            "cd": cd,
+            "cdi": cdi,
+            "cdp": cdp,
+            "ld": cl / cd,
+            "drag_n": d,
+            "p_req_w": p_req,
+            "p_elec_w": p_req / eta + avionics,
+            "climb_mps": (p_avail - p_req) / weight,
+        }
+
+    curve = []
+    v = 1.05 * v_stall
+    v_top = max(3.5 * v_stall, 30.0)
+    while v <= v_top:
+        curve.append(point(v))
         v += 0.5
-    best_glide = max(curve, key=lambda r: r["ld"])
-    min_power = min(curve, key=lambda r: r["p_elec_w"])
+
+    def best(key, sign: float) -> dict:
+        """The grid point that maximises ``sign * key``, or with ``refine`` the golden-section
+        optimum within a grid step of it."""
+        top = max(curve, key=lambda r: sign * key(r))
+        if not refine:
+            return top
+        lo, hi = max(1.05 * v_stall, top["v"] - 0.5), min(v_top, top["v"] + 0.5)
+        g = (math.sqrt(5) - 1) / 2
+        a, b = hi - g * (hi - lo), lo + g * (hi - lo)
+        fa, fb = sign * key(point(a, None)), sign * key(point(b, None))
+        for _ in range(40):
+            if fa > fb:
+                hi, b, fb = b, a, fa
+                a = hi - g * (hi - lo)
+                fa = sign * key(point(a, None))
+            else:
+                lo, a, fa = a, b, fb
+                b = lo + g * (hi - lo)
+                fb = sign * key(point(b, None))
+        return point(0.5 * (lo + hi), None)
+
+    best_glide = best(lambda r: r["ld"], 1.0)
+    min_power = best(lambda r: r["p_elec_w"], -1.0)
     # nobody loiters 5 % above stall: endurance is quoted at a safe loiter speed
-    loiter = min((r for r in curve if r["v"] >= max(min_power["v"], 1.25 * v_stall)), key=lambda r: r["v"])
-    best_range = max(curve, key=lambda r: r["v"] / r["p_elec_w"])
+    if refine:
+        loiter = point(max(min_power["v"], 1.25 * v_stall), None)
+    else:
+        loiter = min(
+            (r for r in curve if r["v"] >= max(min_power["v"], 1.25 * v_stall)), key=lambda r: r["v"]
+        )
+    best_range = best(lambda r: r["v"] / r["p_elec_w"], 1.0)
     flyable = [r for r in curve if r["p_req_w"] <= p_avail]
     v_max = max(r["v"] for r in flyable) if flyable else None
     best_climb = max(curve, key=lambda r: r["climb_mps"])

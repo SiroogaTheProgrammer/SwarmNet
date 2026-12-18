@@ -581,10 +581,31 @@ void CadStudio::buildEditors(const QJsonObject &model) {
                 configure({QStringLiteral("--margin"), QString::number(pct)}, tr("Sizing the stab through the vortex lattice…"));
             });
         sizeBtn->setMenu(sizeMenu);
+        // tune: the synthesis optimiser on this design (span, chord, stab, battery station)
+        auto *tuneBtn = button(tr("Tune"), "secondary");
+        auto *tuneMenu = new QMenu(tuneBtn);
+        const std::pair<const char *, QString> goals[] = {
+            {QT_TR_NOOP("For endurance"), QStringLiteral("endurance")},
+            {QT_TR_NOOP("For range"), QStringLiteral("range")},
+            {QT_TR_NOOP("For best glide (L/D)"), QStringLiteral("glide")},
+            {QT_TR_NOOP("For the lowest stall speed"), QStringLiteral("stall")},
+        };
+        for (const auto &[label, goal] : goals)
+            tuneMenu->addAction(tr(label), this, [this, goal] {
+                configure({QStringLiteral("tune"), QStringLiteral("--objective"), goal}, tr("Tuning for %1 through the vortex lattice (about a minute at most)…").arg(goal));
+            });
+        tuneBtn->setMenu(tuneMenu);
+        tuneBtn->setToolTip(tr("Optimise wing span and chord, stab area and battery station for one figure, "
+                               "keeping a 5–15 % static margin, today's stall speed and half the weathercock stability"));
         row->addWidget(addBtn);
         row->addWidget(sizeBtn);
         row->addStretch();
         form->addRow(row);
+        auto *row2 = new QHBoxLayout;
+        row2->setSpacing(4);
+        row2->addWidget(tuneBtn);
+        row2->addStretch();
+        form->addRow(row2);
     }
     for (int i = 0; i < surfaces.size(); ++i) {
         const QJsonObject s = surfaces[i].toObject();
@@ -783,19 +804,26 @@ void CadStudio::configure(const QStringList &args, const QString &busy) {
     if (original_.isEmpty()) return;
     const int req = ++request_;
     status_->setText(busy);
-    py::jsonInput(this, QStringLiteral("swarmnet.design"), QStringList{QStringLiteral("configure"), QStringLiteral("--stdin"), QStringLiteral("--json")} + args,
+    // `tune ...` runs the optimiser instead of `configure`
+    const bool tuning = !args.isEmpty() && args.first() == QStringLiteral("tune");
+    const QStringList rest = tuning ? args.mid(1) : args;
+    py::jsonInput(this, QStringLiteral("swarmnet.design"),
+                  QStringList{tuning ? QStringLiteral("tune") : QStringLiteral("configure"), QStringLiteral("--stdin"), QStringLiteral("--json")} + rest,
                   patched().toUtf8(), [this, req](const QJsonDocument &doc, const QString &err) {
                       if (req != request_) return;
                       const QJsonObject o = doc.object();
                       const QString toml = o.value(QStringLiteral("toml")).toString();
+                      QStringList notes;
+                      for (const QJsonValue &n : o.value(QStringLiteral("notes")).toArray()) notes << n.toString();
                       if (!err.isEmpty() || toml.isEmpty()) {
-                          status_->setText(err.isEmpty() ? tr("Nothing to change") : err.section(QLatin1Char('\n'), -1));
+                          status_->setText(!err.isEmpty() ? err.section(QLatin1Char('\n'), -1)
+                                           : notes.isEmpty() ? tr("Nothing to change") : notes.join(QStringLiteral("; ")));
                           status_->setStyleSheet(QStringLiteral("color: %1;").arg(kSignal.name()));
                           return;
                       }
                       status_->setStyleSheet(QString());
-                      QStringList notes;
-                      for (const QJsonValue &n : o.value(QStringLiteral("notes")).toArray()) notes << n.toString();
+                      const QString verdict = o.value(QStringLiteral("certificate")).toString();
+                      if (!verdict.isEmpty()) notes << tr("optimiser: %1").arg(verdict);
                       configNotes_ = notes.join(QStringLiteral("; "));
                       adoptText(toml, toml != pristine_);
                   });

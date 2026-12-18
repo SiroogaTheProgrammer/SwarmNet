@@ -43,10 +43,10 @@ def _canard(model: Model, s: Surface) -> bool:
     return s.role == "htail" and quarter_mac_x(s) < quarter_mac_x(model.wing)
 
 
-def volumes(model: Model) -> dict:
+def volumes(model: Model, digits: int | None = 4) -> dict:
     """Tail volume coefficients from the surfaces: horizontal (tails behind the wing, a
     V-tail's horizontal projection), vertical (fins, a V-tail's vertical projection; winglets
-    count), canard."""
+    count), canard. Rounded to ``digits`` (None: exact, for an optimiser's differences)."""
     w = model.wing
     s_w, c, b, xw = w.area, w.mac, w.span, quarter_mac_x(w)
     v_h = v_v = v_c = 0.0
@@ -64,7 +64,8 @@ def volumes(model: Model) -> dict:
             v_h += s.area * arm / (s_w * c)
         elif s.role == "fin":
             v_v += s.area * arm / (s_w * b)
-    return {"v_h": round(v_h, 4), "v_v": round(v_v, 4), "v_c": round(v_c, 4)}
+    out = {"v_h": v_h, "v_v": v_v, "v_c": v_c}
+    return out if digits is None else {k: round(v, digits) for k, v in out.items()}
 
 
 def _tail_end(model: Model) -> float:
@@ -244,16 +245,17 @@ def mass_toml(m: MassItem) -> str:
 
 
 def _spans(lines: list[str], header: str) -> list[tuple[int, int]]:
-    """Line ranges [start, end) of each ``[[header]]`` table: from its header to the next
-    table, less the blank and comment lines just before that one (they belong to it)."""
+    """Line ranges [start, end) of each ``[[header]]`` table (or the one ``[header]``): from its
+    header to the next table, less the blank and comment lines just before that one (they
+    belong to it)."""
     heads = [
         (i, m.group(1), line.lstrip().startswith("[["))
         for i, line in enumerate(lines)
         if (m := _HEAD.match(line))
     ]
     out = []
-    for k, (i, name, arr) in enumerate(heads):
-        if name != header or not arr:
+    for k, (i, name, _arr) in enumerate(heads):
+        if name != header:
             continue
         end = heads[k + 1][0] if k + 1 < len(heads) else len(lines)
         while end > i + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):

@@ -85,7 +85,8 @@ private:
     // taildragger or none. The edits made so far are kept; Reset brings back pristine_.
     void layoutGear(const QString &kind);
     // Change the configuration (`configure --stdin ARGS`: --add KIND, --remove N, --vh/--vv,
-    // --margin PCT) on the aircraft as edited; `busy` is the status line meanwhile.
+    // --margin PCT), or tune it when ARGS start with "tune" (`tune --stdin --objective X`),
+    // on the aircraft as edited; `busy` is the status line meanwhile.
     void configure(const QStringList &args, const QString &busy);
     // A new working text (edits folded in): rebuild the editors from it and re-mesh.
     void adoptText(const QString &toml, bool dirty, bool showGear = false);

@@ -16,6 +16,8 @@
     python -m swarmnet.design flighttest FWX     # envelope, modes, handling qualities, manoeuvres
     python -m swarmnet.design configure STX --add vtail   (--remove N, --vh X --vv Y, --margin PCT)
                                                  # change the configuration: surfaces, tail sizes
+    python -m swarmnet.design tune STX --objective endurance   (--vary span,chord,stab,battery)
+                                                 # optimise the design on the bench (tune.py)
     python -m swarmnet.design gear STX --layout tricycle
                                                  # lay out landing gear (or check the one it has)
     python -m swarmnet.design synth --family flying_wing --payload 0.5 --endurance 60
@@ -144,6 +146,45 @@ def _configure(a: argparse.Namespace, fleet: Fleet, out) -> int:
     d = {"volumes": vol, "notes": notes, "lines": lines, "surfaces": [s.name for s in m.surfaces]}
     if changed:
         d["toml"] = text
+    out(d, lines)
+    return 0
+
+
+def _tune(a: argparse.Namespace, fleet: Fleet, out) -> int:
+    """Optimise the design for one figure (``tune.py``). ``--json`` has the tuned revision
+    text as ``toml`` when it found a better design."""
+    from . import tune
+
+    text = _source(a, fleet)
+    try:
+        model = model_from_toml(text)
+        t = tune.tune(
+            text,
+            a.objective,
+            which=tuple(v.strip() for v in a.vary.split(",") if v.strip()),
+            margin=(a.band[0] / 100, a.band[1] / 100),
+            max_stall=a.max_stall,
+            max_span=a.max_span,
+        )
+    except (ValueError, tomllib.TOMLDecodeError) as e:
+        raise SystemExit(f"tune: {e}") from None
+    lines = [f"{model.codename} rev {model.revision}" + (" (tuned, unsaved)" if t.feasible else "")]
+    lines += tune.lines(t, model)
+    labels = {v.name: v.label for v in tune.variables(model)}
+    d = {
+        "objective": t.objective,
+        "feasible": t.feasible,
+        "before": t.before,
+        "after": t.after,
+        "values": {k: {"label": labels.get(k, k), "before": b, "after": c} for k, (b, c) in t.values.items()},
+        "certificate": t.certificate.verdict if t.certificate else None,
+        "evaluations": t.evaluations,
+        "seconds": t.seconds,
+        "notes": t.notes,
+        "lines": lines,
+    }
+    if t.feasible:
+        d["toml"] = t.text
     out(d, lines)
     return 0
 
@@ -428,6 +469,7 @@ def main(argv: list[str] | None = None) -> int:
             "flighttest",
             "gear",
             "configure",
+            "tune",
         ),
     )
     ap.add_argument("name", nargs="?", help="model code name, unit tail number, or (dat) the .dat file")
@@ -503,6 +545,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--margin", type=float, help="configure: size the stab for this static margin, %% of the MAC"
     )
+    ap.add_argument(
+        "--objective", default="endurance", help="tune: endurance, range, glide (best L/D) or stall"
+    )
+    ap.add_argument("--vary", default="span,chord,stab,battery", help="tune: the variables, comma-separated")
+    ap.add_argument(
+        "--band",
+        type=float,
+        nargs=2,
+        default=(5.0, 15.0),
+        metavar=("LO", "HI"),
+        help="tune: static margin, %%",
+    )
+    ap.add_argument("--max-stall", type=float, help="tune: stall speed limit, m/s (default: today's)")
+    ap.add_argument("--max-span", type=float, help="tune: span limit, m")
     ap.add_argument(
         "--layout",
         choices=("tricycle", "taildragger", "none"),
@@ -627,6 +683,8 @@ def main(argv: list[str] | None = None) -> int:
         return _gear(a, fleet, out)
     if a.command == "configure":
         return _configure(a, fleet, out)
+    if a.command == "tune":
+        return _tune(a, fleet, out)
     if a.command == "show":
         m = pick()
         d = _model_json(m)
