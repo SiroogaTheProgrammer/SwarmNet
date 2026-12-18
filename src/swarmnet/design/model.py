@@ -13,6 +13,7 @@ and start at their own ``y``.
 from __future__ import annotations
 
 import math
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -99,14 +100,32 @@ class Component:
     provides: tuple[str, ...] = ()
 
 
+PROP_ROTATIONS = ("", "right", "left", "outboard", "inboard")
+
+
 @dataclass(frozen=True)
 class Propulsion:
+    """The cruise motor(s) and propeller(s). Where a prop sits and which way it turns matter to
+    the flight model (thrust line, torque, slipstream over the wing and tail); every field
+    after ``prop`` is optional and, left out, is worked out as ``prop_discs`` says."""
+
     max_power_w: float  # electrical, cruise motor(s)
     static_thrust_n: float
     prop_efficiency: float = 0.65
     motor_efficiency: float = 0.85
     motor: str = ""
     prop: str = ""
+    count: int | None = None  # props; None: the "2 x" of ``motor`` or ``prop``, else one
+    diameter_m: float | None = None  # None: from ``prop`` ("9x5" is a 9 inch prop)
+    x: float | None = None  # disc centre, model axes; None: the cruise motor's mass item
+    y: float | None = None  # a pair sits at +-y; None: on the centreline (one prop)
+    z: float | None = None
+    # "right" / "left": clockwise / anticlockwise seen from behind; a pair turns "outboard" or
+    # "inboard" (the tops of the discs moving away from or toward the fuselage). "" : right
+    # for a tractor, left for a pusher (a standard motor turned round), outboard for a pair
+    rotation: str = ""
+    down_thrust_deg: float = 0.0  # thrust line tilted down from the x axis
+    right_thrust_deg: float = 0.0  # ... and to the right
 
 
 @dataclass(frozen=True)
@@ -137,6 +156,89 @@ class LiftRotors:
     figure_of_merit: float = 0.6
     max_power_w: float = 0.0  # electrical, all rotors together
     motor_efficiency: float = 0.85
+
+
+@dataclass(frozen=True)
+class PropDisc:
+    """One propeller as the analyses use it (``prop_discs``)."""
+
+    x: float  # disc centre, model axes (x aft, y right, z up), m
+    y: float
+    z: float
+    diameter: float  # m
+    hand: int  # +1 turns clockwise seen from behind (right-hand about the flight direction), -1 not
+    pusher: bool
+    stated: bool  # False: the position is a guess (no x / y in [propulsion], no motor mass item)
+
+
+def prop_inches(prop: str) -> float | None:
+    """Diameter in inches from a prop name: "9x5", "10x4.7", "2 x 9x5 folding" (the count's
+    "2 x" is spaced, a size is not), "8 x 6 pusher"."""
+    m = re.search(r"(\d+(?:\.\d+)?)x\d", prop or "") or re.search(r"(\d+(?:\.\d+)?)\s*x\s*\d", prop or "")
+    return float(m[1]) if m else None
+
+
+def prop_count(p: Propulsion) -> int:
+    if p.count:
+        return p.count
+    for text in (p.motor, p.prop):
+        m = re.match(r"\s*(\d+)\s*x\s", text or "")
+        if m:
+            return int(m[1])
+    return 1
+
+
+def _cruise_motor(model: Model) -> MassItem | None:
+    for i in model.mass_items:
+        if re.search(r"motor", i.name, re.I) and not re.search(r"lift|vtol|rotor", i.name, re.I):
+            return i
+    return None
+
+
+def prop_discs(model: Model) -> tuple[PropDisc, ...]:
+    """The cruise propellers: what ``[propulsion]`` states, the rest worked out. The size comes
+    from the prop name (else from the power); the station from the cruise motor's mass item
+    (else just ahead of the fuselage or wing); one prop sits on the centreline (on the body
+    axis if there is a fuselage), a pair at +-``y`` (else at 22 % of the span, a guess). A prop
+    is a pusher if the name says so or it sits behind mid-chord."""
+    p = model.propulsion
+    if p is None or model.type == "multirotor":
+        return ()
+    w = model.wing
+    n = prop_count(p)
+    d_in = prop_inches(p.prop)
+    dia = p.diameter_m or (d_in * 0.0254 if d_in else min(0.35, 0.12 + 0.0006 * p.max_power_w / n))
+    motor = _cruise_motor(model)
+    f = model.fuselage
+    if p.x is not None:
+        x = p.x
+    elif motor is not None:
+        x = motor.x
+    else:
+        x = (f.x - 0.03) if f else w.x - 0.06
+    pusher = "pusher" in f"{p.prop} {p.motor}".lower() or x > w.x + 0.5 * w.root_chord
+    if p.z is not None:
+        z = p.z
+    elif motor is not None and motor.z:
+        z = motor.z
+    else:
+        z = 0.0 if (f and n == 1) else w.z
+    if n == 1:
+        ys = [p.y or 0.0]
+    else:
+        y0 = p.y if p.y is not None else 0.22 * w.span / max(1, n // 2)  # inner pair; others outboard
+        ys = [y0 * (1 if i % 2 == 0 else -1) * (1 + i // 2) for i in range(n)]
+    rot = p.rotation or ("outboard" if n > 1 else "left" if pusher else "right")
+    out = []
+    for y in ys:
+        if rot in ("right", "left"):
+            hand = 1 if rot == "right" else -1
+        else:  # a right-hand prop on the right wing turns its top outboard
+            side = 1 if y >= 0 else -1
+            hand = side if rot == "outboard" else -side
+        stated = (p.x is not None or motor is not None) and (n == 1 or p.y is not None)
+        out.append(PropDisc(x, y, z, dia, hand, pusher, stated))
+    return tuple(out)
 
 
 @dataclass(frozen=True)

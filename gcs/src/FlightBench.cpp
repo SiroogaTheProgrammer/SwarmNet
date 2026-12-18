@@ -21,6 +21,7 @@
 #include <QTextBrowser>
 #include <QVBoxLayout>
 #include <cmath>
+#include <utility>
 
 using namespace theme;
 
@@ -52,7 +53,11 @@ QTextBrowser *infoBox() {
         .arg(kDim.name(), kSuccess.name(), kSignal.name(), kWarn.name()));
     return t;
 }
-QString num(double v, int prec = 2) { return QString::number(v, 'f', prec); }
+QString num(double v, int prec = 2) {
+    const double r = std::pow(10.0, prec);
+    v = std::round(v * r) / r;
+    return QString::number(v == 0.0 ? 0.0 : v, 'f', prec);  // no "-0.0"
+}
 QString esc(const QString &s) { return s.toHtmlEscaped(); }
 QString levelClass(int level) { return level <= 1 ? QStringLiteral("ok") : level == 2 ? QStringLiteral("warn") : QStringLiteral("bad"); }
 
@@ -142,9 +147,10 @@ FlightBench::FlightBench(QWidget *parent) : QWidget(parent) {
     left->body()->addWidget(status_);
     auto *about = new QLabel(tr("Rigid-body 6-DOF from this design's own vortex-lattice derivatives, drag polar, inertia and "
                                 "propulsion. Past the stall each wing and tail strip stalls on its own (Viterna), so wings drop "
-                                "and spins start; near the ground the lattice's image vortices give ground effect. Not modelled: "
-                                "fin stall and a developed spin, the elevator's effect on tail stall, propeller torque and "
-                                "slipstream, landing gear."));
+                                "and spins start, and a deflected surface moves its strips' stall; near the ground the lattice's "
+                                "image vortices give ground effect; the props' torque, thrust line and slipstream (jet and "
+                                "swirl over the wing and tail) need trimming out. Not modelled: fin stall and a developed "
+                                "spin, landing gear."));
     about->setObjectName(QStringLiteral("dim"));
     about->setWordWrap(true);
     left->body()->addStretch();
@@ -426,6 +432,41 @@ void FlightBench::showCard(const QJsonObject &c) {
                      noseDrops ? tr(" · nose drops: hold the flare") : QString()),
             noseDrops ? QStringLiteral("warn") : QString());
         h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("From the vortex lattice with its image in the ground (Wieselsberger's induced-drag factor, checked). Elevator negative is trailing edge up. Touchdown is the CG reaching the ground: no landing gear is modelled."));
+    }
+    const QJsonObject pw = c.value(QStringLiteral("power")).toObject();
+    if (!pw.isEmpty()) {
+        QStringList props;
+        for (const QJsonValue &pv : pw.value(QStringLiteral("props")).toArray()) {
+            const QJsonObject p = pv.toObject();
+            const double y = p.value(QStringLiteral("y_m")).toDouble();
+            props << tr("%1 turning %2%3")
+                         .arg(p.value(QStringLiteral("pusher")).toBool() ? tr("pusher") : tr("tractor"), p.value(QStringLiteral("turns")).toString(),
+                              y != 0.0 ? tr(" at y %1 m").arg(num(y)) : QString());
+        }
+        h += QStringLiteral("<h3>%1</h3><table>").arg(tr("POWER EFFECTS · AGAINST POWER OFF"));
+        row(tr("props (%1 mm)").arg(num(1000.0 * pw.value(QStringLiteral("diameter_m")).toDouble(), 0)), props.join(QStringLiteral(" · ")));
+        const bool asym = pw.value(QStringLiteral("asymmetric")).toBool();
+        for (const auto &[key, label] : {std::pair{QStringLiteral("cruise"), tr("cruise")}, std::pair{QStringLiteral("climb"), tr("full power")}}) {
+            const QJsonObject r = pw.value(key).toObject();
+            QString txt = tr("jet +%1 m/s · swirl %2 m/s").arg(num(r.value(QStringLiteral("jet_mps")).toDouble(), 1), num(r.value(QStringLiteral("swirl_mps")).toDouble(), 1));
+            if (key == QStringLiteral("climb"))
+                txt += tr(" · climb %1° (%2°)").arg(num(r.value(QStringLiteral("gamma_deg")).toDouble(), 1), num(r.value(QStringLiteral("gamma_off_deg")).toDouble(), 1));
+            txt += tr(" · α %1° (%2°) · elevator %3° (%4°)")
+                       .arg(num(r.value(QStringLiteral("alpha_deg")).toDouble(), 1), num(r.value(QStringLiteral("alpha_off_deg")).toDouble(), 1),
+                            num(r.value(QStringLiteral("elevator_deg")).toDouble(), 1), num(r.value(QStringLiteral("elevator_off_deg")).toDouble(), 1));
+            if (asym) {
+                txt += tr(" · aileron %1° · rudder %2° · bank %3°")
+                           .arg(num(r.value(QStringLiteral("aileron_deg")).toDouble(), 1), num(r.value(QStringLiteral("rudder_deg")).toDouble(), 1),
+                                num(r.value(QStringLiteral("bank_deg")).toDouble(), 1));
+                if (r.value(QStringLiteral("beta_deg")).toDouble() != 0.0) txt += tr(" · sideslip %1°").arg(num(r.value(QStringLiteral("beta_deg")).toDouble(), 1));
+            }
+            const QString note = r.value(QStringLiteral("note")).toString();
+            if (!note.isEmpty()) txt += QStringLiteral(" · ") + note;
+            row(label, txt, note.isEmpty() ? QString() : QStringLiteral("warn"));
+        }
+        const QJsonValue gain = pw.value(QStringLiteral("elevator_gain"));
+        if (gain.isDouble()) row(tr("elevator at full throttle"), tr("%1× its power at idle").arg(num(gain.toDouble())));
+        h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("Actuator-disc slipstream (jet and swirl) on the vortex lattice, torque reaction and thrust line; in brackets the same aircraft with power effects off. Rudder negative yaws the nose right. Trimmed against the props at cruise, a single-prop aircraft drops a wing when the power comes off at the stall."));
     }
     h += QStringLiteral("<p class='dim'>%1</p>").arg(tr("Modes from the nonlinear model linearised about trim. The specification is written for piloted aircraft; an autopilot tolerates a mildly unstable spiral, and the control-anticipation parameter always reads high on a small airframe (frequencies grow as 1/√size)."));
     card_->setHtml(h);

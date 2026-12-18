@@ -10,7 +10,11 @@ changes how the aircraft flies:
 * rate and sideslip derivatives (``synth.dynamics.stability_derivatives``) and control
   derivatives (``controls``) from the lattice at the trim angle of attack;
 * mass and inertia from the model's mass items (``synth.dynamics.inertia_tensor``);
-* thrust ``throttle x min(static thrust, eta P / V)`` from the propulsion.
+* thrust ``throttle x min(static thrust, eta P / V)`` from the propulsion, along the thrust
+  line through each prop disc (``model.prop_discs``), with the torque reaction and the
+  slipstream (``slipstream``: each disc's jet and swirl over the wing and tail as onset flow
+  on the lattice). An aircraft whose props do not cancel trims in all six axes (bank, aileron,
+  rudder); ``power_effects=False`` gives the power-off model of ``synth.dynamics``.
 
 Past the stall each horizontal lifting surface works strip by strip (``StallStrip``, from the
 lattice's own spanwise strips, merged to a few per side): every strip sees its own angle from
@@ -31,7 +35,7 @@ seeded random stream so a run repeats exactly.
 Honest limits: quasi-steady aerodynamics (no unsteady lift or dynamic stall beyond the
 alpha-dot terms); fins and fuselage stay linear (no fin stall or body cross-flow, so a developed
 or flat spin is not predicted, only the entry); the tail strips stall on the aircraft's angle,
-not the elevator's; propeller torque and slipstream ignored; ground effect (``ground``: the
+a control surface's deflection moves its strips' zero-lift angle and stall; ground effect (``ground``: the
 lattice with its image in the ground) acts within a span or two of it, level, with no landing
 gear, so touchdown is the CG reaching the ground. The linear modes in
 ``synth.dynamics`` come from the same derivatives; the tests check the nonlinear response
@@ -40,12 +44,13 @@ against them.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import random
 from dataclasses import asdict, dataclass, field
 
-from . import airfoils, controls, ground, vlm
-from .model import Model
+from . import airfoils, controls, ground, slipstream, vlm
+from .model import Model, prop_discs
 from .performance import analyse
 from .synth import dynamics
 
@@ -76,6 +81,15 @@ class StallStrip:
     stall: float  # rad, angle above its zero-lift line at which it reaches its section CLmax
     cd_max: float = 1.2  # Viterna's flat-plate drag at 90 degrees, 1.11 + 0.018 AR
     chord: float = 0.0  # m: the stalled normal force moves aft, from a quarter to half chord
+    # zero-lift angle shift per radian of each channel (STRIP_CHANNELS) on this strip: a
+    # deflected elevator, aileron or flap moves where its strip stalls
+    dzl: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+
+
+STRIP_CHANNELS = ("elevator", "aileron", "rudder", "flap")
+FLAP_CLMAX_GAIN = 0.6  # share of a plain flap's lift increment that also raises the section's
+# maximum lift (handbook plain-flap data: about 0.5 to 0.7), so a surface deflected trailing edge
+# down stalls at a lower angle of attack, and one deflected up at a higher one
 
 
 @dataclass(frozen=True)
@@ -126,6 +140,7 @@ class AeroModel:
     v_trim: float = 0.0  # where the rate derivatives were taken
     # post-stall wing strips (see StallStrip); empty: the whole aircraft stalls as one
     strips: tuple[StallStrip, ...] = ()
+    strip_dz_max: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)  # largest |dzl| per channel
     strip_shift: float = 0.0  # rad, common shift of the strip stall angles, so the lift peak is cl_max
     strip_margin: float = 0.0  # rad, smallest (stall onset - zero-lift offset) over the strips
     strip_reach: float = 0.0  # m, farthest strip from the CG
@@ -133,10 +148,21 @@ class AeroModel:
     # d_cm0, d_cm_alpha), and the wing's free-air induced-drag factor CDi / CL^2
     ground: tuple[tuple[float, float, float, float, float, float], ...] = ()
     k_induced: float = 0.0
+    # power effects (design/slipstream.py): each prop's disc centre in body axes from the CG
+    # (x forward, y right, z down), its hand (+1 clockwise seen from behind); the thrust line;
+    # shaft power at full throttle and the prop's speed (for the torque); the slipstream tables
+    discs: tuple[tuple[float, float, float, int], ...] = ()
+    disc_area: float = 0.0  # m^2, each
+    thrust_dir: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    shaft_power_w: float = 0.0
+    prop_omega: float = 0.0  # rad/s
+    slip: slipstream.Tables | None = None
+    asymmetric: bool = False  # torque or swirl that needs aileron and rudder to fly straight
 
     def to_dict(self) -> dict:
         d = asdict(self)
-        d.pop("strips")  # geometry, not a result
+        for k in ("strips", "slip"):  # geometry and tables, not results
+            d.pop(k)
         return d
 
 
@@ -170,8 +196,12 @@ def _solve3(a: list[list[float]], b: list[float]) -> list[float]:
     return [m[i][3] / m[i][i] for i in range(3)]
 
 
-def aero_model(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4) -> AeroModel:
-    """Build the flight model of a fixed-wing, flying-wing or quadplane design."""
+def aero_model(
+    model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4, power_effects: bool = True
+) -> AeroModel:
+    """Build the flight model of a fixed-wing, flying-wing or quadplane design. With
+    ``power_effects`` off, thrust acts along the x axis at the CG and the props leave no wash or
+    torque (the power-off model the linear analysis in ``synth.dynamics`` describes)."""
     if model.type == "multirotor":
         raise ValueError("six-degree-of-freedom flight needs a wing: multirotors are not modelled here")
     rep = analyse(model, alt_m, n_span, n_chord)
@@ -197,6 +227,7 @@ def aero_model(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int 
         for r in ge["rows"]
     )
     shift = _strip_shift(stab["cl0"], stab["cl_alpha"], rep["stall"]["cl_max"], strips) if strips else 0.0
+    power = _power_effects(model, lat, rho, alpha_t, v_t, iner["cg_z_m"]) if power_effects and prop else {}
     return AeroModel(
         codename=model.codename,
         revision=model.revision,
@@ -242,10 +273,95 @@ def aero_model(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int 
         v_trim=v_t,
         strips=strips,
         strip_shift=shift,
-        strip_margin=min((st.stall + shift - STRIP_BLEND - st.offset for st in strips), default=0.0),
+        strip_margin=min((st.stall + shift - STRIP_BLEND - abs(st.offset) for st in strips), default=0.0),
+        strip_dz_max=tuple(max((abs(st.dzl[c]) for st in strips), default=0.0) for c in range(4)),  # type: ignore[arg-type]
         strip_reach=max((math.sqrt(st.x**2 + st.y**2 + st.z**2) for st in strips), default=0.0),
         ground=ge_rows,
         k_induced=ge["k_induced"],
+        **power,
+    )
+
+
+def _power_effects(
+    model: Model, lat: vlm.Lattice, rho: float, alpha_t: float, v_t: float, cg_z: float
+) -> dict:
+    """Prop discs, thrust line, torque and slipstream tables for ``AeroModel``."""
+    p = model.propulsion
+    discs = prop_discs(model)
+    if p is None or not discs:
+        return {}
+    n = len(discs)
+    dia = discs[0].diameter
+    area = math.pi * dia * dia / 4
+    dn, rt = math.radians(p.down_thrust_deg), math.radians(p.right_thrust_deg)
+    # the tube's contraction at full throttle and the trim speed
+    t_each = (
+        min(p.static_thrust_n, p.max_power_w * p.prop_efficiency * p.motor_efficiency / max(v_t, 1.0)) / n
+    )
+    mu = slipstream.far_wake_increase(v_t, t_each, rho, area) / max(v_t, 1.0)
+    tab = slipstream.tables(model, lat, (model.cg_x, 0.0, cg_z), alpha_t, mu, v_t, rho, discs)
+    body = tuple((-(d.x - model.cg_x), d.y, -(d.z - cg_z), d.hand) for d in discs)
+    asym = abs(sum(d.hand for d in discs)) > 0 or abs(sum(d.y for d in discs)) > 1e-6 or rt != 0.0
+    return {
+        "discs": body,
+        "disc_area": area,
+        "thrust_dir": (math.cos(dn) * math.cos(rt), math.cos(dn) * math.sin(rt), math.sin(dn)),
+        "shaft_power_w": p.max_power_w * p.motor_efficiency,
+        "prop_omega": slipstream.prop_speed(p.static_thrust_n / n, dia, rho),
+        "slip": tab,
+        "asymmetric": asym,
+    }
+
+
+def power_terms(
+    am: AeroModel, vb: tuple[float, float, float], surf: dict[str, float], throttle: float, thrust: float
+) -> tuple[list[float], list[float], float, float]:
+    """Force and moment (body axes, N and N m) of the props beyond pure thrust at the CG along x:
+    the thrust line, the torque reaction and the slipstream; with the jet's far-wake speed
+    increase and its swirl speed at the disc edge (m/s)."""
+    f = [thrust * am.thrust_dir[0], thrust * am.thrust_dir[1], thrust * am.thrust_dir[2]]
+    m = [0.0, 0.0, 0.0]
+    n = len(am.discs)
+    if not n:
+        return f, m, 0.0, 0.0
+    u, v, w = vb
+    tk = thrust / n
+    q_each = (
+        max(0.0, min(1.0, throttle)) * am.shaft_power_w / (n * am.prop_omega) if am.prop_omega > 0 else 0.0
+    )
+    tx, ty, tz = am.thrust_dir
+    for x, y, z, hand in am.discs:
+        fx, fy, fz = tk * tx, tk * ty, tk * tz
+        m[0] += y * fz - z * fy - hand * q_each * tx  # the airframe turns against the prop
+        m[1] += z * fx - x * fz - hand * q_each * ty
+        m[2] += x * fy - y * fx - hand * q_each * tz
+    tab = am.slip
+    if tab is None:
+        return f, m, 0.0, 0.0
+    rho = am.rho
+    dv = slipstream.far_wake_increase(u, tk, rho, am.disc_area)
+    radius = math.sqrt(am.disc_area / math.pi)
+    ws = slipstream.swirl_speed(q_each, max(0.0, u) + 0.5 * dv, rho, radius)
+    if dv == 0.0 and ws == 0.0:
+        return f, m, 0.0, 0.0
+    vt = math.sqrt(u * u + v * v + w * w)
+    out = [0.0] * 6
+    for k in range(6):
+        c = dv * (u * tab.fu[k] + v * tab.fv[k] + w * tab.fw[k]) + dv * dv * tab.fjj[k]
+        c += (
+            ws * (u * tab.su[k] + v * tab.sv[k] + w * tab.sw[k]) + ws * ws * tab.sss[k] + dv * ws * tab.sjs[k]
+        )
+        for ch, d in surf.items():
+            if d and ch in tab.fc:
+                c += d * (dv * vt * tab.fc[ch][k] + dv * dv * tab.fcj[ch][k])
+        out[k] = rho * c
+    # profile drag of what the jet washes: q rises by (u + dv a)^2 - u^2 over its share a
+    out[0] -= 0.5 * rho * (2.0 * max(0.0, u) * dv * tab.drag1 + dv * dv * tab.drag2)
+    return (
+        [f[0] + out[0], f[1] + out[1], f[2] + out[2]],
+        [m[0] + out[3], m[1] + out[4], m[2] + out[5]],
+        dv,
+        ws,
     )
 
 
@@ -259,6 +375,7 @@ def _stall_strips(model: Model, lat: vlm.Lattice, rho: float, v_stall: float, cg
     cl_b = vlm.strip_cl(lat, [math.cos(a1) * gx[i] + math.sin(a1) * gz[i] for i in range(len(gx))])
     v = v_stall if math.isfinite(v_stall) and v_stall > 0 else 12.0
     cd_max = 1.11 + 0.018 * min(50.0, lat.b_ref**2 / lat.s_ref)
+    tilt = {ch: controls.deflection_angles(model, lat, ch) for ch in STRIP_CHANNELS}
     out = []
     for i, st in enumerate(lat.strips):
         if st.vertical:  # fins: their stall (in a spin) is not modelled
@@ -283,6 +400,7 @@ def _stall_strips(model: Model, lat: vlm.Lattice, rho: float, v_stall: float, cg
                 stall=cl_max / slope,
                 cd_max=cd_max,
                 chord=st.chord,
+                dzl=tuple(tilt[ch][st.panels[0]] for ch in STRIP_CHANNELS),  # type: ignore[arg-type]
             )
         )
     return _merge_strips(out, STRIPS_PER_SIDE)
@@ -324,6 +442,7 @@ def _merge_strips(strips: list, per_side: int) -> tuple:
                     stall=min(x.stall for x in g),
                     cd_max=g[0].cd_max,
                     chord=avg("chord"),
+                    dzl=tuple(sum(x.dzl[c] * x.area for x in g) / a for c in range(4)),  # type: ignore[arg-type]
                 )
             )
     return tuple(out)
@@ -356,15 +475,18 @@ def _strip_blend(a: float, a0: float) -> float:
     return t * t * (3 - 2 * t)
 
 
-def _strips_attached(am: AeroModel, u: float, v: float, w: float, p: float, q: float, r: float) -> bool:
+def _strips_attached(
+    am: AeroModel, u: float, v: float, w: float, p: float, q: float, r: float, dz: float = 0.0
+) -> bool:
     """True when no strip can be near its stall: a bound on every strip's angle, from the
-    largest normal and smallest axial velocity any point within ``strip_reach`` can see. Lets
-    attached flight skip the strip loop; the loop then adds exactly nothing anyway."""
+    largest normal and smallest axial velocity any point within ``strip_reach`` can see, less
+    ``dz``, the most any deflected control moves a strip toward its stall. Lets attached flight
+    skip the strip loop; the loop then adds exactly nothing anyway."""
     rr = am.strip_reach * (abs(p) + abs(q) + abs(r))
     ax = u - rr
     if ax <= 0.0:
         return False
-    return math.atan((abs(v) + abs(w) + rr) / ax) < am.strip_margin
+    return math.atan((abs(v) + abs(w) + rr) / ax) < am.strip_margin - dz
 
 
 def _strip_lift_loss(st: StallStrip, a_zl: float, shift: float) -> float:
@@ -576,18 +698,27 @@ def aero_forces(
         # rotation can only be damped or driven by lift, never fed by drag.
         lx0, lz0 = math.sin(alpha), -math.cos(alpha)
         d_lift = sig = area = 0.0
-        for st in () if _strips_attached(am, u, v, w, p, q, r) else am.strips:
+        defl = [surf.get(ch, 0.0) for ch in STRIP_CHANNELS]
+        dz_bound = (1.0 - FLAP_CLMAX_GAIN) * sum(
+            m * abs(d) for m, d in zip(am.strip_dz_max, defl, strict=True)
+        )
+        for st in () if _strips_attached(am, u, v, w, p, q, r, dz_bound) else am.strips:
             area += st.area
             su = u + q * st.z - r * st.y
             sv = v + r * st.x - p * st.z
             sw = w + p * st.y - q * st.x
-            a_zl = math.atan2(-(sv * st.ny + sw * st.nz), su) + st.offset
-            s_i = _strip_blend(a_zl, st.stall + am.strip_shift)
+            shift = sum(k * d for k, d in zip(st.dzl, defl, strict=True))
+            a_zl = math.atan2(-(sv * st.ny + sw * st.nz), su) + st.offset + shift
+            # the deflection raises (or lowers) the section's maximum lift by a share of its own
+            # lift: the stall moves by the rest, and Viterna joins on at the moved stall point
+            ctr = FLAP_CLMAX_GAIN * shift
+            a0 = st.stall + am.strip_shift
+            s_i = _strip_blend(a_zl - ctr, a0)
             if s_i == 0.0:
                 continue
             sig += st.area * s_i
-            a0 = st.stall + am.strip_shift
-            cl_post, cd_post = viterna(a_zl, a0, st.slope * a0, st.cd_max)
+            a_s = max(math.radians(2.0), a0 + ctr if a_zl >= ctr else a0 - ctr)
+            cl_post, cd_post = viterna(a_zl, a_s, st.slope * a_s, st.cd_max)
             vi2 = su * su + sv * sv + sw * sw
             vi = math.sqrt(vi2) or 1e-9
             dx, dy, dz = su / vi, sv / vi, sw / vi  # strip's motion through the air
@@ -603,12 +734,12 @@ def aero_forces(
                 k * (cl_post * uz - cd_post * dz),
             )
             # the lumped straight line for this strip: angle linearised in rates and sideslip
-            a_lin = alpha + st.offset - ((sv - v) * st.ny + (sw - w) * st.nz + v * st.ny) / vt
+            a_lin = alpha + st.offset + shift - ((sv - v) * st.ny + (sw - w) * st.nz + v * st.ny) / vt
             lin = st.area * st.slope * a_lin
             fx, fy, fz = s_i * post[0], s_i * post[1], s_i * post[2]
             d_lift += s_i * (cl_post * k - lin)
             # the post-stall force acts aft of the quarter chord: a quarter to half a chord
-            cp = 0.25 * max(0.0, min(1.0, (abs(a_zl) - a0) / (math.pi / 2 - a0))) * st.chord
+            cp = 0.25 * max(0.0, min(1.0, (abs(a_zl - ctr) - a0) / (math.pi / 2 - a0))) * st.chord
             extra_f[0] += fx - s_i * lin * lx0
             extra_f[1] += fy
             extra_f[2] += fz - s_i * lin * lz0
@@ -650,15 +781,19 @@ def aero_forces(
     vx, vy, vz = u / vt, v / vt, w / vt
     lx, lz = math.sin(alpha), -math.cos(alpha)
     thrust = max(0.0, min(1.0, throttle)) * min(am.static_thrust_n, am.thrust_power_w / vt)
-    fx = qbar_s * (-cd * vx + cl * lx + extra_f[0]) + thrust
-    fy = qbar_s * (-cd * vy + cy + extra_f[1])
-    fz = qbar_s * (-cd * vz + cl * lz + extra_f[2])
+    pf, pm, _, _ = power_terms(am, (u, v, w), surf, throttle, thrust)
+    fx = qbar_s * (-cd * vx + cl * lx + extra_f[0]) + pf[0]
+    fy = qbar_s * (-cd * vy + cy + extra_f[1]) + pf[1]
+    fz = qbar_s * (-cd * vz + cl * lz + extra_f[2]) + pf[2]
     mom = (
-        qbar_s * (am.b * croll + extra_m[0]),
-        qbar_s * (am.c * cm + extra_m[1]),
-        qbar_s * (am.b * cn + extra_m[2]),
+        qbar_s * (am.b * croll + extra_m[0]) + pm[0],
+        qbar_s * (am.c * cm + extra_m[1]) + pm[1],
+        qbar_s * (am.b * cn + extra_m[2]) + pm[2],
     )
-    cm_log = cm + extra_m[1] / am.c
+    if am.slip is not None:  # the wash's lift and pitch, in the logged coefficients
+        dfx, dfz = pf[0] - thrust * am.thrust_dir[0], pf[2] - thrust * am.thrust_dir[2]
+        cl_log += (dfx * lx + dfz * lz) / qbar_s
+    cm_log = cm + extra_m[1] / am.c + (pm[1] / (qbar_s * am.c) if am.discs else 0.0)
     return Aero(vt, alpha, beta, cl_log, cd, cm_log, thrust, (fx, fy, fz), mom, sig)
 
 
@@ -726,9 +861,33 @@ class Trim:
     cd: float
     ok: bool
     note: str = ""
+    # straight flight against the props' torque and swirl (zero for a symmetric aircraft): the
+    # bank that balances the side force, and the aileron and rudder (or, with no rudder, the
+    # sideslip) that hold the heading
+    bank_deg: float = 0.0
+    aileron_deg: float = 0.0
+    rudder_deg: float = 0.0
+    beta_deg: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    def surfaces(self) -> dict[str, float]:
+        """The trimmed control deflections, radians."""
+        out = {"elevator": math.radians(self.elevator_deg), "flap": math.radians(self.flap_deg)}
+        if self.aileron_deg or self.rudder_deg:
+            out["aileron"] = math.radians(self.aileron_deg)
+            out["rudder"] = math.radians(self.rudder_deg)
+        return out
+
+
+def _pitch_for_path(gamma: float, alpha: float, phi: float, beta: float) -> float:
+    """Pitch attitude that puts the flight path at ``gamma`` (straight flight, banked ``phi``,
+    sideslipping ``beta``): sin g = cos a cos b sin t - (sin f sin b + cos f sin a cos b) cos t."""
+    a = math.cos(alpha) * math.cos(beta)
+    b = math.sin(phi) * math.sin(beta) + math.cos(phi) * math.sin(alpha) * math.cos(beta)
+    r = math.hypot(a, b)
+    return math.asin(max(-1.0, min(1.0, math.sin(gamma) / r))) + math.atan2(b, a)
 
 
 def _trim_residual(
@@ -740,11 +899,39 @@ def _trim_residual(
     thr: float,
     df: float,
     h_agl: float | None = None,
+    lateral: tuple[float, float, float, float] | None = None,
 ):
-    theta = alpha + gamma
-    x = _state(h_agl or 0.0, v, alpha, theta, 0.0, {"elevator": de, "flap": df})
-    d = _derivative(am, x, {"elevator": de, "flap": df}, thr, (0.0, 0.0, 0.0), h_agl is not None)
+    """Accelerations in straight flight; with ``lateral`` = (bank, aileron, rudder, sideslip)
+    all six, else the three of the symmetric plane."""
+    phi, da, dr, beta = lateral or (0.0, 0.0, 0.0, 0.0)
+    theta = _pitch_for_path(gamma, alpha, phi, beta) if lateral else alpha + gamma
+    surf = {"elevator": de, "flap": df}
+    if lateral:
+        surf.update(aileron=da, rudder=dr)
+    x = _state(h_agl or 0.0, v, alpha, theta, 0.0, surf, phi, beta)
+    d = _derivative(am, x, surf, thr, (0.0, 0.0, 0.0), h_agl is not None)
+    if lateral:
+        return d[3], d[5], d[11], d[4], d[10], d[12]
     return d[3], d[5], d[11]
+
+
+def _solve_n(a: list[list[float]], b: list[float]) -> list[float]:
+    """Gaussian elimination with partial pivoting."""
+    n = len(b)
+    m = [row[:] + [b[i]] for i, row in enumerate(a)]
+    for c in range(n):
+        piv = max(range(c, n), key=lambda r: abs(m[r][c]))
+        if abs(m[piv][c]) < 1e-14:
+            raise ZeroDivisionError("singular")
+        m[c], m[piv] = m[piv], m[c]
+        for r in range(c + 1, n):
+            f = m[r][c] / m[c][c]
+            for k in range(c, n + 1):
+                m[r][k] -= f * m[c][k]
+    x = [0.0] * n
+    for r in range(n - 1, -1, -1):
+        x[r] = (m[r][n] - sum(m[r][k] * x[k] for k in range(r + 1, n))) / m[r][r]
+    return x
 
 
 def trim(
@@ -773,40 +960,50 @@ def trim(
     de = (a11 * b2 - a21 * b1) / det if det else 0.0
     free_gamma = throttle is not None
     third = gamma if free_gamma else 0.5
+    # with torque or swirl: bank, aileron and rudder too (sideslip in place of a missing rudder)
+    has_rudder = "rudder" in am.control
+    lat_on = am.asymmetric
+    xs = [alpha, de, third] + ([0.0, 0.0, 0.0] if lat_on else [])
+
+    def res(xv: list[float]) -> tuple[float, ...]:
+        a, e, t = xv[0], xv[1], xv[2]
+        lat = None
+        if lat_on:
+            lat = (xv[3], xv[4], xv[5], 0.0) if has_rudder else (xv[3], xv[4], 0.0, xv[5])
+        if free_gamma:
+            return _trim_residual(am, v, t, a, e, throttle, df, h_agl, lat)
+        return _trim_residual(am, v, gamma, a, e, t, df, h_agl, lat)
+
+    nx = len(xs)
+    lim = [math.radians(3.0), math.radians(3.0), 0.2, math.radians(5.0), math.radians(3.0), math.radians(3.0)]
     for _ in range(40):
-
-        def res(a: float, e: float, t: float) -> tuple[float, float, float]:
-            if free_gamma:
-                return _trim_residual(am, v, t, a, e, throttle, df, h_agl)
-            return _trim_residual(am, v, gamma, a, e, t, df, h_agl)
-
-        r0 = res(alpha, de, third)
-        if max(abs(r0[0]), abs(r0[1]), abs(r0[2])) < 1e-7:
+        r0 = res(xs)
+        if max(abs(x) for x in r0) < 1e-7:
             break
         h = 1e-6
         cols = []
-        for k in range(3):
-            args = [alpha, de, third]
-            args[k] += h
-            rk = res(*args)
-            cols.append([(rk[i] - r0[i]) / h for i in range(3)])
-        jac = [[cols[j][i] for j in range(3)] for i in range(3)]
+        for k in range(nx):
+            xk = xs[:]
+            xk[k] += h
+            rk = res(xk)
+            cols.append([(rk[i] - r0[i]) / h for i in range(nx)])
+        jac = [[cols[j][i] for j in range(nx)] for i in range(nx)]
         try:
-            step = _solve3(jac, [-r0[0], -r0[1], -r0[2]])
+            step = _solve_n(jac, [-x for x in r0])
         except ZeroDivisionError:
             break
-        lim = [math.radians(3.0), math.radians(3.0), 0.2]
-        step = [max(-lim[i], min(lim[i], step[i])) for i in range(3)]
-        alpha, de, third = alpha + step[0], de + step[1], third + step[2]
+        xs = [xs[i] + max(-lim[i], min(lim[i], step[i])) for i in range(nx)]
+    alpha, de, third = xs[0], xs[1], xs[2]
+    lat_x = ((xs[3], xs[4], xs[5], 0.0) if has_rudder else (xs[3], xs[4], 0.0, xs[5])) if lat_on else None
     if not free_gamma and third < 0.0:
         # no power needed at this speed: the steady state is a glide on idle
         g = trim(am, v, flap_deg=flap_deg, throttle=0.0, h_agl=h_agl)
         note = "; ".join(x for x in (g.note, f"needs no power: glides at {g.gamma_deg:.1f} deg on idle") if x)
-        return Trim(g.v, g.gamma_deg, g.alpha_deg, g.elevator_deg, 0.0, flap_deg, g.cl, g.cd, g.ok, note)
+        return dataclasses.replace(g, throttle=0.0, note=note)
     r0 = (
-        _trim_residual(am, v, third, alpha, de, throttle, df, h_agl)
+        _trim_residual(am, v, third, alpha, de, throttle, df, h_agl, lat_x)
         if free_gamma
-        else _trim_residual(am, v, gamma, alpha, de, third, df, h_agl)
+        else _trim_residual(am, v, gamma, alpha, de, third, df, h_agl, lat_x)
     )
     thr = throttle if free_gamma else third
     gam = third if free_gamma else gamma
@@ -819,13 +1016,18 @@ def trim(
         notes.append("needs negative thrust: descend or slow down")
     if abs(de) > MAX_DEFLECTION:
         notes.append(f"needs {math.degrees(de):.0f} deg of elevator: beyond its travel")
+    phi_t, da_t, dr_t, beta_t = lat_x or (0.0, 0.0, 0.0, 0.0)
+    for name, d in (("aileron", da_t), ("rudder", dr_t)):
+        if abs(d) > MAX_DEFLECTION:
+            notes.append(f"needs {math.degrees(d):.0f} deg of {name} to fly straight: beyond its travel")
     if alpha > am.alpha_stall:
         notes.append("beyond the stall angle")
+    cb = math.cos(beta_t)
     a = aero_forces(
         am,
-        (v * math.cos(alpha), 0.0, v * math.sin(alpha)),
+        (v * math.cos(alpha) * cb, v * math.sin(beta_t), v * math.sin(alpha) * cb),
         (0.0, 0.0, 0.0),
-        {"elevator": de, "flap": df},
+        {"elevator": de, "flap": df, "aileron": da_t, "rudder": dr_t},
         thr,
         h_agl=h_agl,
     )
@@ -840,14 +1042,37 @@ def trim(
         a.cd,
         not notes,
         "; ".join(notes),
+        math.degrees(phi_t),
+        math.degrees(da_t),
+        math.degrees(dr_t),
+        math.degrees(beta_t),
     )
 
 
 def _state(
-    alt: float, v: float, alpha: float, theta: float, psi: float, surf: dict[str, float]
+    alt: float,
+    v: float,
+    alpha: float,
+    theta: float,
+    psi: float,
+    surf: dict[str, float],
+    phi: float = 0.0,
+    beta: float = 0.0,
 ) -> list[float]:
-    q = euler_to_quat(0.0, theta, psi)
-    x = [0.0, 0.0, -alt, v * math.cos(alpha), 0.0, v * math.sin(alpha), *q, 0.0, 0.0, 0.0]
+    q = euler_to_quat(phi, theta, psi)
+    cb = math.cos(beta)
+    x = [
+        0.0,
+        0.0,
+        -alt,
+        v * math.cos(alpha) * cb,
+        v * math.sin(beta),
+        v * math.sin(alpha) * cb,
+        *q,
+        0.0,
+        0.0,
+        0.0,
+    ]
     x += [surf.get(ch, 0.0) for ch in CHANNEL_INDEX]
     return x
 
@@ -1011,14 +1236,12 @@ def simulate(
     v = v or am.v_trim
     near = ground_effect and ground_factors(am, alt_m) is not None
     tr = trim(am, v, flap_deg=flap_deg, h_agl=alt_m if near else None, throttle=0.0 if glide else None)
-    alpha, de, thr0 = (
-        math.radians(tr.alpha_deg),
-        math.radians(tr.elevator_deg),
-        min(1.0, max(0.0, tr.throttle)),
-    )
-    trim_surf = {"elevator": de, "flap": math.radians(flap_deg)}
-    x = _state(alt_m, v, alpha, alpha + math.radians(tr.gamma_deg), 0.0, trim_surf)
-    pilot = autopilot_for(am, v, alpha + math.radians(tr.gamma_deg)) if autopilot else None
+    alpha, thr0 = math.radians(tr.alpha_deg), min(1.0, max(0.0, tr.throttle))
+    trim_surf = tr.surfaces()
+    phi0, beta0 = math.radians(tr.bank_deg), math.radians(tr.beta_deg)
+    theta0 = _pitch_for_path(math.radians(tr.gamma_deg), alpha, phi0, beta0)
+    x = _state(alt_m, v, alpha, theta0, 0.0, trim_surf, phi0, beta0)
+    pilot = autopilot_for(am, v, theta0) if autopilot else None
     inputs = inputs or []
     res = Result(tr)
     if tr.note:
@@ -1163,8 +1386,21 @@ def linearize(am: AeroModel, tr: Trim) -> dict:
     split into longitudinal [u, w, q, theta] and lateral [v, p, r, phi], with their eigenvalues
     classified into the classical modes."""
     a, g = math.radians(tr.alpha_deg), math.radians(tr.gamma_deg)
-    surf = {"elevator": math.radians(tr.elevator_deg), "flap": math.radians(tr.flap_deg)}
-    y0 = [tr.v * math.cos(a), 0.0, tr.v * math.sin(a), 0.0, 0.0, 0.0, 0.0, a + g, 0.0]
+    phi, beta = math.radians(tr.bank_deg), math.radians(tr.beta_deg)
+    surf = tr.surfaces()
+    cb = math.cos(beta)
+    th = _pitch_for_path(g, a, phi, beta)
+    y0 = [
+        tr.v * math.cos(a) * cb,
+        tr.v * math.sin(beta),
+        tr.v * math.sin(a) * cb,
+        0.0,
+        0.0,
+        0.0,
+        phi,
+        th,
+        0.0,
+    ]
     n = len(y0)
     jac = [[0.0] * n for _ in range(n)]
     for j in range(n):
@@ -1287,7 +1523,9 @@ def handling_qualities(am: AeroModel, lin: dict, v: float) -> list[dict]:
 def envelope(am: AeroModel, alt_note: str = "", n: int = 40) -> dict:
     """Level-flight envelope from trims across the speed range: the slowest speed that trims
     below the stall angle, the fastest the power allows (both refined by bisection), the speeds
-    for best endurance (least power) and best range (least drag), and the steepest climb."""
+    for best endurance (least power) and best range (least drag), and the steepest climb.
+    Drag here is the thrust level flight needs, so power effects (the wash's lift and drag,
+    the thrust line) count; with ``power_effects`` off it is the airframe's drag."""
     w = am.mass * G
     v_stall = math.sqrt(2 * w / (am.rho * am.s * max(0.1, am.cl0 + am.cl_alpha * am.alpha_stall)))
     v_hi = max(4.0 * v_stall, 3.0 * am.v_trim)
@@ -1296,7 +1534,7 @@ def envelope(am: AeroModel, alt_note: str = "", n: int = 40) -> dict:
         v = v_stall * 0.95 + (v_hi - v_stall * 0.95) * i / n
         t = trim(am, v)
         thrust_avail = min(am.static_thrust_n, am.thrust_power_w / v)
-        drag = 0.5 * am.rho * v * v * am.s * t.cd
+        drag = t.throttle * thrust_avail  # thrust needed (its tilt with alpha is second order)
         climb = (thrust_avail - drag) * v / w  # m/s, small-angle excess power
         rows.append(
             {
@@ -1459,13 +1697,93 @@ def ground_run(am: AeroModel, v: float) -> dict:
     }
 
 
+def power_off(am: AeroModel) -> AeroModel:
+    """The same aircraft with thrust along x at the CG and no wash or torque (as
+    ``aero_model(..., power_effects=False)``, without building it again)."""
+    return dataclasses.replace(
+        am,
+        discs=(),
+        disc_area=0.0,
+        thrust_dir=(1.0, 0.0, 0.0),
+        shaft_power_w=0.0,
+        prop_omega=0.0,
+        slip=None,
+        asymmetric=False,
+    )
+
+
+def power_run(am: AeroModel, v: float) -> dict | None:
+    """Power effects on the card: the props (where, which way they turn), the jet at cruise and
+    full power, the trim at cruise and in a full-power climb against the same aircraft with the
+    power effects off (what the elevator, aileron and rudder must hold), and how much harder the
+    elevator works at full power. None without props."""
+    if not am.discs:
+        return None
+    off = power_off(am)
+    out: dict = {
+        "props": [
+            {
+                "x_m": round(x, 3),
+                "y_m": round(y, 3),
+                "z_m": round(z, 3),
+                "turns": "right" if h > 0 else "left",
+                "pusher": x < 0.0,
+            }
+            for x, y, z, h in am.discs
+        ],
+        "diameter_m": round(2.0 * math.sqrt(am.disc_area / math.pi), 3),
+        "asymmetric": am.asymmetric,
+    }
+    rows = {}
+    for key, thr in (("cruise", None), ("climb", 1.0)):
+        on, bare = trim(am, v, throttle=thr), trim(off, v, throttle=thr)
+        a = math.radians(on.alpha_deg)
+        vb = (v * math.cos(a), 0.0, v * math.sin(a))
+        thrust = on.throttle * min(am.static_thrust_n, am.thrust_power_w / v)
+        _, _, dv, ws = power_terms(am, vb, on.surfaces(), on.throttle, thrust)
+        rows[key] = {
+            "throttle": round(on.throttle, 3),
+            "gamma_deg": round(on.gamma_deg, 2),
+            "gamma_off_deg": round(bare.gamma_deg, 2),
+            "jet_mps": round(dv, 2),
+            "swirl_mps": round(ws, 2),
+            "alpha_deg": round(on.alpha_deg, 2),
+            "alpha_off_deg": round(bare.alpha_deg, 2),
+            "elevator_deg": round(on.elevator_deg, 2),
+            "elevator_off_deg": round(bare.elevator_deg, 2),
+            "aileron_deg": round(on.aileron_deg, 2),
+            "rudder_deg": round(on.rudder_deg, 2),
+            "beta_deg": round(on.beta_deg, 2),
+            "bank_deg": round(on.bank_deg, 2),
+            "note": on.note,
+        }
+    out.update(rows)
+    tr = trim(am, v)
+    a = math.radians(tr.alpha_deg)
+    vb = (v * math.cos(a), 0.0, v * math.sin(a))
+
+    def pitch_power(thr: float) -> float:
+        up, dn = tr.surfaces(), tr.surfaces()
+        up["elevator"] = up.get("elevator", 0.0) + math.radians(1.0)
+        dn["elevator"] = dn.get("elevator", 0.0) - math.radians(1.0)
+        return (
+            aero_forces(am, vb, (0, 0, 0), up, thr).moment[1]
+            - aero_forces(am, vb, (0, 0, 0), dn, thr).moment[1]
+        )
+
+    idle = pitch_power(0.0)
+    out["elevator_gain"] = round(pitch_power(1.0) / idle, 3) if idle else None
+    return out
+
+
 def flight_test(
     model: Model, alt_m: float = 0.0, v: float | None = None, turbulence: str = "moderate", seed: int = 1
 ) -> dict:
     """The full card: aero model, trim, envelope, linear modes and handling qualities, and the
     standard manoeuvres flown in the nonlinear simulation, hands off (elevator doublet, phugoid,
     aileron and rudder doublets, a stall entry and release), a minute in turbulence with the
-    attitude-hold autopilot on, two discrete gusts, a spin entry and ground effect."""
+    attitude-hold autopilot on, two discrete gusts, a spin entry, ground effect and the
+    props' power effects."""
     am = aero_model(model, alt_m)
     v = v or am.v_trim
     tr = trim(am, v)
@@ -1493,6 +1811,7 @@ def flight_test(
     gusts = [gust_response(am, v, u, alt_m + 150.0) for u in (2.0, 9.14)]
     spin = spin_entry(am, v, alt_m + 300.0)
     near_ground = ground_run(am, v)
+    power = power_run(am, v)
     modes = {k: lin[k] for k in ("short_period", "phugoid", "dutch_roll", "roll", "spiral")}
     return {
         "model": f"{model.codename} rev {model.revision}",
@@ -1508,6 +1827,7 @@ def flight_test(
         "gusts": gusts,
         "spin": spin,
         "ground": near_ground,
+        "power": power,
     }
 
 
@@ -1587,6 +1907,32 @@ def card_lines(card: dict) -> list[str]:
             f"(free air {f['sink_mps']:.2f}), pitch {g['theta_deg']:+.1f} deg "
             f"({f['theta_deg']:+.1f}): {verdict}"
         )
+    pw = card.get("power")
+    if pw:
+        props = ", ".join(
+            f"{'pusher' if p['pusher'] else 'tractor'} turning {p['turns']}"
+            + (f" at y {p['y_m']:+.2f}" if p["y_m"] else "")
+            for p in pw["props"]
+        )
+        lines.append(f"  power effects ({props}, {pw['diameter_m'] * 1000:.0f} mm; against power off)")
+        for key, label in (("cruise", "cruise"), ("climb", "full power")):
+            r = pw[key]
+            lat = (
+                f"  aileron {r['aileron_deg']:+.1f}  rudder {r['rudder_deg']:+.1f}"
+                + (f"  sideslip {r['beta_deg']:+.1f}" if r["beta_deg"] else "")
+                + f"  bank {r['bank_deg']:+.1f}"
+                if pw["asymmetric"]
+                else ""
+            )
+            path = f"  climb {r['gamma_deg']:+.1f} deg ({r['gamma_off_deg']:+.1f})" if key == "climb" else ""
+            lines.append(
+                f"    {label:10} jet +{r['jet_mps']:.1f} m/s, swirl {r['swirl_mps']:.1f}{path}  "
+                f"alpha {r['alpha_deg']:.1f} ({r['alpha_off_deg']:.1f})  "
+                f"elevator {r['elevator_deg']:+.1f} ({r['elevator_off_deg']:+.1f}){lat}"
+                + (f"  ({r['note']})" if r["note"] else "")
+            )
+        if pw.get("elevator_gain"):
+            lines.append(f"    elevator power at full throttle {pw['elevator_gain']:.2f}x idle")
     lines.append("  manoeuvres")
     for k, r in card["runs"].items():
         sm = r["summary"]

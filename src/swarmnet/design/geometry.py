@@ -34,7 +34,7 @@ import struct
 from dataclasses import dataclass, field
 
 from . import airfoils
-from .model import Fuselage, Model, Surface
+from .model import Fuselage, Model, Surface, prop_discs, prop_inches
 
 Vec = tuple[float, float, float]
 
@@ -999,26 +999,6 @@ def _box_for(
 
 
 # ---------------------------------------------------------------------------------- the model
-def _prop_inches(prop: str) -> float | None:
-    """Diameter in inches from a prop name: "9x5", "10x4.7", "2 x 9x5 folding" (the count's
-    "2 x" is spaced, a size is not), "8 x 6 pusher"."""
-    m = re.search(r"(\d+(?:\.\d+)?)x\d", prop or "") or re.search(r"(\d+(?:\.\d+)?)\s*x\s*\d", prop or "")
-    return float(m[1]) if m else None
-
-
-def _motor_count(model: Model) -> int:
-    p = model.propulsion
-    m = re.match(r"\s*(\d+)\s*x\b", p.motor if p else "")
-    return int(m[1]) if m else 1
-
-
-def _motor_x(model: Model) -> float | None:
-    for i in model.mass_items:
-        if re.search(r"motor", i.name, re.I) and not re.search(r"lift|vtol|rotor", i.name, re.I):
-            return i.x
-    return None
-
-
 def _on_wing(w: Surface, s: Surface) -> bool:
     """Whether fin ``s`` stands on the wing (a winglet) rather than on a boom behind it."""
     if s.y > w.semi_span * 1.02:
@@ -1073,24 +1053,17 @@ def build(model: Model) -> list[Part]:
 
     # propulsion
     p = model.propulsion
-    if p is not None:
-        n = _motor_count(model)
-        mx = _motor_x(model)
+    discs = prop_discs(model)
+    if p is not None and discs:
+        n = len(discs)
         each_w = p.max_power_w / n
-        d_in = _prop_inches(p.prop)
-        dia = d_in * 0.0254 if d_in else min(0.35, 0.12 + 0.0006 * each_w)
+        d_in = prop_inches(p.prop) or (p.diameter_m and p.diameter_m / 0.0254)
         can_r, can_l = (0.011 + 0.00002 * each_w), (0.024 + 0.00003 * each_w)
-        if mx is None:
-            mx = (f.x - 0.01) if f else w.x - 0.05
-        pusher = mx > w.x + 0.5 * w.root_chord or "pusher" in (p.prop or "").lower()
-        ys = (
-            [0.0]
-            if n == 1
-            else [0.22 * w.span * (1 if i % 2 == 0 else -1) * (1 + i // 2) / max(1, n // 2) for i in range(n)]
-        )
-        z = body_z if (f and n == 1) else w.z
-        note = "" if n == 1 else "nacelle span station is schematic (the model does not state it)"
-        for i, y in enumerate(ys):
+        for i, disc in enumerate(discs):
+            y, z, dia, pusher = disc.y, disc.z, disc.diameter, disc.pusher
+            note = "" if disc.stated else "nacelle span station is schematic (the model does not state it)"
+            # the motor behind a tractor's disc, ahead of a pusher's (the disc at the stated x)
+            mx = disc.x + (0.012 + can_l / 2) * (-1 if pusher else 1) if p.x is not None else disc.x
             tag = "" if n == 1 else f" {i + 1}"
             a, b = (mx - can_l / 2, y, z), (mx + can_l / 2, y, z)
             parts.append(cylinder(f"motor{tag}", "motor", "propulsion", a, b, can_r, note=note))
@@ -1102,7 +1075,7 @@ def build(model: Model) -> list[Part]:
                         f"nacelle{tag}", "nacelle", "body", (lo, y, z), (hi, y, z), can_r * 1.25, note=note
                     )
                 )
-            xp = b[0] + 0.012 if pusher else a[0] - 0.012
+            xp = disc.x if p.x is not None else (b[0] + 0.012 if pusher else a[0] - 0.012)
             p_in = _prop_pitch_inches(p.prop)
             pitch = p_in * 0.0254 if p_in else 0.55 * dia
             blades, spinner = propeller(
@@ -1110,7 +1083,7 @@ def build(model: Model) -> list[Part]:
                 (xp, y, z),
                 dia,
                 pitch,
-                hand=1 if i % 2 == 0 else -1,
+                hand=disc.hand,
                 blades=3 if re.search(r"3[- ]?blade|tri-?blade", p.prop or "", re.I) else 2,
                 note=f"{dia * 1000:.0f} x {pitch * 1000:.0f} mm, blade angle {{beta}} at 75 % radius"
                 + ("" if d_in else "; size estimated from power")

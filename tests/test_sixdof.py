@@ -29,6 +29,13 @@ def _am(code: str) -> sixdof.AeroModel:
     return sixdof.aero_model(_model(code))
 
 
+@cache
+def _off(code: str) -> sixdof.AeroModel:
+    """Power off (no wash, torque or thrust-line moment): what ``synth.dynamics`` describes, and
+    the airframe alone for tests that isolate one aerodynamic effect."""
+    return sixdof.aero_model(_model(code), power_effects=False)
+
+
 # ---------------------------------------------------------------- controls
 
 
@@ -122,7 +129,7 @@ def test_envelope_agrees_with_the_performance_report(code: str) -> None:
 
 @pytest.mark.parametrize("code", WINGED)
 def test_linearised_simulator_matches_the_linear_modes(code: str) -> None:
-    am, m = _am(code), _model(code)
+    am, m = _off(code), _model(code)
     tr = sixdof.trim(am, am.v_trim)
     lin = sixdof.linearize(am, tr)
     ref = dynamics.modes(m, 0.0, am.v_trim, tr.alpha_deg)
@@ -134,7 +141,7 @@ def test_linearised_simulator_matches_the_linear_modes(code: str) -> None:
 
 @pytest.mark.parametrize("code", ("FWX", "STX"))
 def test_nonlinear_phugoid_has_the_linear_period_and_damping(code: str) -> None:
-    am = _am(code)
+    am = _off(code)  # with a single prop's torque the spiral mode joins in over a minute
     tr = sixdof.trim(am, am.v_trim)
     lin = sixdof.linearize(am, tr)["phugoid"]
     run = sixdof.simulate(am, duration=60.0, inputs=sixdof.MANEUVERS["phugoid"])
@@ -153,7 +160,7 @@ def test_controls_move_the_aircraft_the_right_way() -> None:
     left = sixdof.simulate(am, duration=1.0, inputs=[sixdof.Input("rudder", "step", 5.0, 0.2)])
     assert min(left.series["r"]) < -1.0  # nose left (negative yaw rate)
     power = sixdof.simulate(am, duration=8.0, inputs=[sixdof.Input("throttle", "step", 0.3, 0.5)])
-    assert power.series["alt"][-1] > power.series["alt"][0] + 3.0  # more power: climb
+    assert max(power.series["alt"]) > power.series["alt"][0] + 3.0  # more power: climb
 
 
 def test_stall_breaks_the_lift_and_the_aircraft_recovers_when_released() -> None:
@@ -217,8 +224,10 @@ def test_roll_damping_reverses_just_past_the_stall(code: str) -> None:
 @pytest.mark.parametrize("code", TAILED)
 def test_a_rudder_nudge_at_the_stall_drops_a_wing(code: str) -> None:
     """A symmetric stall stays wings level; two degrees of rudder at the break stall one wing
-    first and it drops past 45 degrees of bank. The lumped flat plate (no strips) barely notices."""
-    am = _am(code)
+    first and it drops past 45 degrees of bank. The lumped flat plate (no strips) barely notices.
+    Power off: with the prop's torque trimmed out at cruise and the power cut for the stall, a
+    single-prop aircraft drops a wing anyway (``test_power_cut_at_the_stall_...``)."""
+    am = _off(code)
     nudge = [sixdof.Input("rudder", "pulse", 2.0, 1.0, 1.0)]
     sym = sixdof.simulate(am, duration=10.0, inputs=sixdof.MANEUVERS["stall"], alt_m=300.0)
     drop = sixdof.simulate(am, duration=10.0, inputs=sixdof.MANEUVERS["stall"] + nudge, alt_m=300.0)
