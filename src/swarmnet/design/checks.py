@@ -119,6 +119,16 @@ def check_model(m: Model) -> list[Finding]:
         missing = [s for s in reqs[ext] if s not in have]
         if missing:
             add("error", f"extension {ext!r} needs {', '.join(missing)}, which no component provides")
+    if m.gear:
+        from .gear import checks as gear_checks
+
+        try:
+            g = gear_checks(m)
+        except (ValueError, ZeroDivisionError) as e:
+            add("error", f"landing gear: {e}")
+        else:
+            for level, text in g["findings"] if g else ():
+                add(level, f"landing gear: {text}")
     return out
 
 

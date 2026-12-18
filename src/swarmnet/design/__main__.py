@@ -14,6 +14,8 @@
     python -m swarmnet.design fly FWX --maneuver aileron-doublet --turbulence light
                                                  # 6-DOF nonlinear flight from trim (sixdof.py)
     python -m swarmnet.design flighttest FWX     # envelope, modes, handling qualities, manoeuvres
+    python -m swarmnet.design gear STX --layout tricycle
+                                                 # lay out landing gear (or check the one it has)
     python -m swarmnet.design synth --family flying_wing --payload 0.5 --endurance 60
                                                  # optimal airframe for a mission (synth --help)
 
@@ -60,6 +62,45 @@ def _model_json(m: Model) -> dict:
     d["extension_needs"] = {e: list(reqs.get(e, ())) for e in m.extensions}
     d["findings"] = [dataclasses.asdict(f) for f in check_model(m)]
     return d
+
+
+def _gear(a: argparse.Namespace, fleet: Fleet, out) -> int:
+    """Check a model's landing gear, or (``--layout``) lay out a new one: the checks of the
+    result and, with ``--json``, the revision text with its ``[[gear]]`` replaced."""
+    from . import gear
+
+    if a.stdin:
+        text = sys.stdin.read()
+    else:
+        if not a.name or a.name not in fleet.models:
+            raise SystemExit(f"unknown model {a.name!r}")
+        found = fleet.revision(a.name, a.rev) if a.rev else fleet.latest(a.name)
+        if found is None:
+            raise SystemExit(f"{a.name} has no revision {a.rev}")
+        text = Path(found.path).read_text()
+    try:
+        m = model_from_toml(text)
+    except (ValueError, tomllib.TOMLDecodeError) as e:
+        raise SystemExit(f"model: {e}") from None
+    d: dict = {"layout": a.layout}
+    if a.layout:
+        try:
+            g = () if a.layout == "none" else gear.layout(m, a.layout)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
+        text = gear.replace_gear(text, g)
+        m = dataclasses.replace(m, gear=g)
+        d["toml"] = text
+    c = gear.checks(m)
+    d["gear"] = [dataclasses.asdict(g) for g in m.gear]
+    d["checks"] = c
+    lines = [f"{m.codename} rev {m.revision} landing gear" + (f" (laid out: {a.layout})" if a.layout else "")]
+    lines += gear.summary_lines(c)
+    d["lines"] = lines[:]
+    if a.layout and m.gear:
+        lines += ["", gear.gear_toml(m.gear)]
+    out(d, lines)
+    return 0
 
 
 def _mesh(m: Model, a: argparse.Namespace) -> int:
@@ -110,6 +151,11 @@ def _mesh(m: Model, a: argparse.Namespace) -> int:
                     "trim_v": r["trim"]["v"],
                     "warnings": r["warnings"],
                 }
+                if m.gear:
+                    from . import gear
+
+                    d["analysis"]["gear"] = gear.checks(m)
+                    d["analysis"]["gear_cda_m2"] = m.gear_cda_m2
             except (ValueError, ZeroDivisionError) as e:
                 d["analysis"] = {"error": str(e)}
         d["mass_kg"] = m.mass_kg
@@ -331,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
             "dat",
             "fly",
             "flighttest",
+            "gear",
         ),
     )
     ap.add_argument("name", nargs="?", help="model code name, unit tail number, or (dat) the .dat file")
@@ -397,6 +444,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--autopilot", action="store_true", help="fly: attitude hold on")
     ap.add_argument("--flap", type=float, default=0.0, help="fly: flap deflection, degrees")
     ap.add_argument("--every", type=float, default=0.05, help="fly --json: log interval, s")
+    ap.add_argument(
+        "--layout",
+        choices=("tricycle", "taildragger", "none"),
+        help="gear: lay out a new landing gear (none: remove it); without, check the gear it has",
+    )
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "synth":
         from .synth.cli import main as synth_main
@@ -512,6 +564,8 @@ def main(argv: list[str] | None = None) -> int:
         b = bal.balance(m, a.target)
         out(b, bal.summary_lines(b))
         return 0
+    if a.command == "gear":
+        return _gear(a, fleet, out)
     if a.command == "show":
         m = pick()
         d = _model_json(m)

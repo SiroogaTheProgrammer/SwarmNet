@@ -53,6 +53,9 @@ public:
     QString label() const { return label_; }
     bool edited() const { return dirty_; }
     QString displayName() const;  // "FWX rev 2", "FWX rev 2 · edited", "synthesis #1 · unsaved"
+    // Lay out landing gear (tricycle, taildragger or none) on model `code` (empty: the one
+    // on screen, edits kept); opens it first when another is shown. Unsaved until Save.
+    void layoutGearFor(const QString &code, const QString &kind, int revision = 0);
     // In the workbench the shared aircraft bar picks the model; hide this page's own picker.
     void setPickerVisible(bool on);
 
@@ -75,8 +78,18 @@ private:
     void exportAs(const QString &kind);
     void setDirty(bool on);
     QString patched() const;
+    // Swap the [[gear]] for a laid-out one (`gear --stdin --layout KIND`): kind tricycle,
+    // taildragger or none. The edits made so far are kept; Reset brings back pristine_.
+    void layoutGear(const QString &kind);
+    // A new working text (edits folded in): rebuild the editors from it and re-mesh.
+    void adoptText(const QString &toml, bool dirty, bool showGear = false);
+    QString pendingGear_;  // laid out once the requested model has loaded
+    bool opening_ = false;  // open() asked for a model whose text has not come back yet
+    class QScrollArea *editorScroll_ = nullptr;
+    QPointer<QWidget> gearSection_;  // the editors' landing-gear heading
 
     QString fleetDir_, code_, label_, original_;
+    QString pristine_;  // the text as opened, before any layout
     int revision_ = 0;
     QJsonObject mesh_;
     QHash<QString, double> shownDefl_;  // the surface angles on screen now (for easing)
@@ -97,6 +110,7 @@ private:
         QComboBox *combo = nullptr;
         double initial = 0;
         QString initialText;
+        double scale = 1;  // shown = stored x scale (a wheel in mm, stored in m)
     };
     QVector<Edit> edits_;
     int request_ = 0;

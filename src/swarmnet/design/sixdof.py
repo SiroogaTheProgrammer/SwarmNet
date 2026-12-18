@@ -2184,6 +2184,7 @@ DEROTATE_RATE = math.radians(4.0)  # rad/s: the nose lowered onto its wheel afte
 TAIL_MARGIN = math.radians(2.0)  # the touchdown attitude stays this far under a tail strike
 FLARE_SINK = 0.15  # m/s: the sink rate the flare closes on at the ground (it does touch down)
 FLARE_GAIN = 0.15  # rad of pitch per m/s of sink above the flare's commanded sink
+NOSE_OVER_MARGIN = 0.5  # a tail-dragger brakes to this fraction of its nose-over deceleration
 FLARE_HOLD = 0.4  # the flare's attitude floor reaches the touchdown attitude this far up, x its height
 NOSE_UP = math.radians(3.0)  # a tricycle touches down at least this far nose-up of its attitude at rest
 
@@ -2243,6 +2244,8 @@ class LandingPilot:
     theta_hold: float  # the least attitude at touchdown: the mains first, or three-point
     flare_m: float  # wheel height where the flare starts
     hold_at: float = FLARE_HOLD  # the floor reaches theta_hold this far up, x flare_m (tail-dragger: 0)
+    brake_max: float = 1.0  # a tail-dragger brakes gently or it noses over
+    tail_down: bool = False  # a tail-dragger: stick fully back on the ground, the tail pinned
     phase: str = "glide"
     target: float = 0.0
     t_phase: float = 0.0
@@ -2288,7 +2291,9 @@ class LandingPilot:
             "rudder": self.trim.get("rudder", 0.0) + STEER_KPSI * psi + STEER_KR * r,
         }
         if self.phase == "ground":
-            out["brake"] = 1.0
+            out["brake"] = self.brake_max
+            if self.tail_down:
+                out["elevator"] = -MAX_DEFLECTION
         return out
 
 
@@ -2311,9 +2316,37 @@ def landing_pilot(am: AeroModel, v: float, theta_glide: float, trim_surf: dict[s
     # a tricycle holds its nose up early; a tail-dragger reaches three-point only at the ground
     # (sooner, it balloons and stalls in from the hold-off)
     hold_at = 0.0 if tail_down else FLARE_HOLD
+    brake = 1.0
+    if tail_down:
+        # the brakes' deceleration b GEAR_BRAKE g tips it over the mains past tan(phi) g, phi the
+        # CG's angle behind them from the vertical: brake to NOSE_OVER_MARGIN of that
+        brake = max(0.0, min(1.0, NOSE_OVER_MARGIN * cg_behind_mains(am) / GEAR_BRAKE))
     return LandingPilot(
-        theta_glide, td, theta_rest, dict(trim_surf), gains, v, stall_speed(am), sink, hold, flare, hold_at
+        theta_glide,
+        td,
+        theta_rest,
+        dict(trim_surf),
+        gains,
+        v,
+        stall_speed(am),
+        sink,
+        hold,
+        flare,
+        hold_at,
+        brake_max=brake,
+        tail_down=tail_down,
     )
+
+
+def cg_behind_mains(am: AeroModel) -> float:
+    """tan of the CG's angle behind the braked (else foremost) wheels' contact, from the
+    vertical, standing at rest: the deceleration (in g) at which it noses over on them."""
+    x = rest_state(am)
+    rm = _rot(*x[6:10])
+    mains = [w for w in am.wheels if w.brake] or [max(am.wheels, key=lambda w: w.x)]
+    n = sum(sum(rm[0][j] * p for j, p in enumerate((w.x, w.y, w.z + w.radius))) for w in mains) / len(mains)
+    d = sum(sum(rm[2][j] * p for j, p in enumerate((w.x, w.y, w.z + w.radius))) for w in mains) / len(mains)
+    return n / d if d > 0 else 0.0
 
 
 def rest_state(am: AeroModel) -> list[float]:
