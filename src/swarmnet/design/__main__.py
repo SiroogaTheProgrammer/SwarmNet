@@ -242,10 +242,15 @@ def _fly(a: argparse.Namespace, m: Model, out) -> int:
     am = sixdof.aero_model(m, a.alt)
     names = [x.strip() for x in a.maneuver.split(",")]
     glide = "landing" in names
+    takeoff = "takeoff" in names
+    if takeoff and not am.wheels:
+        raise SystemExit(
+            f"{m.codename} rev {m.revision} has no landing gear ([[gear]]): it cannot take off a runway"
+        )
     spin = any("spin" in x for x in names)  # a spin loses some 20 m a second
     height = a.height if a.height is not None else sixdof.GLIDE_START_M if glide else 800.0 if spin else 150.0
     if a.duration is None:
-        a.duration = sixdof.DEVELOPED_RUN_S if "developed-spin" in names else 20.0
+        a.duration = sixdof.DEVELOPED_RUN_S if "developed-spin" in names else 40.0 if takeoff else 20.0
     res = sixdof.simulate(
         am,
         a.speed,
@@ -258,13 +263,23 @@ def _fly(a: argparse.Namespace, m: Model, out) -> int:
         flap_deg=a.flap,
         autopilot=a.autopilot,
         log_every=a.every,
+        land=glide,
+        takeoff=takeoff,
     )
     d = res.to_dict()
     d["model"] = f"{m.codename} rev {m.revision}"
     t, sm = res.trim, res.summary()
     lines = [
         f"{m.codename} rev {m.revision}: {a.maneuver}, {a.duration:.0f} s, turbulence {a.turbulence}"
-        + (", attitude hold" if a.autopilot else ", hands off"),
+        + (
+            ", the take-off pilot"
+            if takeoff
+            else ", the landing pilot"
+            if glide and am.wheels
+            else ", attitude hold"
+            if a.autopilot
+            else ", hands off"
+        ),
         f"  trim  {t.v:.1f} m/s  alpha {t.alpha_deg:+.2f} deg  elevator {t.elevator_deg:+.2f} deg"
         f"  throttle {t.throttle:.0%}  path {t.gamma_deg:+.1f} deg" + (f"  ({t.note})" if t.note else ""),
         f"  speed {sm['min_v']:.1f}-{sm['max_v']:.1f} m/s   alpha max {sm['max_alpha_deg']:.1f} deg"
@@ -279,12 +294,16 @@ def _fly(a: argparse.Namespace, m: Model, out) -> int:
             f"{td['sink_mps']:.2f} m/s, pitch {td['pitch_deg']:+.1f} deg, bank {td['bank_deg']:+.1f} deg"
         )
         lines.append(
-            f"  belly landing: peak {td['peak_g']:.1f} g, slid {td['slide_m']:.1f} m, heading "
+            f"  {'roll-out' if am.wheels else 'belly landing'}: peak {td['peak_g']:.1f} g, "
+            f"{'rolled' if am.wheels else 'slid'} {td['slide_m']:.1f} m, heading "
             f"{td['heading_change_deg']:+.0f} deg"
             + (", PROP STRIKE" if td["prop_strike"] else "")
             + (", at rest" if td["at_rest"] else ", still moving")
             + (f", ended {td['final_bank_deg']:+.0f} deg bank" if abs(td["final_bank_deg"]) > 30 else "")
         )
+    to = res.takeoff
+    if to:
+        lines += sixdof.takeoff_lines(to)
     d["lines"] = lines
     out(d, lines)
     return 0

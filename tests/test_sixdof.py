@@ -322,7 +322,9 @@ def test_no_rudder_no_spin() -> None:
 
 
 def test_attitude_hold_rides_out_turbulence_the_bare_airframe_does_not() -> None:
-    am = _am("FWX")  # spiral unstable
+    # FWX rev 2, spiral unstable; rev 3's landing gear hangs mass under the CG and slows the
+    # spiral (on this seed it drifts only 14 deg; 25 to 40 on the next three)
+    am = sixdof.aero_model(Fleet.load(FLEET).revision("FWX", 2))
     held = sixdof.simulate(am, duration=40.0, turbulence="moderate", seed=4, autopilot=True)
     free = sixdof.simulate(am, duration=40.0, turbulence="moderate", seed=4)
     assert max(abs(x) for x in held.series["phi"]) < 5.0

@@ -7,6 +7,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -36,11 +37,34 @@ const struct { const char *key, *label, *tip; double seconds; } kManeuvers[] = {
     {"rudder-doublet", QT_TR_NOOP("Rudder doublet"), QT_TR_NOOP("Dutch roll: yaw and roll oscillation after a rudder kick"), 12},
     {"throttle-step", QT_TR_NOOP("Throttle step"), QT_TR_NOOP("20 % more power: the aircraft climbs through a phugoid"), 30},
     {"stall", QT_TR_NOOP("Stall and release"), QT_TR_NOOP("Power off, full up elevator for 4 s, then let go: the lift break and the recovery"), 20},
-    {"landing", QT_TR_NOOP("Glide to land"), QT_TR_NOOP("From the steady power-off glide at 8 m, hands off to the ground and the belly slide: ground effect cushions the touchdown or drops the nose"), 20},
+    {"landing", QT_TR_NOOP("Glide to land"), QT_TR_NOOP("From the steady power-off glide at 8 m to the ground. With landing gear the landing pilot flares onto the main wheels and brakes; without, hands off to the belly slide (ground effect cushions the touchdown or drops the nose)"), 20},
+    {"takeoff", QT_TR_NOOP("Take-off"), QT_TR_NOOP("Needs landing gear. From rest, full power, nose held down to rotation at 1.1× stall speed, lift-off and the climb over a 15 m obstacle"), 40},
     {"spin", QT_TR_NOOP("Spin entry"), QT_TR_NOOP("Power off, full up elevator and full rudder for 4 s, then let go: wing drop, an incipient spin and the hands-off recovery"), 15},
     {"developed-spin", QT_TR_NOOP("Developed spin"), QT_TR_NOOP("Pro-spin held 10 s until the spin settles, then the standard recovery: full opposite rudder, stick forward"), 24},
     {"none", QT_TR_NOOP("Hands off"), QT_TR_NOOP("Trimmed and left alone (add turbulence to see the gust response)"), 30},
 };
+
+bool isWheel(const QString &part) {
+    return part.contains(QStringLiteral("gear")) || part.contains(QStringLiteral("wheel"));
+}
+
+// a take-off run's result (sixdof._takeoff) as one line
+QString takeoffText(const QJsonObject &to) {
+    if (!to.value(QStringLiteral("cleared")).toBool() && !to.value(QStringLiteral("liftoff_s")).isDouble())
+        return QCoreApplication::translate("FlightBench", "Take-off: does not lift off");
+    QString s = QCoreApplication::translate("FlightBench", "Take-off: rotate at %1 m/s after %2 m · lift-off at %3 m/s after %4 m")
+                    .arg(QString::number(to.value(QStringLiteral("v_r")).toDouble(), 'f', 1), QString::number(to.value(QStringLiteral("rotate_at_m")).toDouble(), 'f', 1),
+                         QString::number(to.value(QStringLiteral("liftoff_mps")).toDouble(), 'f', 1), QString::number(to.value(QStringLiteral("ground_roll_m")).toDouble(), 'f', 1));
+    if (to.value(QStringLiteral("cleared")).toBool())
+        s += QCoreApplication::translate("FlightBench", " · %1 m up after %2 m (%3 s) · climbing %4 m/s")
+                 .arg(QString::number(to.value(QStringLiteral("obstacle_m")).toDouble(), 'f', 0), QString::number(to.value(QStringLiteral("distance_m")).toDouble(), 'f', 1),
+                      QString::number(to.value(QStringLiteral("time_s")).toDouble(), 'f', 1), QString::number(to.value(QStringLiteral("climb_mps")).toDouble(), 'f', 1));
+    else
+        s += QCoreApplication::translate("FlightBench", " · does not clear %1 m").arg(QString::number(to.value(QStringLiteral("obstacle_m")).toDouble(), 'f', 0));
+    if (to.value(QStringLiteral("tail_strike")).toBool()) s += QCoreApplication::translate("FlightBench", " · TAIL STRIKE");
+    if (to.value(QStringLiteral("prop_strike")).toBool()) s += QCoreApplication::translate("FlightBench", " · PROP STRIKE");
+    return s;
+}
 
 QTextBrowser *infoBox() {
     auto *t = new QTextBrowser;
@@ -161,7 +185,8 @@ FlightBench::FlightBench(QWidget *parent) : QWidget(parent) {
                                 "swirl over the wing and tail) need trimming out, and the blades add their normal force, P-factor "
                                 "and gyroscopic moment; the fins stall in strips and the fuselage's "
                                 "cross-flow damps a spin, so a held spin settles; a stalled tailplane's wake blankets the fin. "
-                                "Not predicted: a flat spin. Not modelled: wheels (it belly-lands on its 3D model's skin)."));
+                                "Landing gear rolls, brakes and steers on sprung tyres; without it the airframe belly-lands on its 3D model's skin. "
+                                "Not predicted: a flat spin."));
     about->setObjectName(QStringLiteral("dim"));
     about->setWordWrap(true);
     left->body()->addStretch();
@@ -325,12 +350,18 @@ void FlightBench::showRun(const QJsonObject &run) {
     const QString note = trim.value(QStringLiteral("note")).toString();
     if (!note.isEmpty()) text += QStringLiteral("\n") + tr("Trim: %1").arg(note);
     for (const QJsonValue &e : run.value(QStringLiteral("events")).toArray()) text += QStringLiteral("\n") + e.toString();
+    const QJsonObject to = run.value(QStringLiteral("takeoff")).toObject();
+    if (!to.isEmpty())
+        text += QStringLiteral("\n") + takeoffText(to);
     const QJsonObject td = run.value(QStringLiteral("touchdown")).toObject();
-    if (!td.isEmpty())
-        text += QStringLiteral("\n") + tr("Belly landing: %1 m/s, sinking %2 m/s · peak %3 g · slid %4 m%5")
-                                         .arg(num(td.value(QStringLiteral("airspeed")).toDouble(), 1), num(td.value(QStringLiteral("sink_mps")).toDouble()),
-                                              num(td.value(QStringLiteral("peak_g")).toDouble(), 1), num(td.value(QStringLiteral("slide_m")).toDouble(), 1),
-                                              td.value(QStringLiteral("prop_strike")).toBool() ? tr(" · prop strike") : QString());
+    if (!td.isEmpty()) {
+        bool wheels = false;
+        for (const QJsonValue &p : td.value(QStringLiteral("first")).toArray()) wheels |= isWheel(p.toString());
+        text += QStringLiteral("\n") + (wheels ? tr("Landing: %1 m/s, sinking %2 m/s · peak %3 g · rolled %4 m%5") : tr("Belly landing: %1 m/s, sinking %2 m/s · peak %3 g · slid %4 m%5"))
+                                             .arg(num(td.value(QStringLiteral("airspeed")).toDouble(), 1), num(td.value(QStringLiteral("sink_mps")).toDouble()),
+                                                  num(td.value(QStringLiteral("peak_g")).toDouble(), 1), num(td.value(QStringLiteral("slide_m")).toDouble(), 1),
+                                                  td.value(QStringLiteral("prop_strike")).toBool() ? tr(" · prop strike") : QString());
+    }
     setBusy(false, text);
     emit finished(text.section(QLatin1Char('\n'), 0, 0));
     emit runShown();
@@ -481,18 +512,51 @@ void FlightBench::showCard(const QJsonObject &c) {
                      noseDrops ? tr(" · nose drops: hold the flare") : QString()),
             noseDrops ? QStringLiteral("warn") : QString());
         const QJsonObject td = g.value(QStringLiteral("touchdown")).toObject();
+        const bool wheels = gd.value(QStringLiteral("wheels")).toBool();
         if (!td.isEmpty()) {
             QStringList first;
             for (const QJsonValue &p : td.value(QStringLiteral("first")).toArray()) first << p.toString();
             const bool strike = td.value(QStringLiteral("prop_strike")).toBool();
-            row(tr("belly landing"), tr("on the %1 · peak %2 g · slides %3 m on grass · heading %4°%5")
+            row(wheels ? tr("hands-off touchdown") : tr("belly landing"),
+                (wheels ? tr("on the %1 · peak %2 g · rolls %3 m unbraked · heading %4°%5") : tr("on the %1 · peak %2 g · slides %3 m on grass · heading %4°%5"))
                                          .arg(first.join(tr(" and ")), num(td.value(QStringLiteral("peak_g")).toDouble(), 1),
                                               num(td.value(QStringLiteral("slide_m")).toDouble(), 0), num(td.value(QStringLiteral("heading_change_deg")).toDouble(), 0),
                                               strike ? tr(" · the prop strikes: fold it or carry spares") : QString()),
                 strike ? QStringLiteral("warn") : QString());
         }
         h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("From the vortex lattice with its image in the ground (Wieselsberger's induced-drag factor, checked). Elevator negative is trailing edge up. "
-                                                                    "The airframe meets the ground at the outermost points of its 3D model, each a spring with sliding friction; the prop disc's rim only reports a strike. No wheels."));
+                                                                    "The airframe meets the ground at the outermost points of its 3D model, each a spring with sliding friction; the prop disc's rim only reports a strike.")
+                                                                     + (wheels ? QString() : tr(" No landing gear: add [[gear]] to the revision to roll on wheels.")));
+    }
+    const QJsonObject rw = c.value(QStringLiteral("runway")).toObject();
+    if (!rw.isEmpty()) {
+        h += QStringLiteral("<h3>%1</h3><table>").arg(tr("RUNWAY · ON THE LANDING GEAR"));
+        const QJsonObject to = rw.value(QStringLiteral("takeoff")).toObject();
+        if (!to.isEmpty()) {
+            row(tr("speeds"), tr("stall %1 · rotate %2 · climb-out %3 m/s")
+                                  .arg(num(to.value(QStringLiteral("v_stall")).toDouble(), 1), num(to.value(QStringLiteral("v_r")).toDouble(), 1),
+                                       num(to.value(QStringLiteral("v2")).toDouble(), 1)));
+            const bool cleared = to.value(QStringLiteral("cleared")).toBool();
+            const bool strike = to.value(QStringLiteral("tail_strike")).toBool() || to.value(QStringLiteral("prop_strike")).toBool();
+            row(tr("take-off"), takeoffText(to), !cleared || strike ? QStringLiteral("bad") : QString());
+        }
+        const QJsonObject ld = rw.value(QStringLiteral("landing")).toObject();
+        if (!ld.isEmpty()) {
+            QStringList first;
+            for (const QJsonValue &p : ld.value(QStringLiteral("first")).toArray()) first << p.toString();
+            const bool strike = ld.value(QStringLiteral("prop_strike")).toBool();
+            const double g = ld.value(QStringLiteral("peak_g")).toDouble();
+            row(tr("landing"), tr("flared onto the %1 at %2 m/s, sinking %3 m/s · peak %4 g · braked to a stop in %5 m%6")
+                                   .arg(first.join(tr(" and ")), num(ld.value(QStringLiteral("airspeed")).toDouble(), 1), num(ld.value(QStringLiteral("sink_mps")).toDouble()),
+                                        num(g, 1), num(ld.value(QStringLiteral("slide_m")).toDouble(), 0), strike ? tr(" · the prop strikes") : QString()),
+                strike || g > 3.0 ? QStringLiteral("warn") : QString());
+        }
+        row(tr("tail strike"), tr("at %1° nose-up on the main wheels").arg(num(rw.value(QStringLiteral("tail_clearance_deg")).toDouble(), 0)));
+        h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("Each wheel is a spring and damper carrying its share of the weight; it rolls against rolling friction (%1 on grass), "
+                                                                    "brakes on the braked wheels (%2), and its tyre's side force grows with the slip angle. "
+                                                                    "The take-off and landing pilots hold the nose down to rotation, then the climb attitude; "
+                                                                    "the landing flares onto the main wheels.")
+                                                                     .arg(num(rw.value(QStringLiteral("rolling")).toDouble()), num(rw.value(QStringLiteral("braked")).toDouble())));
     }
     const QJsonObject pw = c.value(QStringLiteral("power")).toObject();
     if (!pw.isEmpty()) {

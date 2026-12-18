@@ -523,6 +523,7 @@ QColor Viewer3D::colorOf(const Part &p) const {
         return QColor(0x3A, 0x3F, 0x45);  // blades: dark composite
     }
     if (p.kind == QStringLiteral("control")) return QColor(0xB4, 0xBE, 0xC6);
+    if (p.kind == QStringLiteral("gear")) return QColor(0x2F, 0x33, 0x38);  // tyres and steel struts
     if (p.group == QStringLiteral("body")) return QColor(0xA9, 0xB1, 0xB8);
     return QColor(0xC9, 0xCF, 0xD4);
 }

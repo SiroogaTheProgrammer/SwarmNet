@@ -34,7 +34,7 @@ import struct
 from dataclasses import dataclass, field
 
 from . import airfoils
-from .model import Fuselage, Model, Surface, prop_discs, prop_inches
+from .model import GEAR_STRUT_DIA, GEAR_WHEEL_WIDTH, Fuselage, Model, Surface, prop_discs, prop_inches
 
 Vec = tuple[float, float, float]
 
@@ -47,7 +47,7 @@ DENSITY = {"battery": 2000.0, "payload": 600.0, "avionics": 800.0, "mass": 1000.
 # mass items that are structure already drawn as surfaces or bodies
 STRUCTURE = re.compile(
     r"wing|tail|stab|fin|fuselage|body|boom|skin|spar|nacelle|motor|prop|spinner|servo|winglet|canard|pod|"
-    r"tube|rib|glue|paint|wiring|cable",
+    r"tube|rib|glue|paint|wiring|cable|gear|wheel",
     re.I,
 )
 PAYLOAD = re.compile(r"payload|camera|gimbal|sensor|lidar|thermal", re.I)
@@ -1125,6 +1125,8 @@ def build(model: Model) -> list[Part]:
                 blades.kind = "rotor"
                 parts += [blades, spinner]
 
+    parts += gear_parts(model, body_w if f else 0.0, body_z if f else w.z)
+
     # internals: battery, payload, avionics
     t_root = section(w.airfoil).thickness * w.root_chord
     inner_z = body_z if f else w.z + 0.04 * w.root_chord
@@ -1178,6 +1180,49 @@ def build(model: Model) -> list[Part]:
                     "fairing"
                 )
     return parts + inside
+
+
+def gear_parts(model: Model, body_w: float, attach_z: float) -> list[Part]:
+    """Each ``[[gear]]`` leg: its wheel (a pair: both), and a strut from the axle up into the
+    fuselage (a main-gear pair leans in to it) or, with no fuselage, straight up to the wing."""
+    out: list[Part] = []
+    for i, g in enumerate(model.gear):
+        name = g.name or f"gear {i + 1}"
+        r = g.wheel_m / 2
+        half = GEAR_WHEEL_WIDTH * g.wheel_m / 2
+        strut_r = max(0.0015, GEAR_STRUT_DIA / 2 * g.wheel_m)
+        for side, label in ((1, "right"), (-1, "left")) if g.y > 0 else ((1, ""),):
+            tag = f" ({label})" if label else ""
+            y = side * g.y
+            out.append(
+                cylinder(
+                    f"{name} wheel{tag}",
+                    "gear",
+                    "body",
+                    (g.x, y - half, g.z),
+                    (g.x, y + half, g.z),
+                    r,
+                    n=20,
+                    note=f"{g.wheel_m * 1000:.0f} mm wheel"
+                    + (", braked" if g.brake else "")
+                    + (f", steers {g.steer_deg:.0f} deg" if g.steer_deg else ""),
+                )
+            )
+            # the strut meets the wheel at its inboard face (a pair) or its hub
+            hub_y = y - side * half if g.y > 0 else y
+            top_y = side * min(abs(y), 0.3 * body_w) if body_w > 0 else y
+            if attach_z - g.z > r:
+                out.append(
+                    cylinder(
+                        f"{name} strut{tag}",
+                        "gear",
+                        "body",
+                        (g.x, hub_y, g.z),
+                        (g.x, top_y, attach_z),
+                        strut_r,
+                    )
+                )
+    return out
 
 
 def _outside(body: Part, box_: Part) -> float:

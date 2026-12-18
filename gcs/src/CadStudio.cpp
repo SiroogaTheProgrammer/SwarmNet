@@ -768,10 +768,15 @@ void CadStudio::replayFrame() {
     const double yaw = psi.size() > i ? psi[f < 0.5 ? i : std::min(i + 1, psi.size() - 1)].toDouble() - psi0 : 0.0;
     const double phi = val("phi"), theta = val("theta");
     const QQuaternion q = flightpose::bodyToEarth(yaw, theta, phi);
-    // height: on the floor grid at rest, up to a metre above it in the air
+    // height: on the floor grid at rest (where a landing ends, or a take-off starts), up to a
+    // metre above it in the air
     const QJsonArray alt = s.value(QStringLiteral("alt")).toArray();
     const QJsonObject td = replay_.value(QStringLiteral("touchdown")).toObject();
-    const double ground = td.isEmpty() || alt.isEmpty() ? val("alt") - 1.0 : alt.last().toDouble();
+    const bool takeoff = !replay_.value(QStringLiteral("takeoff")).toObject().isEmpty();
+    const double ground = alt.isEmpty() ? val("alt") - 1.0
+                          : takeoff     ? alt.first().toDouble()
+                          : td.isEmpty() ? val("alt") - 1.0
+                                         : alt.last().toDouble();
     const float lift = float(std::clamp(val("alt") - ground, 0.0, 1.0));
     const QJsonArray cg = mesh_.value(QStringLiteral("markers")).toObject().value(QStringLiteral("cg")).toArray();
     const QVector3D pivot = cg.size() == 3 ? QVector3D(float(cg[0].toDouble()), float(cg[1].toDouble()), float(cg[2].toDouble())) : QVector3D();

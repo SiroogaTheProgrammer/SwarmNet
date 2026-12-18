@@ -158,6 +158,53 @@ class LiftRotors:
     motor_efficiency: float = 0.85
 
 
+# landing gear as drawn and as drag (Gear.cda_m2): tyre width and strut diameter as fractions
+# of the wheel's diameter; an unfaired tyre's CD on its frontal area (Hoerner 13: 0.25 for a
+# low-pressure tyre), a round strut's on its (subcritical cylinder, Re 1e3..1e5)
+GEAR_WHEEL_WIDTH = 0.35
+GEAR_STRUT_DIA = 0.1
+GEAR_WHEEL_CD = 0.25
+GEAR_STRUT_CD = 1.2
+
+
+@dataclass(frozen=True)
+class Gear:
+    """A landing-gear leg ending in a wheel. ``y`` > 0 is a pair at +-y (the main gear of a
+    tricycle or a tail-dragger); on the centreline it is one wheel (a nose or tail wheel). The
+    flight model rolls, brakes and steers on it (``sixdof.gear_forces``); the 3D model draws
+    the wheel and a strut up to the fuselage or wing."""
+
+    x: float  # axle station, model axes (x aft, y right, z up), m
+    z: float  # axle height, model axes: below the fuselage's axis, so negative, m
+    y: float = 0.0
+    name: str = ""
+    wheel_m: float = 0.06  # wheel (tyre) diameter
+    steer_deg: float = 0.0  # turns this far with full rudder (nose or tail wheel); 0: fixed
+    brake: bool = False
+    kg: float = 0.0  # the leg (a pair: both legs), wheels included
+
+    @property
+    def wheels(self) -> int:
+        return 2 if self.y > 0 else 1
+
+    def strut_m(self, body_w: float = 0.0, attach_z: float = 0.0) -> float:
+        """Exposed length of each leg's strut as the 3D model draws it: from the wheel up to
+        the bottom of a round fuselage ``body_w`` wide on the axis at ``attach_z`` (with no
+        fuselage: up to the wing at ``attach_z``), leaning in to 0.3 of its width for a pair."""
+        up = max(0.0, attach_z - body_w / 2 - self.z - self.wheel_m / 2)
+        across = max(0.0, self.y - 0.3 * body_w) if self.y > 0 and body_w > 0 else 0.0
+        return math.hypot(up, across)
+
+    def cda_m2(self, body_w: float = 0.0, attach_z: float = 0.0) -> float:
+        """Drag area of the leg (a pair: both): each unfaired wheel GEAR_WHEEL_CD on its
+        diameter x width, each round strut GEAR_STRUT_CD on its diameter x exposed length
+        (Hoerner, *Fluid-Dynamic Drag*, ch. 13 and 3)."""
+        d = self.wheel_m
+        wheel = GEAR_WHEEL_CD * d * GEAR_WHEEL_WIDTH * d
+        strut = GEAR_STRUT_CD * GEAR_STRUT_DIA * d * self.strut_m(body_w, attach_z)
+        return self.wheels * (wheel + strut)
+
+
 @dataclass(frozen=True)
 class PropDisc:
     """One propeller as the analyses use it (``prop_discs``)."""
@@ -254,9 +301,12 @@ class Model:
     battery: Battery | None = None
     lift_rotors: LiftRotors | None = None
     fuselage: Fuselage | None = None
+    gear: tuple[Gear, ...] = ()  # none: it belly-lands
     extensions: tuple[str, ...] = ()
     autopilot: str = "undecided"
-    parasite_cda_m2: float = 0.004  # drag area of everything but the lifting surfaces (fuselage, gear, booms)
+    # drag area of everything but the lifting surfaces and the [[gear]] (fuselage, booms,
+    # antennas); the gear's own is added from its wheels and struts (``gear_cda_m2``)
+    parasite_cda_m2: float = 0.004
     avionics_w: float = 6.0  # electrical power for flight controller, computer, radios, sensors
     date: str = ""
     notes: str = ""
@@ -268,11 +318,21 @@ class Model:
         return next(s for s in self.surfaces if s.role == "wing")
 
     @property
+    def gear_cda_m2(self) -> float:
+        """Drag area of the ``[[gear]]`` (wheels and exposed struts), on top of
+        ``parasite_cda_m2``."""
+        f = self.fuselage
+        # as geometry.gear_parts: to the fuselage's axis (z 0), or with none to the wing
+        w, z = (f.width, 0.0) if f else (0.0, self.wing.z)
+        return sum(g.cda_m2(w, z) for g in self.gear)
+
+    @property
     def mass_items(self) -> list[MassItem]:
         items = list(self.masses)
         items += [MassItem(c.name or c.id, c.kg, c.x) for c in self.components if c.kg > 0]
         if self.battery:
             items.append(MassItem(self.battery.name or "battery", self.battery.kg, self.battery.x))
+        items += [MassItem(g.name or "landing gear", g.kg, g.x, g.z) for g in self.gear if g.kg > 0]
         return items
 
     @property
@@ -354,6 +414,7 @@ def model_from_toml(text: str, where: str = "<model>") -> Model:
     bat = _build(Battery, raw["battery"], f"{where} [battery]") if "battery" in raw else None
     lift = _build(LiftRotors, raw["lift_rotors"], f"{where} [lift_rotors]") if "lift_rotors" in raw else None
     fus = _build(Fuselage, raw["fuselage"], f"{where} [fuselage]") if "fuselage" in raw else None
+    gear = tuple(_build(Gear, g, f"{where} [[gear]]") for g in raw.get("gear", []))
     exts = tuple(raw.get("software", {}).get("extensions", []))
     return _build(
         Model,
@@ -366,6 +427,7 @@ def model_from_toml(text: str, where: str = "<model>") -> Model:
         battery=bat,
         lift_rotors=lift,
         fuselage=fus,
+        gear=gear,
         extensions=exts,
         path=where if where != "<model>" else "",
     )

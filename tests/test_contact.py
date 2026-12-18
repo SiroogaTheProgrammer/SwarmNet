@@ -16,12 +16,16 @@ from swarmnet.design import Fleet, geometry, sixdof
 from swarmnet.design.synth import dynamics
 
 FLEET = Path(__file__).resolve().parents[1] / "fleet"
-WINGED = ("FWX", "QPX", "TWX", "STX", "FLX")
+# belly-landers: FWX from rev 3 has landing gear (tests/test_gear.py), rev 2 none
+WINGED = ("FWX@2", "QPX", "TWX", "STX", "FLX")
 
 
 @cache
 def _model(code: str):
-    return Fleet.load(FLEET).latest(code)
+    """The latest revision of ``code``, or ``CODE@N`` for revision N."""
+    name, _, rev = code.partition("@")
+    fleet = Fleet.load(FLEET)
+    return fleet.revision(name, int(rev)) if rev else fleet.latest(name)
 
 
 @cache
@@ -51,13 +55,13 @@ def _settled(code: str) -> list[float]:
 @pytest.mark.parametrize("code", WINGED)
 def test_contact_points_are_the_outermost_skin(code: str) -> None:
     """The belly (the lowest skin vertex) and both wingtips are contact points; the prop rim
-    points lie on the disc's rim."""
+    points lie on the disc's rim. Landing gear is not skin: its wheels roll (``gear_forces``)."""
     m, am = _model(code), _am(code)
     cg_z = dynamics.inertia_tensor(m)["cg_z_m"]
     skin = [
         v
         for p in geometry.build(m)
-        if p.group not in sixdof.CONTACT_SKIP and p.kind not in ("prop", "rotor")
+        if p.group not in sixdof.CONTACT_SKIP and p.kind not in ("prop", "rotor", "gear")
         for v in p.vertices
     ]
     pts = [c for c in am.contacts if c.part != "prop"]
@@ -123,7 +127,7 @@ def test_the_stx_fixed_prop_strikes_in_a_belly_landing() -> None:
     assert r.touchdown["prop_strike"] and any("prop strike" in e for e in r.events)
 
 
-@pytest.mark.parametrize("code", ["TWX", "FWX"])
+@pytest.mark.parametrize("code", ["TWX", "FWX@2"])
 def test_a_banked_touchdown_catches_a_wingtip_and_ground_loops(code: str) -> None:
     am = _am(code)
     aileron = [sixdof.Input("aileron", "step", 6.0, 2.0)]

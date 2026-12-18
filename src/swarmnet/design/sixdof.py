@@ -47,7 +47,11 @@ lattice with its image in the ground) acts within a span or two of it, level. Th
 meets the ground at the outermost points of its 3D model (``contact_points``), each a spring
 and damper with sliding friction on grass, so a glide ends in a belly landing that slides to
 a stop, a banked touchdown catches a wingtip, and a prop that sticks out below the belly
-strikes; no wheels (tested in ``tests/test_contact.py``). The linear modes in
+strikes (tested in ``tests/test_contact.py``). A design with ``[[gear]]`` rolls on its
+wheels instead (``gear_forces``: sprung tyres, rolling and braking friction, side force with
+slip angle, nose- or tail-wheel steering) and is flown off and back onto the ground by the
+take-off and landing pilots (``simulate(..., takeoff=True)`` / ``land=True``; tested in
+``tests/test_gear.py``). The linear modes in
 ``synth.dynamics`` come from the same derivatives; the tests check the nonlinear response
 against them.
 """
@@ -189,10 +193,19 @@ class AeroModel:
     contact_reach: float = 0.0  # m: the farthest contact point from the CG
     contact_k: float = 0.0  # N/m, each point
     contact_c: float = 0.0  # N s/m, each point
+    # landing gear (``gear_forces``): each wheel's axle, spring and damper
+    wheels: tuple[Wheel, ...] = ()
 
     def to_dict(self) -> dict:
         d = asdict(self)
-        for k in ("strips", "slip", "body", "contacts", "prop_table"):  # geometry and tables, not results
+        for k in (
+            "strips",
+            "slip",
+            "body",
+            "contacts",
+            "prop_table",
+            "wheels",
+        ):  # geometry and tables, not results
             d.pop(k)
         return d
 
@@ -1120,7 +1133,9 @@ def _derivative(
     ur, vr, wr = u - wb[0], v - wb[1], w - wb[2]
     m = am.mass
     gb = (rm[2][0] * G, rm[2][1] * G, rm[2][2] * G)  # gravity (0, 0, g) NED, in body axes
-    cf, cm = (contact_forces(am, x)[:2]) if contact else ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    cf, cm = (
+        (contact_forces(am, x, cmd.get("brake", 0.0))[:2]) if contact else ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    )
     alpha_dot = 0.0
     for _ in range(ALPHA_DOT_ITERATIONS):
         a = aero_forces(am, (ur, vr, wr), (p, q, r), surf, throttle, alpha_dot, -x[2] if ground else None)
@@ -1153,9 +1168,9 @@ def _derivative(
 # ---------------------------------------------------------------------------- ground contact
 # The airframe meets the ground where the 3D model says it does: the outermost points of its
 # skin (wing, tail, fin, fuselage, nacelles, motors), each a spring and damper with sliding
-# friction. These designs belly-land (no wheels). The rim of each prop disc only reports a
-# prop strike: a stopped blade may lie level, a turning one breaks or folds; neither holds
-# the aircraft up.
+# friction. Without ``[[gear]]`` a design belly-lands on them; its wheels are ``gear_forces``.
+# The rim of each prop disc only reports a prop strike: a stopped blade may lie level, a
+# turning one breaks or folds; neither holds the aircraft up.
 CONTACT_SINK_M = 0.015  # the weight on three points sinks them this far (grass, foam belly)
 CONTACT_ZETA = 0.7  # damping of that spring, of critical
 GROUND_FRICTION = 0.4  # sliding friction on grass: a belly landing
@@ -1186,7 +1201,7 @@ def contact_points(
     spinner is one spring, not a dozen), and points round the rim of each prop disc."""
     pts: list[tuple[float, float, float, str]] = []
     for part in geometry.build(model):
-        if part.group in CONTACT_SKIP or part.kind in ("prop", "rotor"):
+        if part.group in CONTACT_SKIP or part.kind in ("prop", "rotor", "gear"):
             continue
         # a control surface touches as what it is (aileron, elevator, rudder, flap)
         label = part.name.split(" (")[0].split()[-1] if part.kind == "control" else part.kind
@@ -1269,27 +1284,36 @@ def _contacts(model: Model, cg_z: float, mass: float, power: dict) -> dict:
     if not pts:
         return {}
     k = mass * G / (3 * CONTACT_SINK_M)
+    gear = wheels(model, cg_z, mass)
+    reach = [math.sqrt(c.x * c.x + c.y * c.y + c.z * c.z) for c in pts]
+    reach += [math.sqrt(g.x * g.x + g.y * g.y + g.z * g.z) + g.radius for g in gear]
     return {
         "contacts": pts,
-        "contact_reach": max(math.sqrt(c.x * c.x + c.y * c.y + c.z * c.z) for c in pts),
+        "wheels": gear,
+        "contact_reach": max(reach),
         "contact_k": k,
         "contact_c": 2 * CONTACT_ZETA * math.sqrt(k * mass / 3),
     }
 
 
-def contact_forces(am: AeroModel, x: list[float]) -> tuple[list[float], list[float], float, set[str]]:
+def contact_forces(
+    am: AeroModel, x: list[float], brake: float = 0.0
+) -> tuple[list[float], list[float], float, set[str]]:
     """The ground's push on the airframe (force N and moment N m, body axes), the total normal
     load (N) and the parts touching: each contact point below the ground (NED z = 0) is a
     spring and damper along the vertical and slides with Coulomb friction (a prop rim point
-    only reports that it touched)."""
+    only reports that it touched); the wheels roll (``gear_forces``, ``brake`` 0..1)."""
     f = [0.0, 0.0, 0.0]
     m = [0.0, 0.0, 0.0]
     if not am.contacts or -x[2] > am.contact_reach:
         return f, m, 0.0, set()
+    if am.wheels:
+        f, m, load, parts = gear_forces(am, x, brake)
+    else:
+        load, parts = 0.0, set()
     u, v, w = x[3], x[4], x[5]
     p, q, r = x[10], x[11], x[12]
     rm = _rot(*x[6:10])
-    load, parts = 0.0, set()
     for c in am.contacts:
         depth = x[2] + rm[2][0] * c.x + rm[2][1] * c.y + rm[2][2] * c.z
         if depth <= 0.0:
@@ -1310,6 +1334,143 @@ def contact_forces(am: AeroModel, x: list[float]) -> tuple[list[float], list[flo
         m[0] += c.y * fb[2] - c.z * fb[1]
         m[1] += c.z * fb[0] - c.x * fb[2]
         m[2] += c.x * fb[1] - c.y * fb[0]
+        load += n
+    return f, m, load, parts
+
+
+# ---------------------------------------------------------------------------- landing gear
+# Wheels on short, dry grass (Raymer, Aircraft Design, table 17.1: rolling 0.05 on hard turf,
+# 0.04 on concrete; braked 0.3 to 0.5 on dry concrete, less on grass). Each wheel's spring
+# carries its share of the weight standing (lever rule between the gear ahead of and behind
+# the CG) at GEAR_SINK; the tyre's side force grows with its slip angle to GEAR_SIDE_MU of the
+# load at GEAR_SLIP_SAT, and the rolling, braking and side forces share one friction circle.
+GEAR_ROLL = 0.05
+GEAR_BRAKE = 0.35
+GEAR_SIDE_MU = 0.5
+GEAR_SLIP_SAT = math.radians(8.0)
+GEAR_SINK = 0.012  # m: tyre and leg give under the standing weight
+GEAR_ZETA = 0.5
+GEAR_CREEP = 0.5  # m/s: below this rolling speed the side force is a damper (no 1/0 slip angle)
+
+
+@dataclass(frozen=True)
+class Wheel:
+    x: float  # axle, body axes from the CG (x forward, y right, z down), m
+    y: float
+    z: float
+    radius: float
+    k: float  # N/m
+    c: float  # N s/m
+    steer: float  # rad at full rudder, signed so the wheel yaws the nose as the rudder does
+    brake: bool
+    name: str
+
+
+def _gear_loads(xs: list[float], weight: float) -> list[float]:
+    """Each wheel's standing load: the weight split by the lever rule between the wheels ahead
+    of the CG and those behind it (each group at its mean station), shared equally within a
+    group; all on one side: shared equally."""
+    fwd = [i for i, x in enumerate(xs) if x > 0]
+    aft = [i for i, x in enumerate(xs) if x <= 0]
+    if not fwd or not aft:
+        return [weight / len(xs)] * len(xs)
+    xf = sum(xs[i] for i in fwd) / len(fwd)
+    xa = sum(xs[i] for i in aft) / len(aft)
+    nf = weight * (-xa) / (xf - xa)
+    loads = [0.0] * len(xs)
+    for i in fwd:
+        loads[i] = nf / len(fwd)
+    for i in aft:
+        loads[i] = (weight - nf) / len(aft)
+    return loads
+
+
+def wheels(model: Model, cg_z: float, mass: float) -> tuple[Wheel, ...]:
+    """The model's ``[[gear]]`` as wheels in body axes, each with the spring that carries its
+    standing load at GEAR_SINK and a damper GEAR_ZETA of critical for that load."""
+    legs = []
+    for g in model.gear:
+        for side in (1, -1) if g.y > 0 else (1,):
+            legs.append((g, side))
+    if not legs:
+        return ()
+    xs = [model.cg_x - g.x for g, _ in legs]
+    loads = _gear_loads(xs, mass * G)
+    out = []
+    for (g, side), xb, n in zip(legs, xs, loads, strict=True):
+        k = max(n, 0.05 * mass * G) / GEAR_SINK
+        m_share = max(n, 0.05 * mass * G) / G
+        tag = "" if g.y == 0 else (" (right)" if side > 0 else " (left)")
+        out.append(
+            Wheel(
+                x=xb,
+                y=side * g.y,
+                z=cg_z - g.z,
+                radius=g.wheel_m / 2,
+                k=k,
+                c=2 * GEAR_ZETA * math.sqrt(k * m_share),
+                # rudder + yaws the nose left: a nose wheel turns left, a tail wheel right
+                steer=math.radians(g.steer_deg) * (-1.0 if xb > 0 else 1.0),
+                brake=g.brake,
+                name=(g.name or "wheel") + tag,
+            )
+        )
+    return tuple(out)
+
+
+def gear_forces(
+    am: AeroModel, x: list[float], brake: float = 0.0
+) -> tuple[list[float], list[float], float, set[str]]:
+    """The wheels' push on the airframe (force and moment, body axes), their total load and
+    the wheels touching. Each wheel touches at the lowest point of its rim (the axle plus its
+    radius along the ground's down, in the wheel's plane); a spring and damper hold it up; it
+    rolls along its heading (the body's x, turned by its steering with the rudder) against
+    rolling friction and, if braked, ``brake`` x GEAR_BRAKE; across it the tyre's side force
+    grows with the slip angle; together within the friction circle."""
+    f = [0.0, 0.0, 0.0]
+    m = [0.0, 0.0, 0.0]
+    load, parts = 0.0, set()
+    u, v, w = x[3], x[4], x[5]
+    p, q, r = x[10], x[11], x[12]
+    rm = _rot(*x[6:10])
+    down = (rm[2][0], rm[2][1], rm[2][2])  # the ground's down, in body axes
+    dxz = math.hypot(down[0], down[2]) or 1.0
+    rudder = x[CHANNEL_INDEX["rudder"]] / MAX_DEFLECTION
+    for wh in am.wheels:
+        # the rim's lowest point: the wheel turns about body y, so its plane is body x-z
+        cx, cy, cz = wh.x + wh.radius * down[0] / dxz, wh.y, wh.z + wh.radius * down[2] / dxz
+        depth = x[2] + rm[2][0] * cx + rm[2][1] * cy + rm[2][2] * cz
+        if depth <= 0.0:
+            continue
+        bx, by, bz = u + q * cz - r * cy, v + r * cx - p * cz, w + p * cy - q * cx
+        vn = [rm[i][0] * bx + rm[i][1] * by + rm[i][2] * bz for i in range(3)]
+        n = wh.k * depth + wh.c * vn[2]
+        if n <= 0.0:
+            continue
+        parts.add(wh.name)
+        # heading over the ground: body x turned by the steering, flattened
+        d = wh.steer * rudder
+        hb = (math.cos(d), math.sin(d), 0.0)
+        hn = (rm[0][0] * hb[0] + rm[0][1] * hb[1], rm[1][0] * hb[0] + rm[1][1] * hb[1])
+        hl = math.hypot(*hn) or 1.0
+        er = (hn[0] / hl, hn[1] / hl)
+        el = (-er[1], er[0])
+        vr = vn[0] * er[0] + vn[1] * er[1]
+        vl = vn[0] * el[0] + vn[1] * el[1]
+        mu_r = GEAR_ROLL + (GEAR_BRAKE * max(0.0, min(1.0, brake)) if wh.brake else 0.0)
+        fr = -mu_r * n * vr / max(abs(vr), CONTACT_SLIP)
+        fl = -GEAR_SIDE_MU * n * max(-1.0, min(1.0, vl / (GEAR_SLIP_SAT * max(abs(vr), GEAR_CREEP))))
+        cap = GEAR_SIDE_MU * n
+        mag = math.hypot(fr, fl)
+        if mag > cap:
+            fr, fl = fr * cap / mag, fl * cap / mag
+        fn = (fr * er[0] + fl * el[0], fr * er[1] + fl * el[1], -n)
+        fb = [rm[0][i] * fn[0] + rm[1][i] * fn[1] + rm[2][i] * fn[2] for i in range(3)]
+        for i in range(3):
+            f[i] += fb[i]
+        m[0] += cy * fb[2] - cz * fb[1]
+        m[1] += cz * fb[0] - cx * fb[2]
+        m[2] += cx * fb[1] - cy * fb[0]
         load += n
     return f, m, load, parts
 
@@ -1587,8 +1748,11 @@ MANEUVERS: dict[str, list[Input]] = {
     "rudder-doublet": [Input("rudder", "doublet", 8.0, 1.0, 0.5)],
     "throttle-step": [Input("throttle", "step", 0.2, 1.0)],
     "stall": [Input("elevator", "pulse", -12.0, 1.0, 4.0), Input("throttle", "pulse", -1.0, 1.0, 6.0)],
-    # from the steady power-off glide at GLIDE_START_M, hands off to the ground (ground effect)
+    # from the steady power-off glide at GLIDE_START_M to the ground (ground effect): hands off
+    # onto its belly, or with landing gear flared onto the main wheels and braked (LandingPilot)
     "landing": [],
+    # from rest on the landing gear: full power, rotate, climb out to 15 m (TakeoffPilot)
+    "takeoff": [],
     # full up elevator and full rudder for 4 s, power off, then hands off
     "spin": [
         Input("elevator", "pulse", -25.0, 1.0, SPIN_HOLD_S),
@@ -1661,19 +1825,26 @@ class Result:
     events: list[str] = field(default_factory=list)
     # the first touch of the ground and what followed (None: never touched); see ``simulate``
     touchdown: dict | None = None
+    # a take-off run from rest (``simulate(..., takeoff=True)``): rotation, lift-off, the
+    # distance to clear TAKEOFF_OBSTACLE_M; None: not a take-off
+    takeoff: dict | None = None
 
     def summary(self) -> dict:
         s = self.series
+        # angle of attack means nothing at a standstill: leave out what was rolled or slid slowly
+        fast = [x >= 0.3 * max(s["v"]) for x in s["v"]] if s.get("v") else []
         out = {
             "duration_s": self.t[-1] if self.t else 0.0,
             "alt_change_m": s["alt"][-1] - s["alt"][0] if s.get("alt") else 0.0,
             "min_v": min(s["v"]) if s.get("v") else 0.0,
             "max_v": max(s["v"]) if s.get("v") else 0.0,
-            "max_alpha_deg": max(s["alpha"]) if s.get("alpha") else 0.0,
+            "max_alpha_deg": max((a for a, f in zip(s["alpha"], fast, strict=True) if f), default=0.0)
+            if s.get("alpha")
+            else 0.0,
             "max_nz_g": max(s["nz"]) if s.get("nz") else 0.0,
             "min_nz_g": min(s["nz"]) if s.get("nz") else 0.0,
             "max_bank_deg": max(abs(x) for x in s["phi"]) if s.get("phi") else 0.0,
-            "stalled_s": sum(1 for x in s.get("stall", []) if x > 0.5)
+            "stalled_s": sum(1 for x, f in zip(s.get("stall", []), fast, strict=False) if x > 0.5 and f)
             * (self.t[1] - self.t[0] if len(self.t) > 1 else 0),
         }
         return out
@@ -1686,7 +1857,67 @@ class Result:
             "events": self.events,
             "summary": self.summary(),
             "touchdown": self.touchdown,
+            "takeoff": self.takeoff,
         }
+
+
+LOG_KEYS = (
+    "alt",
+    "v",
+    "alpha",
+    "beta",
+    "phi",
+    "theta",
+    "psi",
+    "p",
+    "q",
+    "r",
+    "nz",
+    "elevator",
+    "aileron",
+    "rudder",
+    "throttle",
+    "north",
+    "east",
+    "stall",
+    "gust_w",
+)
+
+
+def _log(
+    res: Result, t: float, am: AeroModel, x: list[float], wind: tuple, gust_w: float, thr: float, h_agl
+) -> Aero:
+    """Append one row of LOG_KEYS to ``res`` (``nz``: the aerodynamic load factor)."""
+    rm = _rot(*x[6:10])
+    wb = tuple(rm[0][i] * wind[0] + rm[1][i] * wind[1] + rm[2][i] * wind[2] for i in range(3))
+    surf = {ch: x[i] for ch, i in CHANNEL_INDEX.items()}
+    a = aero_forces(am, (x[3] - wb[0], x[4] - wb[1], x[5] - wb[2]), tuple(x[10:13]), surf, thr, h_agl=h_agl)
+    phi, theta, psi = quat_to_euler(*x[6:10])
+    row = (
+        -x[2],
+        a.v,
+        math.degrees(a.alpha),
+        math.degrees(a.beta),
+        math.degrees(phi),
+        math.degrees(theta),
+        math.degrees(psi),
+        math.degrees(x[10]),
+        math.degrees(x[11]),
+        math.degrees(x[12]),
+        -a.force[2] / (am.mass * G),
+        math.degrees(x[13]),
+        math.degrees(x[14]),
+        math.degrees(x[15]),
+        thr,
+        x[0],
+        x[1],
+        a.stalled,
+        gust_w,
+    )
+    res.t.append(round(t, 6))
+    for k, val in zip(LOG_KEYS, row, strict=True):
+        res.series[k].append(val)
+    return a
 
 
 def rk4_step(
@@ -1734,6 +1965,8 @@ def simulate(
     ground_effect: bool = True,
     glide: bool = False,
     contact: bool = True,
+    takeoff: bool = False,
+    land: bool = False,
 ) -> Result:
     """Trim at ``v`` (default: the design's trim speed), then fly ``duration`` seconds with the
     given inputs added to the trim controls. ``discrete_gust`` is a discrete vertical "1 - cos" gust
@@ -1747,7 +1980,17 @@ def simulate(
     stop: ``Result.touchdown`` holds the first touch (time, airspeed, sink rate, attitude, the
     parts that touched) and what followed (peak ground load, slide, heading change, whether
     the prop struck, at rest or not); the run ends at rest. ``contact=False`` (or a design
-    with no 3D model) ends it when the CG reaches the ground."""
+    with no 3D model) ends it when the CG reaches the ground. ``land`` (an aircraft with
+    landing gear, from a glide) has the ``LandingPilot`` fly it: the glide attitude held, the
+    flare onto the main wheels, the nose lowered and the brakes on.
+
+    ``takeoff`` starts at rest on the landing gear instead (``rest_state``) and flies a
+    take-off (``TakeoffPilot``): full power, wings level and the heading held with the rudder
+    and nose-wheel steering, rotation at TAKEOFF_VR x the stall speed to the attitude of the
+    full-power climb at TAKEOFF_V2 x the stall speed (that climb is ``Result.trim``); it ends
+    when the aircraft has climbed TAKEOFF_OBSTACLE_M (``Result.takeoff``)."""
+    if takeoff:
+        return _takeoff(am, duration, dt=dt, log_every=log_every, wind_ned=wind_ned)
     v = v or am.v_trim
     near = ground_effect and ground_factors(am, alt_m) is not None
     tr = trim(am, v, flap_deg=flap_deg, h_agl=alt_m if near else None, throttle=0.0 if glide else None)
@@ -1757,32 +2000,12 @@ def simulate(
     theta0 = _pitch_for_path(math.radians(tr.gamma_deg), alpha, phi0, beta0)
     x = _state(alt_m, v, alpha, theta0, 0.0, trim_surf, phi0, beta0)
     pilot = autopilot_for(am, v, theta0) if autopilot else None
+    lander = landing_pilot(am, v, theta0, trim_surf) if land and am.wheels else None
     inputs = inputs or []
     res = Result(tr)
     if tr.note:
         res.events.append(f"trim: {tr.note}")
-    keys = (
-        "alt",
-        "v",
-        "alpha",
-        "beta",
-        "phi",
-        "theta",
-        "psi",
-        "p",
-        "q",
-        "r",
-        "nz",
-        "elevator",
-        "aileron",
-        "rudder",
-        "throttle",
-        "north",
-        "east",
-        "stall",
-        "gust_w",
-    )
-    for k in keys:
+    for k in LOG_KEYS:
         res.series[k] = []
     rng = random.Random(seed)
     w20 = TURBULENCE_W20.get(turbulence)
@@ -1810,7 +2033,7 @@ def simulate(
                 vn = [rm[i][0] * x[3] + rm[i][1] * x[4] + rm[i][2] * x[5] for i in range(3)]
                 phi, theta, psi = quat_to_euler(*x[6:10])
                 if td is None:
-                    touched -= parts  # the first touch is its own event
+                    touched |= parts  # the first touch is its own event
                     td = {
                         "t_s": round(t, 3),
                         "airspeed": round(math.sqrt(x[3] ** 2 + x[4] ** 2 + x[5] ** 2), 2),
@@ -1846,6 +2069,9 @@ def simulate(
                 rest_s = 0.0
         cmd = pilot.command(x, trim_surf) if pilot else dict(trim_surf)
         thr = thr0
+        if lander is not None:
+            cmd = lander.command(x, t, dt, wheel_height(am, x), td is not None)
+            thr = thr0 = 0.0
         for inp in inputs:
             val = inp.value(t)
             if inp.channel == "throttle":
@@ -1874,43 +2100,7 @@ def simulate(
                     wind[2] - 0.5 * discrete[2] * (1 - math.cos(math.pi * s_path / discrete[1])),
                 )
         if n % log_n == 0:
-            rm = _rot(*x[6:10])
-            wb = tuple(rm[0][i] * wind[0] + rm[1][i] * wind[1] + rm[2][i] * wind[2] for i in range(3))
-            surf = {ch: x[i] for ch, i in CHANNEL_INDEX.items()}
-            a = aero_forces(
-                am,
-                (x[3] - wb[0], x[4] - wb[1], x[5] - wb[2]),
-                tuple(x[10:13]),
-                surf,
-                thr,
-                h_agl=-x[2] if ground_effect else None,
-            )
-            phi, theta, psi = quat_to_euler(*x[6:10])
-            nz = -a.force[2] / (am.mass * G)
-            row = (
-                -x[2],
-                a.v,
-                math.degrees(a.alpha),
-                math.degrees(a.beta),
-                math.degrees(phi),
-                math.degrees(theta),
-                math.degrees(psi),
-                math.degrees(x[10]),
-                math.degrees(x[11]),
-                math.degrees(x[12]),
-                nz,
-                math.degrees(x[13]),
-                math.degrees(x[14]),
-                math.degrees(x[15]),
-                thr,
-                x[0],
-                x[1],
-                a.stalled,
-                -(wind[2] - wind_ned[2]),
-            )
-            res.t.append(round(t, 6))
-            for k, val in zip(keys, row, strict=True):
-                res.series[k].append(val)
+            a = _log(res, t, am, x, wind, -(wind[2] - wind_ned[2]), thr, -x[2] if ground_effect else None)
             if a.stalled > 0.5 and not stalled_logged and td is None:
                 res.events.append(f"t={t:.2f} s: stall (alpha {math.degrees(a.alpha):.1f} deg)")
                 stalled_logged = True
@@ -1941,6 +2131,360 @@ def simulate(
             "prop_strike": "prop" in touched,
             "at_rest": rest_s >= 0.5,
         }
+    return res
+
+
+# ---------------------------------------------------------------------------- take-off
+TAKEOFF_VR = 1.1  # rotate at this multiple of the stall speed
+TAKEOFF_V2 = 1.2  # ... to the attitude of the full-power climb at this multiple
+TAKEOFF_OBSTACLE_M = 15.0  # the 50 ft screen height of the take-off distance
+ROTATE_RATE = math.radians(8.0)  # rad/s, pitch attitude rate in the rotation
+CLIMB_PITCH_MAX = math.radians(15.0)  # the climb-out attitude, at most (a strong motor climbs steeper)
+TAKEOFF_BANDWIDTH = 6.0  # rad/s: the take-off pilot's attitude loops
+PITCH_KI = 3.0  # 1/s: the take-off attitude loop's integral gain, per unit of its proportional gain
+HOLD_DOWN_RAD = math.radians(2.0)  # before rotation: full forward stick once the nose is up this much
+SETTLE_S = 2.0  # on the gear, brakes on and power off, before the run starts
+STEER_KPSI = 2.0  # rudder (rad) per radian of heading off the runway line
+STEER_KR = 0.5  # ... per rad/s of yaw rate
+
+
+def stall_speed(am: AeroModel) -> float:
+    """Clean 1 g stall speed (m/s) from the maximum lift coefficient."""
+    return math.sqrt(2 * am.mass * G / (am.rho * am.s * am.cl_max))
+
+
+def climb_out(am: AeroModel, v2: float) -> Trim:
+    """The full-power climb after take-off: at ``v2``, or, if that climb is steeper than
+    CLIMB_PITCH_MAX in attitude, at the faster speed where its attitude is CLIMB_PITCH_MAX."""
+
+    def pitch(tr: Trim) -> float:
+        return math.radians(tr.alpha_deg + tr.gamma_deg)
+
+    tr = trim(am, v2, throttle=1.0)
+    if pitch(tr) <= CLIMB_PITCH_MAX:
+        return tr
+    lo, hi = v2, 2.0 * v2
+    top = trim(am, hi, throttle=1.0)
+    while pitch(top) > CLIMB_PITCH_MAX and hi < 6.0 * v2:
+        lo, hi = hi, 1.5 * hi
+        top = trim(am, hi, throttle=1.0)
+    for _ in range(30):
+        mid = 0.5 * (lo + hi)
+        tr = trim(am, mid, throttle=1.0)
+        lo, hi = (mid, hi) if pitch(tr) > CLIMB_PITCH_MAX else (lo, mid)
+        if hi - lo < 0.01:
+            break
+    return tr
+
+
+FLARE_S = 1.5  # the landing flare starts this long before the glide would reach the ground
+FLARE_MIN_M = 0.5  # ... and no lower than this
+FLARE_PITCH = math.radians(6.0)  # the touchdown attitude, at most (main wheels first)
+DEROTATE_RATE = math.radians(4.0)  # rad/s: the nose lowered onto its wheel after touchdown
+TAIL_MARGIN = math.radians(2.0)  # the touchdown attitude stays this far under a tail strike
+FLARE_SINK = 0.15  # m/s: the sink rate the flare closes on at the ground (it does touch down)
+FLARE_GAIN = 0.15  # rad of pitch per m/s of sink above the flare's commanded sink
+FLARE_HOLD = 0.4  # the flare's attitude floor reaches the touchdown attitude this far up, x its height
+NOSE_UP = math.radians(3.0)  # a tricycle touches down at least this far nose-up of its attitude at rest
+
+
+def wheel_height(am: AeroModel, x: list[float]) -> float:
+    """Height of the lowest wheel's rim above the ground, m (inf: no wheels)."""
+    rm = _rot(*x[6:10])
+    return min(
+        (-(x[2] + rm[2][0] * w.x + rm[2][1] * w.y + rm[2][2] * w.z) - w.radius for w in am.wheels),
+        default=math.inf,
+    )
+
+
+def tail_clearance(am: AeroModel) -> float:
+    """Pitch (rad) above the attitude at rest at which the airframe, rocking back on its
+    rearmost wheels, first touches the ground behind them (the tip-back or tail-strike angle);
+    inf: nothing behind them."""
+    if not am.wheels:
+        return math.inf
+    x = rest_state(am)
+    theta = quat_to_euler(*x[6:10])[1]
+    rm = _rot(*x[6:10])
+    w = min(am.wheels, key=lambda w: w.x)
+
+    def depth(px: float, py: float, pz: float) -> float:
+        return rm[2][0] * px + rm[2][1] * py + rm[2][2] * pz
+
+    ax = w.x  # pivot on the axle line, at the rim's bottom
+    ad = depth(w.x, 0.0, w.z) + w.radius
+    best = math.inf
+    for c in am.contacts:
+        if c.part == "prop" or c.x >= ax:
+            continue
+        up = ad - depth(c.x, c.y, c.z)  # how far above the ground it sits
+        back = (ax - c.x) * math.cos(theta)
+        best = min(best, math.atan2(up, back))
+    return best
+
+
+@dataclass
+class LandingPilot:
+    """Glide attitude held with the elevator, wings level, heading held with the rudder;
+    FLARE_S from the ground (``flare_m`` of wheel height) the exponential flare: the sink rate
+    commanded down in proportion to the height (from the glide's to FLARE_SINK at the ground), the
+    nose raised for it at most at ROTATE_RATE and at most to the touchdown attitude
+    (``theta_td``: a tail-dragger three-point, a tricycle FLARE_PITCH, under a tail strike);
+    from touchdown the nose lowered at DEROTATE_RATE to its attitude at rest and the brakes on."""
+
+    theta_glide: float
+    theta_td: float
+    theta_rest: float
+    trim: dict[str, float]
+    gains: Autopilot
+    v_ref: float
+    v_low: float
+    sink_glide: float  # m/s, the glide's
+    theta_hold: float  # the least attitude at touchdown: the mains first, or three-point
+    flare_m: float  # wheel height where the flare starts
+    hold_at: float = FLARE_HOLD  # the floor reaches theta_hold this far up, x flare_m (tail-dragger: 0)
+    phase: str = "glide"
+    target: float = 0.0
+    t_phase: float = 0.0
+    theta_phase: float = 0.0
+    integral: float = 0.0
+
+    def command(self, x: list[float], t: float, dt: float, h_wheels: float, touched: bool) -> dict:
+        phi, theta, psi = quat_to_euler(*x[6:10])
+        p, q, r = x[10], x[11], x[12]
+        nxt = (
+            "ground" if touched else "flare" if h_wheels < self.flare_m or self.phase == "flare" else "glide"
+        )
+        if nxt != self.phase:
+            self.phase, self.t_phase, self.theta_phase, self.integral = nxt, t, theta, 0.0
+            self.target = theta
+        g = self.gains
+        airspeed = math.sqrt(x[3] ** 2 + x[4] ** 2 + x[5] ** 2)
+        gain = (self.v_ref / max(airspeed, self.v_low)) ** 2
+        el = t - self.t_phase
+        if self.phase == "glide":
+            target = self.theta_glide
+        elif self.phase == "flare":
+            rm = _rot(*x[6:10])
+            sink = sum(rm[2][i] * x[3 + i] for i in range(3))
+            frac = max(0.0, min(1.0, h_wheels / self.flare_m))
+            want = FLARE_SINK + (self.sink_glide - FLARE_SINK) * frac
+            # the floor rises to the touchdown attitude as the height runs out: the mains first
+            rise = min(1.0, (1.0 - frac) / (1.0 - self.hold_at))
+            floor = self.theta_glide + max(0.0, self.theta_hold - self.theta_glide) * rise
+            goal = min(self.theta_td, max(floor, self.theta_glide + FLARE_GAIN * (sink - want)))
+            step = ROTATE_RATE * dt
+            self.target = max(self.target - step, min(self.target + step, goal))
+            target = self.target
+        else:  # down onto the nose wheel, or the tail wheel (tail-dragger)
+            span = DEROTATE_RATE * el
+            target = self.theta_phase + max(-span, min(span, self.theta_rest - self.theta_phase))
+        err = theta - target
+        self.integral = max(-1.0, min(1.0, self.integral + err * dt))
+        out = {
+            "elevator": self.trim.get("elevator", 0.0)
+            + gain * (g.ktheta * (err + PITCH_KI * self.integral) + g.kq * q),
+            "aileron": self.trim.get("aileron", 0.0) - gain * (g.kphi * phi + g.kp * p),
+            "rudder": self.trim.get("rudder", 0.0) + STEER_KPSI * psi + STEER_KR * r,
+        }
+        if self.phase == "ground":
+            out["brake"] = 1.0
+        return out
+
+
+def landing_pilot(am: AeroModel, v: float, theta_glide: float, trim_surf: dict[str, float]) -> LandingPilot:
+    """The ``LandingPilot`` for a glide at ``v`` (attitude ``theta_glide``, controls ``trim_surf``)."""
+    theta_rest = quat_to_euler(*rest_state(am)[6:10])[1]
+    clear = tail_clearance(am)
+    # a tail-dragger lands three-point; a tricycle on its mains, under a tail strike
+    tail_down = theta_rest > math.radians(3.0)
+    td = (
+        theta_rest
+        if tail_down
+        else min(max(FLARE_PITCH, theta_rest + NOSE_UP), theta_rest + clear - TAIL_MARGIN)
+    )
+    hold = td if tail_down else min(td, theta_rest + NOSE_UP)
+    gains = autopilot_for(am, v, theta_glide, bandwidth=TAKEOFF_BANDWIDTH)
+    tr = trim(am, v, throttle=0.0)
+    sink = -v * math.sin(math.radians(tr.gamma_deg))
+    flare = max(FLARE_MIN_M, FLARE_S * sink)
+    # a tricycle holds its nose up early; a tail-dragger reaches three-point only at the ground
+    # (sooner, it balloons and stalls in from the hold-off)
+    hold_at = 0.0 if tail_down else FLARE_HOLD
+    return LandingPilot(
+        theta_glide, td, theta_rest, dict(trim_surf), gains, v, stall_speed(am), sink, hold, flare, hold_at
+    )
+
+
+def rest_state(am: AeroModel) -> list[float]:
+    """At rest on the landing gear, heading north: pitched so the foremost and rearmost wheels
+    touch together (one wheel station, or none: level, on its skin), at the height where they
+    touch. ``simulate(..., takeoff=True)`` lets the springs settle from here."""
+    ws = sorted(am.wheels, key=lambda w: w.x)
+    theta = 0.0
+    if ws and ws[-1].x - ws[0].x > 1e-3:
+        f, r = ws[-1], ws[0]
+        a, b, c = f.x - r.x, f.z - r.z, f.radius - r.radius
+        for _ in range(8):  # -sin(t) a + cos(t) b + c = 0
+            theta = math.atan2(b + c / math.cos(theta), a)
+    x = _state(0.0, 0.0, 0.0, theta, 0.0, {})
+    rm = _rot(*x[6:10])
+    pts = [(w.x, w.y, w.z) for w in ws] + [(c.x, c.y, c.z) for c in am.contacts if c.part != "prop"]
+    radii = [w.radius for w in ws] + [0.0] * (len(pts) - len(ws))
+    depth = max(
+        rm[2][0] * p[0] + rm[2][1] * p[1] + rm[2][2] * p[2] + r for p, r in zip(pts, radii, strict=True)
+    )
+    x[2] = -depth
+    return x
+
+
+def settle(am: AeroModel, dt: float = 0.005, seconds: float = SETTLE_S) -> list[float]:
+    """``rest_state`` after ``seconds`` on the springs, brakes on and power off: standing
+    still on the gear at the origin, heading north."""
+    x = rest_state(am)
+    sub = CONTACT_SUBSTEPS
+    for _ in range(int(round(seconds / dt))):
+        for _ in range(sub):
+            x = rk4_step(am, x, {"brake": 1.0}, 0.0, (0.0, 0.0, 0.0), dt / sub, True, True)
+    x[0] = x[1] = 0.0
+    return x
+
+
+@dataclass
+class TakeoffPilot:
+    """Full power; wings level with the ailerons; the runway heading held with the rudder (and
+    the nose or tail wheel's steering with it); the attitude it stood at held with the
+    elevator until ``v_r`` (the slipstream over the tail may lift a nose wheel at full power:
+    the pilot holds it down), then the nose raised at ROTATE_RATE to ``theta2`` and held there
+    with the climb's trim elevator and an attitude loop."""
+
+    v_r: float
+    theta2: float
+    theta0: float
+    trim: dict[str, float]
+    gains: Autopilot  # at the climb-out speed ``v_climb``; scaled by dynamic pressure below it
+    v_climb: float
+    integral: float = 0.0  # rad s of attitude error since the rotation (the loop's I term)
+
+    def command(
+        self, x: list[float], airspeed: float, rotate_t: float | None, theta_r: float, t: float, dt: float
+    ) -> dict:
+        """The controls for this step; ``dt`` advances the attitude loop's integrator."""
+        phi, theta, psi = quat_to_euler(*x[6:10])
+        p, q, r = x[10], x[11], x[12]
+        g = self.gains
+        gain = (self.v_climb / max(airspeed, self.v_r)) ** 2  # the same control power per degree
+        out = {
+            "aileron": self.trim.get("aileron", 0.0) - gain * (g.kphi * phi + g.kp * p),
+            "rudder": self.trim.get("rudder", 0.0) + STEER_KPSI * psi + STEER_KR * r,
+            # forward stick as the nose rises, full by HOLD_DOWN_RAD
+            "elevator": MAX_DEFLECTION * max(0.0, min(1.0, (theta - self.theta0) / HOLD_DOWN_RAD)) + g.kq * q,
+        }
+        if rotate_t is not None:
+            target = min(self.theta2, theta_r + ROTATE_RATE * (t - rotate_t))
+            err = theta - target
+            # the integral takes out what the airframe's own pitch stiffness leaves of the error
+            self.integral = max(-1.0, min(1.0, self.integral + err * dt))
+            pid = g.ktheta * (err + PITCH_KI * self.integral) + g.kq * q
+            out["elevator"] = self.trim.get("elevator", 0.0) + gain * pid
+        return out
+
+
+def _takeoff(
+    am: AeroModel,
+    duration: float,
+    *,
+    dt: float = 0.005,
+    log_every: float = 0.05,
+    wind_ned: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> Result:
+    """``simulate(..., takeoff=True)``: see there."""
+    if not am.wheels:
+        raise ValueError(
+            f"{am.codename} has no landing gear ([[gear]] in its model): it cannot take off a runway"
+        )
+    vs = stall_speed(am)
+    v_r, v2 = TAKEOFF_VR * vs, TAKEOFF_V2 * vs
+    tr = climb_out(am, v2)
+    theta2 = math.radians(tr.alpha_deg + tr.gamma_deg)
+    res = Result(tr)
+    if tr.note:
+        res.events.append(f"climb trim: {tr.note}")
+    for k in LOG_KEYS:
+        res.series[k] = []
+    x = settle(am, dt)
+    sub = CONTACT_SUBSTEPS
+    h0 = -x[2]
+    pitch0 = quat_to_euler(*x[6:10])[1]
+    pilot = TakeoffPilot(
+        v_r, theta2, pitch0, tr.surfaces(), autopilot_for(am, tr.v, theta2, bandwidth=TAKEOFF_BANDWIDTH), tr.v
+    )
+    wheel_names = {w.name for w in am.wheels}
+    out: dict = {
+        "v_stall": round(vs, 2),
+        "v_r": round(v_r, 2),
+        "v2": round(v2, 2),
+        "climb_pitch_deg": round(math.degrees(theta2), 1),
+        "rest_pitch_deg": round(math.degrees(pitch0), 2),
+        "rest_height_m": round(h0, 4),
+        "obstacle_m": TAKEOFF_OBSTACLE_M,
+    }
+    rotate_t, theta_r, air_s, lifted = None, 0.0, 0.0, False
+    touched: set[str] = set()
+    steps = int(round(duration / dt))
+    log_n = max(1, int(round(log_every / dt)))
+    stalled_logged = False
+    for n in range(steps + 1):
+        t = n * dt
+        rm = _rot(*x[6:10])
+        wb = tuple(rm[0][i] * wind_ned[0] + rm[1][i] * wind_ned[1] + rm[2][i] * wind_ned[2] for i in range(3))
+        airspeed = math.sqrt(sum((x[3 + i] - wb[i]) ** 2 for i in range(3)))
+        near = -x[2] <= am.contact_reach
+        parts = contact_forces(am, x)[3] if near else set()
+        for part in sorted(parts - touched - wheel_names):
+            label = "prop strike" if part == "prop" else f"the {part} touches the ground"
+            res.events.append(f"t={t:.2f} s: {label}")
+            if part != "prop":
+                out["tail_strike"] = True
+            touched.add(part)
+        if rotate_t is None and airspeed >= v_r:
+            rotate_t, theta_r, air_s = t, quat_to_euler(*x[6:10])[1], 0.0
+            out.update(rotate_s=round(t, 2), rotate_at_m=round(x[0], 2))
+            res.events.append(f"t={t:.2f} s: rotate at {airspeed:.1f} m/s, {x[0]:.1f} m down the runway")
+        on_wheels = bool(parts & wheel_names)
+        air_s = 0.0 if on_wheels else air_s + dt
+        if not lifted and rotate_t is not None and air_s >= 0.1:
+            lifted = True
+            t_lo = t - air_s
+            out.update(liftoff_s=round(t_lo, 2), liftoff_mps=round(airspeed, 2), ground_roll_m=round(x[0], 2))
+            res.events.append(f"t={t_lo:.2f} s: lift-off at {airspeed:.1f} m/s after {x[0]:.1f} m")
+        cmd = pilot.command(x, airspeed, rotate_t, theta_r, t, dt)
+        if n % log_n == 0:
+            a = _log(res, t, am, x, wind_ned, 0.0, 1.0, -x[2])
+            if a.stalled > 0.5 and not stalled_logged and airspeed > 0.5 * vs:
+                res.events.append(f"t={t:.2f} s: stall (alpha {math.degrees(a.alpha):.1f} deg)")
+                stalled_logged = True
+        if lifted and -x[2] - h0 >= TAKEOFF_OBSTACLE_M:
+            rmn = _rot(*x[6:10])
+            climb = -sum(rmn[2][i] * x[3 + i] for i in range(3))
+            out.update(distance_m=round(x[0], 1), time_s=round(t, 2), climb_mps=round(climb, 2))
+            res.events.append(f"t={t:.2f} s: {TAKEOFF_OBSTACLE_M:.0f} m up, {x[0]:.1f} m from the start")
+            break
+        if n == steps:
+            res.events.append(f"t={t:.2f} s: not {TAKEOFF_OBSTACLE_M:.0f} m up by the end of the run")
+            break
+        k = sub if near else 1
+        for _ in range(k):
+            x = rk4_step(am, x, cmd, 1.0, wind_ned, dt / k, True, True)
+    phi, theta, psi = quat_to_euler(*x[6:10])
+    out.update(
+        cleared="distance_m" in out,
+        heading_change_deg=round(math.degrees(psi), 1),
+        drift_m=round(max(abs(e) for e in res.series["east"]) if res.series["east"] else 0.0, 2),
+        tail_strike=out.get("tail_strike", False),
+        prop_strike="prop" in touched,
+    )
+    res.takeoff = out
     return res
 
 
@@ -2353,10 +2897,31 @@ def ground_run(am: AeroModel, v: float) -> dict:
         }
     return {
         "v": round(v, 2),
+        "wheels": bool(am.wheels),
         "free": {"alpha_deg": round(free.alpha_deg, 2), "elevator_deg": round(free.elevator_deg, 2)},
         "trims": trims,
         "glide": glides,
         "glide_from_m": GLIDE_START_M,
+    }
+
+
+def runway(am: AeroModel) -> dict | None:
+    """Take-off and landing on the landing gear (None: it has none): the take-off run from rest
+    (``simulate(..., takeoff=True)``), and the landing from the power-off glide at
+    GLIDE_START_M flown by the ``LandingPilot``: touchdown, peak load and the braked roll."""
+    if not am.wheels:
+        return None
+    to = simulate(am, duration=40.0, takeoff=True, log_every=0.1)
+    ld = simulate(am, None, 90.0, [], alt_m=GLIDE_START_M, glide=True, land=True, log_every=0.1)
+    return {
+        "takeoff": to.takeoff,
+        "takeoff_events": to.events,
+        "landing": ld.touchdown,
+        "landing_events": ld.events,
+        "tail_clearance_deg": round(math.degrees(tail_clearance(am)), 1),
+        "wheels": [w.name for w in am.wheels],
+        "rolling": GEAR_ROLL,
+        "braked": GEAR_BRAKE,
     }
 
 
@@ -2475,6 +3040,7 @@ def flight_test(
     spin = spin_entry(am, v, alt_m + 300.0)
     developed = developed_spin(am, v, alt_m + 800.0)
     near_ground = ground_run(am, v)
+    strip = runway(am)
     power = power_run(am, v)
     modes = {k: lin[k] for k in ("short_period", "phugoid", "dutch_roll", "roll", "spiral")}
     return {
@@ -2492,8 +3058,52 @@ def flight_test(
         "spin": spin,
         "developed_spin": developed,
         "ground": near_ground,
+        "runway": strip,
         "power": power,
     }
+
+
+def takeoff_lines(to: dict) -> list[str]:
+    """A take-off run (``Result.takeoff``) as text."""
+    if "liftoff_s" not in to:
+        return ["    take-off: DOES NOT LIFT OFF"]
+    line = (
+        f"    take-off: rotate at {to['v_r']:.1f} m/s after {to.get('rotate_at_m', 0):.0f} m, "
+        f"lift-off at {to['liftoff_mps']:.1f} m/s after {to['ground_roll_m']:.0f} m"
+    )
+    if to.get("cleared"):
+        line += (
+            f", {to['obstacle_m']:.0f} m up after {to['distance_m']:.0f} m ({to['time_s']:.1f} s), "
+            f"climbing {to['climb_mps']:.1f} m/s"
+        )
+    else:
+        line += f", NOT {to['obstacle_m']:.0f} m up by the end of the run"
+    out = [line]
+    warn = [
+        w for w, on in (("tail strike", to.get("tail_strike")), ("prop strike", to.get("prop_strike"))) if on
+    ]
+    if warn:
+        out.append(f"      {' and '.join(warn).upper()} on the take-off")
+    return out
+
+
+def runway_lines(rw: dict | None) -> list[str]:
+    """The card's take-off and landing on the wheels, as text."""
+    if not rw:
+        return []
+    out = [
+        f"  runway (wheels on grass: rolling {rw['rolling']}, braked {rw['braked']}; "
+        f"tail strike at {rw['tail_clearance_deg']:.0f} deg nose-up)"
+    ]
+    out += takeoff_lines(rw["takeoff"] or {})
+    ld = rw["landing"]
+    if ld:
+        out.append(
+            f"    landing (flared, then braked): on the {' and '.join(ld['first'])} "
+            f"at {ld['airspeed']:.1f} m/s, sinking {ld['sink_mps']:.2f} m/s, peak {ld['peak_g']:.1f} g; "
+            f"stops in {ld['slide_m']:.0f} m" + ("; THE PROP STRIKES" if ld["prop_strike"] else "")
+        )
+    return out
 
 
 def card_lines(card: dict) -> list[str]:
@@ -2599,13 +3209,19 @@ def card_lines(card: dict) -> list[str]:
             f"({f['theta_deg']:+.1f}): {verdict}"
         )
         td = g.get("touchdown")
-        if td:
+        if td and gd.get("wheels"):
+            lines.append(
+                f"    hands off it lands on the {' and '.join(td['first'])}: peak {td['peak_g']:.1f} g"
+                + ("; the prop strikes: flare it (see the runway)" if td["prop_strike"] else "")
+            )
+        elif td:
             lines.append(
                 f"    belly landing on the {' and '.join(td['first'])}: peak {td['peak_g']:.1f} g, "
                 f"slides {td['slide_m']:.0f} m on grass (friction {GROUND_FRICTION}), heading "
                 f"{td['heading_change_deg']:+.0f} deg"
                 + ("; the prop strikes: fold it or carry spares" if td["prop_strike"] else "")
             )
+    lines += runway_lines(card.get("runway"))
     pw = card.get("power")
     if pw:
         props = ", ".join(

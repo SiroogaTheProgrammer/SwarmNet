@@ -22,7 +22,8 @@ What it reports, and how:
 
 Honest limits: linear aerodynamics (no post-stall), induced drag within about 5 %, the
 fuselage only as an empirical pitching moment (none without ``[fuselage]``; its drag is in
-``parasite_cda_m2``), no elevator or flap model, no propeller slipstream, still air.
+``parasite_cda_m2``; the landing gear's comes from its wheels and struts, ``gear_cda_m2``),
+no elevator or flap model, no propeller slipstream, still air.
 """
 
 from __future__ import annotations
@@ -153,7 +154,7 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
     v_trim = math.sqrt(2 * weight / (rho * s * cl_trim)) if cl_trim and cl_trim > 0 else None
 
     # ---------------------------------------------------------------- drag at a flight speed
-    parasite = model.parasite_cda_m2
+    parasite = model.parasite_cda_m2 + model.gear_cda_m2
 
     def drag_coeffs(speed: float) -> tuple[float, float, float, float]:
         """(CL, alpha, CD induced, CD profile + parasite) in level flight at ``speed``."""
@@ -227,6 +228,8 @@ def analyse(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4
         "v_climb": best_climb["v"],
         "turns": [turn(30), turn(45)],
         "thrust_to_weight": (prop.static_thrust_n / weight) if prop else 0.0,
+        "parasite_cda_m2": model.parasite_cda_m2,
+        "gear_cda_m2": model.gear_cda_m2,
     }
 
     hover = None
@@ -366,6 +369,11 @@ def summary_lines(report: dict) -> list[str]:
         f"  endurance {p['endurance_min']:.0f} min, range {p['range_km']:.1f} km, max level "
         + (f"{p['v_max_level']:.1f} m/s" if p["v_max_level"] else "n/a"),
     ]
+    if p.get("gear_cda_m2"):
+        lines.append(
+            f"  drag area: body {p['parasite_cda_m2'] * 1e4:.0f} cm2 + landing gear "
+            f"{p['gear_cda_m2'] * 1e4:.0f} cm2 (wheels and struts, unfaired)"
+        )
     if report["hover"]:
         h = report["hover"]
         lines.append(f"  hover {h['power_w']:.0f} W, {h['endurance_min']:.1f} min on the battery")
