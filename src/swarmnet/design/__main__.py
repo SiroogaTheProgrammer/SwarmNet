@@ -202,6 +202,7 @@ def _loads_summary(m: Model, text: str | None, perf: dict, alt_m: float) -> dict
         "root_moment_nm": d["cases"][0]["root_moment_nm"],
         "elliptic_root_moment_nm": d["elliptic_root_moment_nm"],
         "tip_deflection_limit_m": d["tip_deflection_limit_m"],
+        "tip_twist_limit_deg": d["cases"][0]["tip_twist_deg"],  # elastic, in the pull-up
         "semi_span_m": m.wing.semi_span,
         "material": ae["material"],
         "v_divergence": ae["v_divergence"],

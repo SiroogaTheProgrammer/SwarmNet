@@ -1172,8 +1172,12 @@ void CadStudio::showAnalysis() {
                 row(tr("Ailerons at V_C"), num(100 * eff, 0) + QStringLiteral(" %"), eff < 0.7 ? QStringLiteral("warn") : QString());
             }
         }
-        row(tr("Tip deflection"), tr("%1 mm (%2 %)").arg(num(tip * 1000, 0), num(semi > 0 ? 100 * tip / semi : 0, 1)),
-            semi > 0 && tip / semi > 0.1 ? QStringLiteral("warn") : QString());
+        // and its elastic twist there, streamwise (a swept wing's bending included), in the pull-up
+        const double twist = ld.value(QStringLiteral("tip_twist_limit_deg")).toDouble();
+        row(tr("Tip deflection"),
+            tr("%1 mm (%2 %) · %3°").arg(num(tip * 1000, 0), num(semi > 0 ? 100 * tip / semi : 0, 1),
+                                        (twist >= 0 ? QStringLiteral("+") : QString()) + num(twist, 2)),
+            (semi > 0 && tip / semi > 0.1) || std::abs(twist) > 2.0 ? QStringLiteral("warn") : QString());
     }
     row(tr("Endurance"), num(a.value(QStringLiteral("endurance_min")).toDouble(), 0) + tr(" min"));
     row(tr("Range"), num(a.value(QStringLiteral("range_km")).toDouble(), 1) + tr(" km"));

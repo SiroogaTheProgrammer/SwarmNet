@@ -95,16 +95,29 @@ class _Aero:
             for i in range(len(self.gx))
         ]
 
-    def trim(self, cl: float) -> tuple[float, float]:
-        """(alpha rad, elevator rad) for ``cl`` at zero Cm; untrimmed (elevator 0) without one."""
+    def trim(self, cl: float, dcl: float = 0.0, dcm: float = 0.0) -> tuple[float, float]:
+        """(alpha rad, elevator rad) for ``cl`` at zero Cm; untrimmed (elevator 0) without one.
+        ``dcl`` and ``dcm`` are lift and moment that come on top (the wing's elastic twist)."""
+        cl0, cm0 = self.cl0 + dcl, self.cm0 + dcm
         if self.elev is not None:
             _, cl_d, cm_d = self.elev
             det = self.cl_a * cm_d - cl_d * self.cm_a
             if abs(det) > 1e-12:
-                a = ((cl - self.cl0) * cm_d + cl_d * self.cm0) / det
-                d = (self.cl_a * -self.cm0 - self.cm_a * (cl - self.cl0)) / det
+                a = ((cl - cl0) * cm_d + cl_d * cm0) / det
+                d = (self.cl_a * -cm0 - self.cm_a * (cl - cl0)) / det
                 return a, d
-        return (cl - self.cl0) / self.cl_a, 0.0
+        return (cl - cl0) / self.cl_a, 0.0
+
+    def coefficients(self, gam: list[float], x_ref: float) -> tuple[float, float]:
+        """CL and Cm about ``x_ref`` of a circulation (lifting forces at the bound vortices)."""
+        lat, lift, moment = self.lat, 0.0, 0.0
+        for g, p in zip(gam, lat.panels, strict=True):
+            st = lat.strips[p.strip]
+            if not st.vertical and g:
+                f = 2 * g * st.width
+                lift += f
+                moment += f * (x_ref - (p.a[0] + p.b[0]) / 2)
+        return lift / lat.s_ref, moment / (lat.s_ref * lat.c_ref)
 
 
 def wing_mass_kg(model: Model) -> float:
@@ -176,10 +189,13 @@ def analyse(
     *,
     material: str = "printed",
     v_max: float | None = None,
+    elastic: bool = True,
 ) -> dict:
     """The load cases, the spanwise loads of the worst, the spar's margin, and the wing's
     static aeroelasticity (``aeroelastic.py``: the skin of ``material``; ``v_max`` the top
-    speed, for the dive speed it must be clear to)."""
+    speed, for the dive speed it must be clear to). With ``elastic`` every case flies on the
+    flexible wing: its twist (and a swept wing's bending wash-out or wash-in) moves the lift
+    along the span, re-trimmed to the case's load factor."""
     if model.type == "multirotor":
         raise ValueError("a multirotor has no wing to load")
     lat = vlm.build(model, n_span, n_chord)
@@ -197,18 +213,79 @@ def analyse(
     dn = kg * rho * GUST_MPS * v_c * aero.cl_a / (2 * ws)
     n_stall_c = (v_c / v_s) ** 2
     sp = spar(model)
+    fw = aeroelastic.Flexible(model, lat, material=material, cap_area_m2=sp["cap_area_m2"] if sp else 0.0)
+    wing_strips = [st for st in lat.strips if st.role == "wing" and not st.vertical]
+    per_area = wing_mass_kg(model) / max(sum(st.chord * st.width for st in wing_strips), 1e-12)
+
+    q_div = fw.q_divergence(0.5 * rho * 400.0**2) if elastic else None
+
+    def flown(q: float, n_case: float, cl: float, held: tuple[float, float] | None) -> tuple:
+        """(alpha, elevator, circulation, elastic angles, flexible) for lift coefficient ``cl``:
+        trimmed, or with the elevator ``held`` at (alpha, elevator) of level flight (a gust).
+        Past the wing's divergence it flies rigid (flexible False)."""
+        flexible = elastic and (q_div is None or q < q_div)
+
+        def cl_lin(a: float, d: float) -> float:  # the trim's linear lift model
+            return aero.cl0 + aero.cl_a * a + (d * aero.elev[1] if aero.elev else 0.0)
+
+        def step(dcl: float, dcm: float) -> tuple:
+            """The case flown with ``dcl`` more lift than the linear model gives (the elastic
+            increment and the model's own error) and ``dcm`` more moment (the elastic
+            increment's); returns what those come out as."""
+            if held:
+                a, d = held[0] + (cl - dcl - cl_lin(*held)) / aero.cl_a, held[1]
+            else:
+                a, d = aero.trim(cl, dcl, dcm)
+            g = aero.gamma(a, d)
+            alpha_e, dg = [0.0] * fw.n, [0.0] * len(g)
+            if flexible:
+                torque = [
+                    t + lat.strips[k].airfoil.cm0 * lat.strips[k].chord ** 2 * lat.strips[k].width
+                    for t, k in zip(fw.torque_row(g), fw.right, strict=True)
+                ]
+                relief = [  # the wing's weight bends it back, per unit q
+                    n_case * G * per_area * lat.strips[k].chord * lat.strips[k].width / q for k in fw.right
+                ]
+                alpha_e = fw.solve(q, torque, [li - r for li, r in zip(fw.lift_row(g), relief, strict=True)])
+                dg = fw.gamma(alpha_e)
+            total = [gi + di for gi, di in zip(g, dg, strict=True)]
+            extra = (
+                aero.coefficients(total, model.cg_x)[0] - cl_lin(a, d),
+                aero.coefficients(dg, model.cg_x)[1],
+            )
+            return a, d, total, alpha_e, extra
+
+        # the extra lift and moment (dcl, dcm) feed the trim that makes them: nearly affine, so
+        # one secant solve of x = F(x), then a few fixed-point passes to polish it; the wing
+        # then carries exactly the case's lift
+        x = (0.0, 0.0)
+        f0 = step(*x)[4]
+        h = 1e-3
+        fa, fb = step(h, 0.0)[4], step(0.0, h)[4]
+        j = [[(fa[0] - f0[0]) / h, (fb[0] - f0[0]) / h], [(fa[1] - f0[1]) / h, (fb[1] - f0[1]) / h]]
+        m00, m01, m10, m11 = 1 - j[0][0], -j[0][1], -j[1][0], 1 - j[1][1]
+        det = m00 * m11 - m01 * m10
+        if abs(det) > 1e-12:
+            x = ((f0[0] * m11 - m01 * f0[1]) / det, (m00 * f0[1] - m10 * f0[0]) / det)
+        for _ in range(20):
+            fx = step(*x)[4]
+            done = max(abs(fx[0] - x[0]), abs(fx[1] - x[1])) < 1e-10
+            x = fx
+            if done:
+                break
+        a, d, gam, alpha_e, _ = step(*x)
+        return a, d, gam, alpha_e, flexible
 
     cases = []
 
     def case(name: str, n_case: float, v: float, gust: bool) -> None:
         q = 0.5 * rho * v * v
         cl = n_case * weight / (q * s)
-        if gust:  # trimmed in level flight, then the gust's angle with the elevator held
-            a1, d1 = aero.trim(weight / (q * s))
-            a, d = a1 + (cl - weight / (q * s)) / aero.cl_a, d1
-        else:
-            a, d = aero.trim(cl)
-        dist = _distribution(model, lat, aero.gamma(a, d), q, sp, n_case)
+        # a gust: trimmed in level flight, then the gust's angle with the elevator held
+        held = flown(q, 1.0, weight / (q * s), None)[:2] if gust else None
+        a, d, gam, alpha_e, flexible = flown(q, n_case, cl, held)
+        dist = _distribution(model, lat, gam, q, sp, n_case)
+        tip = max(range(fw.n), key=lambda i: fw.span_pos[i])
         root = dist["rows"][0]
         worst = max(dist["rows"], key=lambda r: r.get("stress_pa", 0.0))
         cases.append(
@@ -225,6 +302,8 @@ def analyse(
                 "max_stress_pa": worst.get("stress_pa"),
                 "max_stress_y": worst["y"],
                 "tip_deflection_m": dist["rows"][-1].get("deflection_m"),
+                "tip_twist_deg": math.degrees(alpha_e[tip]),  # elastic, streamwise
+                "past_divergence": elastic and not flexible,  # flown rigid
                 "rows": dist["rows"],
             }
         )
@@ -235,7 +314,7 @@ def analyse(
     case(f"gust +{GUST_MPS:g} m/s at V_C", up, v_c, True)
     case(f"gust -{GUST_MPS:g} m/s at V_C", down, v_c, True)
     q_c = 0.5 * rho * v_c * v_c
-    one_g = _distribution(model, lat, aero.gamma(*aero.trim(weight / (q_c * s))), q_c, sp, 1.0)
+    one_g = _distribution(model, lat, flown(q_c, 1.0, weight / (q_c * s), None)[2], q_c, sp, 1.0)
 
     out: dict = {
         "n_limit": n,
@@ -247,15 +326,8 @@ def analyse(
         "elliptic_root_moment_nm": geometry.root_bending_moment(model.mass_kg, model.wing.span, n),
         "spar": sp,
         "wing_mass_kg": wing_mass_kg(model),
-        "aeroelastic": aeroelastic.analyse(
-            model,
-            lat,
-            material=material,
-            cap_area_m2=sp["cap_area_m2"] if sp else 0.0,
-            v_cruise=v_c,
-            v_max=v_max,
-            rho=rho,
-        ),
+        "elastic": elastic,
+        "aeroelastic": aeroelastic.analyse(model, lat, v_cruise=v_c, v_max=v_max, rho=rho, flexible=fw),
         "cases": [{k: v for k, v in c.items() if k != "rows"} for c in cases],
     }
     if sp is not None:
@@ -289,6 +361,8 @@ def lines(d: dict, model: Model) -> list[str]:
             f"  {c['name']:<26} n {c['n']:+.2f}  alpha {c['alpha_deg']:5.1f} deg"
             f"  root: shear {c['root_shear_n']:.1f} N, moment {c['root_moment_nm']:.2f} N·m,"
             f" torque {c['root_torque_nm']:+.2f} N·m{stress}"
+            + (f", tip twists {c['tip_twist_deg']:+.2f} deg" if d["elastic"] else "")
+            + (" (past divergence: rigid)" if c.get("past_divergence") else "")
         )
     pull = d["cases"][0]
     out.append(
