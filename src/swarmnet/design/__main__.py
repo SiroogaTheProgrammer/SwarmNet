@@ -272,12 +272,18 @@ def _fly(a: argparse.Namespace, m: Model, out) -> int:
         f"  height change {sm['alt_change_m']:+.1f} m   stalled {sm['stalled_s']:.1f} s",
         *[f"  {e}" for e in res.events],
     ]
-    if any("ground" in e for e in res.events) and len(res.t) > 2:
-        s, k = res.series, min(5, len(res.t) - 1)
-        sink = (s["alt"][-1 - k] - s["alt"][-1]) / (res.t[-1] - res.t[-1 - k])
+    td = res.touchdown
+    if td:
         lines.append(
-            f"  touchdown {s['v'][-1]:.1f} m/s, sinking {sink:.2f} m/s, pitch {s['theta'][-1]:+.1f} deg, "
-            f"{s['north'][-1]:.0f} m along (CG at ground level: no landing gear modelled)"
+            f"  touchdown on the {' and '.join(td['first'])}: {td['airspeed']:.1f} m/s, sinking "
+            f"{td['sink_mps']:.2f} m/s, pitch {td['pitch_deg']:+.1f} deg, bank {td['bank_deg']:+.1f} deg"
+        )
+        lines.append(
+            f"  belly landing: peak {td['peak_g']:.1f} g, slid {td['slide_m']:.1f} m, heading "
+            f"{td['heading_change_deg']:+.0f} deg"
+            + (", PROP STRIKE" if td["prop_strike"] else "")
+            + (", at rest" if td["at_rest"] else ", still moving")
+            + (f", ended {td['final_bank_deg']:+.0f} deg bank" if abs(td["final_bank_deg"]) > 30 else "")
         )
     d["lines"] = lines
     out(d, lines)

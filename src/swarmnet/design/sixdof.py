@@ -37,8 +37,11 @@ alpha-dot terms); the fins stall in strips like the wing and the fuselage adds i
 drag (Allen and Perkins), so a held spin settles and its recovery is flown, but the
 tailplane's wake never blankets the fin and rudder, so a flat spin is not predicted (tested);
 a control surface's deflection moves its strips' zero-lift angle and stall; ground effect (``ground``: the
-lattice with its image in the ground) acts within a span or two of it, level, with no landing
-gear, so touchdown is the CG reaching the ground. The linear modes in
+lattice with its image in the ground) acts within a span or two of it, level. The airframe
+meets the ground at the outermost points of its 3D model (``contact_points``), each a spring
+and damper with sliding friction on grass, so a glide ends in a belly landing that slides to
+a stop, a banked touchdown catches a wingtip, and a prop that sticks out below the belly
+strikes; no wheels (tested in ``tests/test_contact.py``). The linear modes in
 ``synth.dynamics`` come from the same derivatives; the tests check the nonlinear response
 against them.
 """
@@ -50,7 +53,7 @@ import math
 import random
 from dataclasses import asdict, dataclass, field
 
-from . import airfoils, controls, ground, slipstream, vlm
+from . import airfoils, controls, geometry, ground, slipstream, vlm
 from .geometry import body_profile
 from .model import Model, prop_discs
 from .performance import analyse
@@ -166,10 +169,15 @@ class AeroModel:
     # fuselage cross-flow (Allen and Perkins): stations (x, z body axes from the CG, m; and the
     # side and vertical cross-flow drag areas eta Cdc h dx, eta Cdc w dx, m^2)
     body: tuple[tuple[float, float, float, float], ...] = ()
+    # where the airframe can touch the ground (body axes from the CG) and the springs there
+    contacts: tuple[Contact, ...] = ()
+    contact_reach: float = 0.0  # m: the farthest contact point from the CG
+    contact_k: float = 0.0  # N/m, each point
+    contact_c: float = 0.0  # N s/m, each point
 
     def to_dict(self) -> dict:
         d = asdict(self)
-        for k in ("strips", "slip", "body"):  # geometry and tables, not results
+        for k in ("strips", "slip", "body", "contacts"):  # geometry and tables, not results
             d.pop(k)
         return d
 
@@ -303,6 +311,7 @@ def aero_model(
         k_induced=ge["k_induced"],
         body=body_crossflow(model, iner["cg_z_m"]),
         **power,
+        **_contacts(model, iner["cg_z_m"], iner["mass_kg"], power),
     )
 
 
@@ -967,6 +976,7 @@ def _derivative(
     throttle: float,
     wind_ned: tuple,
     ground: bool = False,
+    contact: bool = False,
 ) -> list[float]:
     """State derivative. The alpha-dot terms make the vertical force depend on its own result
     (w-dot), so it is solved by fixed-point iteration: the loop gain is
@@ -979,15 +989,16 @@ def _derivative(
     ur, vr, wr = u - wb[0], v - wb[1], w - wb[2]
     m = am.mass
     gb = (rm[2][0] * G, rm[2][1] * G, rm[2][2] * G)  # gravity (0, 0, g) NED, in body axes
+    cf, cm = (contact_forces(am, x)[:2]) if contact else ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
     alpha_dot = 0.0
     for _ in range(ALPHA_DOT_ITERATIONS):
         a = aero_forces(am, (ur, vr, wr), (p, q, r), surf, throttle, alpha_dot, -x[2] if ground else None)
-        du = r * v - q * w + gb[0] + a.force[0] / m
-        dw = q * u - p * v + gb[2] + a.force[2] / m
+        du = r * v - q * w + gb[0] + (a.force[0] + cf[0]) / m
+        dw = q * u - p * v + gb[2] + (a.force[2] + cf[2]) / m
         alpha_dot = (ur * dw - wr * du) / max(1e-6, ur * ur + wr * wr)
-    dv = p * w - r * u + gb[1] + a.force[1] / m
+    dv = p * w - r * u + gb[1] + (a.force[1] + cf[1]) / m
     ixx, iyy, izz, ixz = am.ixx, am.iyy, am.izz, am.ixz
-    lm, mm, nm = a.moment
+    lm, mm, nm = a.moment[0] + cm[0], a.moment[1] + cm[1], a.moment[2] + cm[2]
     # I w_dot = M - w x (I w), with the xz product of inertia
     h1 = lm - (q * r * (izz - iyy) - ixz * p * q)
     h2 = mm - (p * r * (ixx - izz) + ixz * (p * p - r * r))
@@ -1006,6 +1017,170 @@ def _derivative(
         target = max(-MAX_DEFLECTION, min(MAX_DEFLECTION, cmd.get(ch, 0.0)))
         out.append((target - x[i]) / SERVO_TAU)
     return out
+
+
+# ---------------------------------------------------------------------------- ground contact
+# The airframe meets the ground where the 3D model says it does: the outermost points of its
+# skin (wing, tail, fin, fuselage, nacelles, motors), each a spring and damper with sliding
+# friction. These designs belly-land (no wheels). The rim of each prop disc only reports a
+# prop strike: a stopped blade may lie level, a turning one breaks or folds; neither holds
+# the aircraft up.
+CONTACT_SINK_M = 0.015  # the weight on three points sinks them this far (grass, foam belly)
+CONTACT_ZETA = 0.7  # damping of that spring, of critical
+GROUND_FRICTION = 0.4  # sliding friction on grass: a belly landing
+CONTACT_SLIP = 0.05  # m/s: friction fades in below this sliding speed (no stick-slip chatter)
+CONTACT_DIRECTIONS = 160  # directions over the sphere whose extreme skin points can touch
+CONTACT_SKIP = ("structure", "internal")  # inside the skin
+PROP_RIM_POINTS = 12
+CONTACT_MERGE_M = 0.03  # skin points closer than this are one contact (one spring per patch)
+CONTACT_SUBSTEPS = 4  # integration steps per time step while a contact point is near the ground
+REST_SPEED = 0.2  # m/s over the ground, and turning under 0.2 rad/s: at rest
+
+
+@dataclass(frozen=True)
+class Contact:
+    x: float  # body axes from the CG (x forward, y right, z down), m
+    y: float
+    z: float
+    part: str  # the part it belongs to: wing, tail, fin, fuselage, pod, nacelle, motor, prop...
+
+
+def contact_points(
+    model: Model, cg_z: float, discs: tuple = (), disc_radius: float = 0.0, thrust_dir=(1.0, 0.0, 0.0)
+) -> tuple[Contact, ...]:
+    """The points of the 3D model (``geometry.build``) that can touch a flat ground in any
+    attitude: for each of CONTACT_DIRECTIONS directions spread over the sphere, the skin
+    vertex farthest along it (the convex hull's corners, so the belly, nose, tail, wingtips,
+    fin tip; those within CONTACT_MERGE_M of a lower one dropped, so a small part such as a
+    spinner is one spring, not a dozen), and points round the rim of each prop disc."""
+    pts: list[tuple[float, float, float, str]] = []
+    for part in geometry.build(model):
+        if part.group in CONTACT_SKIP or part.kind in ("prop", "rotor"):
+            continue
+        # a control surface touches as what it is (aileron, elevator, rudder, flap)
+        label = part.name.split(" (")[0].split()[-1] if part.kind == "control" else part.kind
+        for x, y, z in part.vertices:
+            pts.append((model.cg_x - x, y, cg_z - z, label))
+    if not pts:
+        return ()
+    chosen: dict[tuple[float, float, float], tuple[float, float, float, str]] = {}
+    golden = math.pi * (3.0 - math.sqrt(5.0))
+    n = CONTACT_DIRECTIONS
+    dirs = [
+        (1.0, 0.0, 0.0),
+        (-1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, -1.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (0.0, 0.0, -1.0),
+    ]
+    for i in range(n):
+        dz = 1.0 - 2.0 * (i + 0.5) / n
+        rr = math.sqrt(max(0.0, 1.0 - dz * dz))
+        dx, dy = rr * math.cos(i * golden), rr * math.sin(i * golden)
+        dirs += [(dx, dy, dz), (dx, -dy, dz)]  # mirrored: a symmetric airframe gets symmetric contacts
+    for dx, dy, dz in dirs:
+        best = max(pts, key=lambda q: q[0] * dx + q[1] * dy + q[2] * dz)
+        chosen[(round(best[0], 3), round(best[1], 3), round(best[2], 3))] = best
+    out: list[Contact] = []
+    for c in sorted(chosen.values(), key=lambda q: -q[2]):  # lowest first: it carries the patch
+        if all((c[0] - o.x) ** 2 + (c[1] - o.y) ** 2 + (c[2] - o.z) ** 2 > CONTACT_MERGE_M**2 for o in out):
+            out.append(Contact(*c))
+    if discs and disc_radius > 0:
+        ax = thrust_dir
+        # two unit vectors in the disc plane
+        e1 = (0.0, 1.0, 0.0) if abs(ax[1]) < 0.9 else (1.0, 0.0, 0.0)
+        e1 = _unit3(_sub3(e1, tuple(_dot3(e1, ax) * a for a in ax)))
+        e2 = _cross3(ax, e1)
+        for d in discs:
+            for k in range(PROP_RIM_POINTS):
+                t = 2 * math.pi * k / PROP_RIM_POINTS
+                c, sn = math.cos(t) * disc_radius, math.sin(t) * disc_radius
+                out.append(
+                    Contact(
+                        d[0] + c * e1[0] + sn * e2[0],
+                        d[1] + c * e1[1] + sn * e2[1],
+                        d[2] + c * e1[2] + sn * e2[2],
+                        "prop",
+                    )
+                )
+    return tuple(out)
+
+
+def _dot3(a, b) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _sub3(a, b) -> tuple[float, float, float]:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _cross3(a, b) -> tuple[float, float, float]:
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _unit3(a) -> tuple[float, float, float]:
+    n = math.sqrt(_dot3(a, a)) or 1.0
+    return (a[0] / n, a[1] / n, a[2] / n)
+
+
+def _contacts(model: Model, cg_z: float, mass: float, power: dict) -> dict:
+    """AeroModel's contact fields: the points and each one's spring and damper (the weight on
+    three points sinks them CONTACT_SINK_M, damped CONTACT_ZETA of critical)."""
+    area = power.get("disc_area", 0.0)
+    pts = contact_points(
+        model,
+        cg_z,
+        power.get("discs", ()),
+        math.sqrt(area / math.pi) if area else 0.0,
+        power.get("thrust_dir", (1.0, 0.0, 0.0)),
+    )
+    if not pts:
+        return {}
+    k = mass * G / (3 * CONTACT_SINK_M)
+    return {
+        "contacts": pts,
+        "contact_reach": max(math.sqrt(c.x * c.x + c.y * c.y + c.z * c.z) for c in pts),
+        "contact_k": k,
+        "contact_c": 2 * CONTACT_ZETA * math.sqrt(k * mass / 3),
+    }
+
+
+def contact_forces(am: AeroModel, x: list[float]) -> tuple[list[float], list[float], float, set[str]]:
+    """The ground's push on the airframe (force N and moment N m, body axes), the total normal
+    load (N) and the parts touching: each contact point below the ground (NED z = 0) is a
+    spring and damper along the vertical and slides with Coulomb friction (a prop rim point
+    only reports that it touched)."""
+    f = [0.0, 0.0, 0.0]
+    m = [0.0, 0.0, 0.0]
+    if not am.contacts or -x[2] > am.contact_reach:
+        return f, m, 0.0, set()
+    u, v, w = x[3], x[4], x[5]
+    p, q, r = x[10], x[11], x[12]
+    rm = _rot(*x[6:10])
+    load, parts = 0.0, set()
+    for c in am.contacts:
+        depth = x[2] + rm[2][0] * c.x + rm[2][1] * c.y + rm[2][2] * c.z
+        if depth <= 0.0:
+            continue
+        parts.add(c.part)
+        if c.part == "prop":
+            continue
+        bx, by, bz = u + q * c.z - r * c.y, v + r * c.x - p * c.z, w + p * c.y - q * c.x
+        vn = [rm[i][0] * bx + rm[i][1] * by + rm[i][2] * bz for i in range(3)]
+        n = am.contact_k * depth + am.contact_c * vn[2]
+        if n <= 0.0:
+            continue
+        slide = max(math.hypot(vn[0], vn[1]), CONTACT_SLIP)
+        fn = (-GROUND_FRICTION * n * vn[0] / slide, -GROUND_FRICTION * n * vn[1] / slide, -n)
+        fb = [rm[0][i] * fn[0] + rm[1][i] * fn[1] + rm[2][i] * fn[2] for i in range(3)]
+        for i in range(3):
+            f[i] += fb[i]
+        m[0] += c.y * fb[2] - c.z * fb[1]
+        m[1] += c.z * fb[0] - c.x * fb[2]
+        m[2] += c.x * fb[1] - c.y * fb[0]
+        load += n
+    return f, m, load, parts
 
 
 # ---------------------------------------------------------------------------- trim
@@ -1353,6 +1528,8 @@ class Result:
     t: list[float] = field(default_factory=list)
     series: dict[str, list[float]] = field(default_factory=dict)
     events: list[str] = field(default_factory=list)
+    # the first touch of the ground and what followed (None: never touched); see ``simulate``
+    touchdown: dict | None = None
 
     def summary(self) -> dict:
         s = self.series
@@ -1377,7 +1554,35 @@ class Result:
             "series": self.series,
             "events": self.events,
             "summary": self.summary(),
+            "touchdown": self.touchdown,
         }
+
+
+def rk4_step(
+    am: AeroModel,
+    x: list[float],
+    cmd: dict[str, float],
+    throttle: float,
+    wind: tuple,
+    h: float,
+    ground: bool = False,
+    contact: bool = False,
+) -> list[float]:
+    """One fourth-order Runge-Kutta step of ``h`` seconds, the attitude quaternion renormalised."""
+    k1 = _derivative(am, x, cmd, throttle, wind, ground, contact)
+    k2 = _derivative(
+        am, [a + 0.5 * h * b for a, b in zip(x, k1, strict=True)], cmd, throttle, wind, ground, contact
+    )
+    k3 = _derivative(
+        am, [a + 0.5 * h * b for a, b in zip(x, k2, strict=True)], cmd, throttle, wind, ground, contact
+    )
+    k4 = _derivative(
+        am, [a + h * b for a, b in zip(x, k3, strict=True)], cmd, throttle, wind, ground, contact
+    )
+    x = [a + h / 6 * (b + 2 * c + 2 * d + e) for a, b, c, d, e in zip(x, k1, k2, k3, k4, strict=True)]
+    qn = math.sqrt(sum(c * c for c in x[6:10]))
+    x[6:10] = [c / qn for c in x[6:10]]
+    return x
 
 
 def simulate(
@@ -1397,6 +1602,7 @@ def simulate(
     discrete_gust: tuple[float, float, float] | None = None,
     ground_effect: bool = True,
     glide: bool = False,
+    contact: bool = True,
 ) -> Result:
     """Trim at ``v`` (default: the design's trim speed), then fly ``duration`` seconds with the
     given inputs added to the trim controls. ``discrete_gust`` is a discrete vertical "1 - cos" gust
@@ -1404,7 +1610,13 @@ def simulate(
     specifications: the air rises over 2H of flight path and falls back. Within a span or two
     of the ground (``alt_m`` is the CG's height above it) ground effect acts, from the trim on;
     ``ground_effect=False`` flies the same run as if in free air. ``glide`` starts in the steady
-    power-off glide at ``v`` instead of level flight."""
+    power-off glide at ``v`` instead of level flight.
+
+    The airframe meets the ground at its contact points (``contact_forces``) and slides to a
+    stop: ``Result.touchdown`` holds the first touch (time, airspeed, sink rate, attitude, the
+    parts that touched) and what followed (peak ground load, slide, heading change, whether
+    the prop struck, at rest or not); the run ends at rest. ``contact=False`` (or a design
+    with no 3D model) ends it when the CG reaches the ground."""
     v = v or am.v_trim
     near = ground_effect and ground_factors(am, alt_m) is not None
     tr = trim(am, v, flap_deg=flap_deg, h_agl=alt_m if near else None, throttle=0.0 if glide else None)
@@ -1450,8 +1662,57 @@ def simulate(
     steps = int(round(duration / dt))
     log_n = max(1, int(round(log_every / dt)))
     stalled_logged = False
+    use_contact = contact and bool(am.contacts)
+    td: dict | None = None
+    touched: set[str] = set()
+    rest_s = 0.0
     for n in range(steps + 1):
         t = n * dt
+        if use_contact and -x[2] <= am.contact_reach:
+            _, _, load, parts = contact_forces(am, x)
+            if "prop" in parts and "prop" not in touched:
+                res.events.append(f"t={t:.2f} s: prop strike")
+                touched.add("prop")
+            parts.discard("prop")
+            if parts:
+                rm = _rot(*x[6:10])
+                vn = [rm[i][0] * x[3] + rm[i][1] * x[4] + rm[i][2] * x[5] for i in range(3)]
+                phi, theta, psi = quat_to_euler(*x[6:10])
+                if td is None:
+                    touched -= parts  # the first touch is its own event
+                    td = {
+                        "t_s": round(t, 3),
+                        "airspeed": round(math.sqrt(x[3] ** 2 + x[4] ** 2 + x[5] ** 2), 2),
+                        "sink_mps": round(vn[2], 2),
+                        "ground_speed": round(math.hypot(vn[0], vn[1]), 2),
+                        "pitch_deg": round(math.degrees(theta), 1),
+                        "bank_deg": round(math.degrees(phi), 1),
+                        "first": sorted(parts),
+                        "north": x[0],
+                        "east": x[1],
+                        "psi": psi,
+                        "peak_g": 0.0,
+                    }
+                    res.events.append(
+                        f"t={t:.2f} s: reached the ground on the {' and '.join(sorted(parts))}, "
+                        f"sinking {vn[2]:.2f} m/s at {math.hypot(vn[0], vn[1]):.1f} m/s"
+                    )
+                for part in sorted(parts - touched):
+                    res.events.append(f"t={t:.2f} s: the {part} touches")
+                touched |= parts
+                td["peak_g"] = max(td["peak_g"], load / (am.mass * G))
+                still = math.hypot(vn[0], vn[1]) < REST_SPEED and max(abs(c) for c in x[10:13]) < 0.2
+                rest_s = rest_s + dt if still else 0.0
+                td.update(
+                    slide_m=math.hypot(x[0] - td["north"], x[1] - td["east"]),
+                    heading_change_deg=math.degrees(
+                        math.atan2(math.sin(psi - td["psi"]), math.cos(psi - td["psi"]))
+                    ),
+                    final_bank_deg=math.degrees(phi),
+                    final_pitch_deg=math.degrees(theta),
+                )
+            else:
+                rest_s = 0.0
         cmd = pilot.command(x, trim_surf) if pilot else dict(trim_surf)
         thr = thr0
         for inp in inputs:
@@ -1519,22 +1780,36 @@ def simulate(
             res.t.append(round(t, 6))
             for k, val in zip(keys, row, strict=True):
                 res.series[k].append(val)
-            if a.stalled > 0.5 and not stalled_logged:
+            if a.stalled > 0.5 and not stalled_logged and td is None:
                 res.events.append(f"t={t:.2f} s: stall (alpha {math.degrees(a.alpha):.1f} deg)")
                 stalled_logged = True
-            if -x[2] < 0:
+            if not use_contact and -x[2] < 0:
                 res.events.append(f"t={t:.2f} s: reached the ground")
                 break
+        if use_contact and (rest_s >= 0.5 or -x[2] < -am.contact_reach):
+            if -x[2] < -am.contact_reach:
+                res.events.append(f"t={t:.2f} s: through the ground (a contact point missed)")
+            else:
+                res.events.append(f"t={t:.2f} s: at rest, {td['slide_m']:.1f} m from the first touch")
+            break
         if n == steps:
             break
-        ge = ground_effect
-        k1 = _derivative(am, x, cmd, thr, wind, ge)
-        k2 = _derivative(am, [a + 0.5 * dt * b for a, b in zip(x, k1, strict=True)], cmd, thr, wind, ge)
-        k3 = _derivative(am, [a + 0.5 * dt * b for a, b in zip(x, k2, strict=True)], cmd, thr, wind, ge)
-        k4 = _derivative(am, [a + dt * b for a, b in zip(x, k3, strict=True)], cmd, thr, wind, ge)
-        x = [a + dt / 6 * (b + 2 * c + 2 * d + e) for a, b, c, d, e in zip(x, k1, k2, k3, k4, strict=True)]
-        qn = math.sqrt(sum(c * c for c in x[6:10]))
-        x[6:10] = [c / qn for c in x[6:10]]
+        # on the ground the contact springs and dampers are the stiffest terms: smaller steps
+        sub = CONTACT_SUBSTEPS if use_contact and -x[2] <= am.contact_reach else 1
+        for _ in range(sub):
+            x = rk4_step(am, x, cmd, thr, wind, dt / sub, ground_effect, use_contact)
+    if td is not None:
+        res.touchdown = {
+            **{k: v_ for k, v_ in td.items() if k not in ("north", "east", "psi")},
+            "peak_g": round(td["peak_g"], 2),
+            "slide_m": round(td.get("slide_m", 0.0), 2),
+            "heading_change_deg": round(td.get("heading_change_deg", 0.0), 1),
+            "final_bank_deg": round(td.get("final_bank_deg", 0.0), 1),
+            "final_pitch_deg": round(td.get("final_pitch_deg", 0.0), 1),
+            "parts": sorted(touched),
+            "prop_strike": "prop" in touched,
+            "at_rest": rest_s >= 0.5,
+        }
     return res
 
 
@@ -1907,8 +2182,9 @@ def ground_run(am: AeroModel, v: float) -> dict:
     """Ground effect on the card: level trim at ``v`` with the CG at a tenth, a quarter and half
     a span above the ground against free air (drag, angle of attack, the elevator to hold it,
     throttle), and a hands-off power-off glide from GLIDE_START_M to the ground, flown with and
-    without ground effect: the sink rate and pitch at touchdown (CG at ground level: no landing
-    gear is modelled) show whether the ground cushions the aircraft or drops its nose."""
+    without ground effect: the sink rate and pitch at the first touch show whether the ground
+    cushions the aircraft or drops its nose; then the belly landing (``touchdown``: the parts
+    that touched, peak ground load, slide on grass, prop strike)."""
     free = trim(am, v)
     trims = []
     for hb in GROUND_HEIGHTS:
@@ -1926,16 +2202,23 @@ def ground_run(am: AeroModel, v: float) -> dict:
     glides = {}
     for key, ge in (("ground", True), ("free", False)):
         r = simulate(am, v, 60.0, [], alt_m=GLIDE_START_M, glide=True, ground_effect=ge, log_every=0.01)
-        s, t = r.series, r.t
-        k = min(5, len(t) - 1)
+        s, t, td = r.series, r.t, r.touchdown
+        if td is None:  # no contact points (or the run ended in the air): the last sample
+            k = min(5, len(t) - 1)
+            i = len(t) - 1
+            sink = (s["alt"][-1 - k] - s["alt"][-1]) / (t[-1] - t[-1 - k]) if k else 0.0
+        else:
+            i = min(range(len(t)), key=lambda j: abs(t[j] - td["t_s"]))
+            sink = td["sink_mps"]
         glides[key] = {
-            "t_s": round(t[-1], 2),
-            "distance_m": round(s["north"][-1], 1),
-            "sink_mps": round((s["alt"][-1 - k] - s["alt"][-1]) / (t[-1] - t[-1 - k]), 2) if k else 0.0,
-            "theta_deg": round(s["theta"][-1], 1),
-            "alpha_deg": round(s["alpha"][-1], 1),
-            "v": round(s["v"][-1], 1),
-            "reached_ground": any("ground" in e for e in r.events),
+            "t_s": round(t[i], 2),
+            "distance_m": round(s["north"][i], 1),
+            "sink_mps": round(sink, 2),
+            "theta_deg": round(s["theta"][i], 1),
+            "alpha_deg": round(s["alpha"][i], 1),
+            "v": round(s["v"][i], 1),
+            "reached_ground": td is not None or any("ground" in e for e in r.events),
+            "touchdown": td,
         }
     return {
         "v": round(v, 2),
@@ -2184,6 +2467,14 @@ def card_lines(card: dict) -> list[str]:
             f"(free air {f['sink_mps']:.2f}), pitch {g['theta_deg']:+.1f} deg "
             f"({f['theta_deg']:+.1f}): {verdict}"
         )
+        td = g.get("touchdown")
+        if td:
+            lines.append(
+                f"    belly landing on the {' and '.join(td['first'])}: peak {td['peak_g']:.1f} g, "
+                f"slides {td['slide_m']:.0f} m on grass (friction {GROUND_FRICTION}), heading "
+                f"{td['heading_change_deg']:+.0f} deg"
+                + ("; the prop strikes: fold it or carry spares" if td["prop_strike"] else "")
+            )
     pw = card.get("power")
     if pw:
         props = ", ".join(
