@@ -39,11 +39,22 @@ public:
     QString resolvePart(const QString &name) const;  // a CAD part name for `name`, or empty
     // The same, for model `code`: opens it first when another is shown.
     void playActionFor(const QString &code, const QJsonObject &action);
+    // The aircraft on screen, edits included: what the workbench's other steps analyse and fly.
+    QString currentToml() const { return patched(); }
+    QString code() const { return code_; }
+    int revision() const { return revision_; }
+    QString label() const { return label_; }
+    bool edited() const { return dirty_; }
+    QString displayName() const;  // "FWX rev 2", "FWX rev 2 · edited", "synthesis #1 · unsaved"
+    // In the workbench the shared aircraft bar picks the model; hide this page's own picker.
+    void setPickerVisible(bool on);
 
 signals:
     void savedRevision(const QString &code, int revision);
     // "Balance" in the tools pill: the model as it stands now, edits included
     void balanceRequested(const QString &toml, const QString &label);
+    // a model was opened, or an edit re-meshed: the aircraft on screen is now currentToml()
+    void aircraftChanged();
 
 private:
     void loadModel();

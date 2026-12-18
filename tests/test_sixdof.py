@@ -1,0 +1,276 @@
+"""Control derivatives and the six-degree-of-freedom flight simulation (design/controls.py,
+design/sixdof.py), checked against theory and against the linear modes of synth.dynamics."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import math
+from functools import cache
+from pathlib import Path
+
+import pytest
+
+from swarmnet.design import Fleet, Surface, analyse, controls, sixdof, vlm
+from swarmnet.design.__main__ import main as cli
+from swarmnet.design.synth import dynamics
+
+FLEET = Path(__file__).resolve().parents[1] / "fleet"
+WINGED = ("FWX", "FLX", "QPX", "TWX", "STX")
+
+
+@cache
+def _model(code: str):
+    return Fleet.load(FLEET).latest(code)
+
+
+@cache
+def _am(code: str) -> sixdof.AeroModel:
+    return sixdof.aero_model(_model(code))
+
+
+# ---------------------------------------------------------------- controls
+
+
+def test_flap_effectiveness_follows_thin_airfoil_theory() -> None:
+    assert controls.effectiveness(0.0) == pytest.approx(0.0, abs=1e-12)
+    assert controls.effectiveness(1.0) == pytest.approx(1.0)
+    # Anderson fig. 4.29: a quarter-chord flap turns the section by about 0.6 of its deflection
+    assert controls.effectiveness(0.25) == pytest.approx(0.609, abs=0.01)
+    vals = [controls.effectiveness(i / 20) for i in range(21)]
+    assert vals == sorted(vals)
+
+
+@pytest.mark.parametrize("code", WINGED)
+def test_controls_do_the_obvious_thing(code: str) -> None:
+    c = _am(code).control
+    assert c["elevator"]["cm"] < 0 < c["elevator"]["cl"]  # trailing edge down: nose down
+    assert c["aileron"]["croll"] > 0  # roll right
+    assert abs(c["aileron"]["cl"]) < 0.02 * abs(c["elevator"]["cl"]) + 1e-3  # antisymmetric: no lift
+    if "rudder" in c and c["rudder"]["cy"]:
+        assert c["rudder"]["cn"] < 0  # trailing edge left: nose left
+
+
+def test_v_tail_ruddervators_mix_elevator_and_rudder() -> None:
+    base = _model("FWX")
+    vtail = Surface(
+        "vtail",
+        "vtail",
+        x=0.9,
+        span=0.6,
+        root_chord=0.16,
+        tip_chord=0.1,
+        dihedral_deg=35.0,
+        airfoil="naca0009",
+        controls=("ruddervator",),
+    )
+    m = dataclasses.replace(base, surfaces=(base.wing, vtail))
+    d = controls.derivatives(m, vlm.build(m), 2.0, (m.cg_x, 0.0, 0.0))
+    assert d["elevator"]["cm"] < 0 < d["elevator"]["cl"]  # both halves down: nose down
+    assert d["rudder"]["cn"] < 0, d["rudder"]  # differential: nose left, as a plain rudder
+    assert d["rudder"]["cy"] > 0  # the tail pushed left... the aircraft feels a force right
+    assert abs(d["rudder"]["cl"]) < 1e-3 and abs(d["elevator"]["cn"]) < 1e-4
+
+
+# ---------------------------------------------------------------- aero model and trim
+
+
+@pytest.mark.parametrize("code", WINGED)
+def test_lift_curve_peaks_at_the_analysis_cl_max(code: str) -> None:
+    am = _am(code)
+    assert sixdof._lift_peak(am.cl0, am.cl_alpha, am.alpha_blend) == pytest.approx(am.cl_max, rel=1e-3)
+    assert am.alpha_blend >= am.alpha_stall - math.radians(4.0)
+
+
+@pytest.mark.parametrize("code", WINGED)
+def test_trim_balances_and_a_trimmed_aircraft_flies_straight(code: str) -> None:
+    am = _am(code)
+    tr = sixdof.trim(am, am.v_trim)
+    assert tr.ok, tr.note
+    res = sixdof._trim_residual(
+        am, tr.v, 0.0, math.radians(tr.alpha_deg), math.radians(tr.elevator_deg), tr.throttle, 0.0
+    )
+    assert max(abs(x) for x in res) < 1e-5
+    run = sixdof.simulate(am, duration=20.0)
+    s = run.series
+    assert abs(s["alt"][-1] - s["alt"][0]) < 0.5
+    assert abs(s["v"][-1] - s["v"][0]) < 0.05
+    assert max(abs(x) for x in s["phi"]) < 0.1  # symmetric: no roll appears from nothing
+
+
+def test_glide_trim_sinks_at_the_drag_over_lift_angle() -> None:
+    am = _am("FWX")
+    g = sixdof.trim(am, 10.0, throttle=0.0)
+    assert g.ok, g.note
+    assert math.radians(-g.gamma_deg) == pytest.approx(math.atan(g.cd / g.cl), rel=0.02)
+    run = sixdof.simulate(am, 10.0, 10.0)  # power-on trim, then hands off: steady
+    assert abs(run.series["alt"][-1] - run.series["alt"][0]) < 0.5
+
+
+@pytest.mark.parametrize("code", ("FWX", "FLX", "TWX"))
+def test_envelope_agrees_with_the_performance_report(code: str) -> None:
+    perf = analyse(_model(code), 0.0)["performance"]
+    env = sixdof.envelope(_am(code))
+    assert env["best_ld"] == pytest.approx(perf["ld_max"], rel=0.05)
+    assert env["v_max"] == pytest.approx(perf["v_max_level"], rel=0.05)
+    assert env["max_climb_ms"] == pytest.approx(perf["climb_mps"], rel=0.1)
+    assert perf["v_stall"] * 0.98 < env["v_min"] < perf["v_stall"] * 1.25  # trimmed CLmax is lower
+
+
+# ---------------------------------------------------------------- dynamics
+
+
+@pytest.mark.parametrize("code", WINGED)
+def test_linearised_simulator_matches_the_linear_modes(code: str) -> None:
+    am, m = _am(code), _model(code)
+    tr = sixdof.trim(am, am.v_trim)
+    lin = sixdof.linearize(am, tr)
+    ref = dynamics.modes(m, 0.0, am.v_trim, tr.alpha_deg)
+    for mode, tol in (("short_period", 0.10), ("phugoid", 0.05), ("dutch_roll", 0.05), ("roll", 0.05)):
+        assert lin[mode]["omega_n"] == pytest.approx(ref[mode]["omega_n"], rel=tol), mode
+    assert lin["short_period"]["zeta"] == pytest.approx(ref["short_period"]["zeta"], abs=0.1)
+    assert lin["spiral"]["stable"] == ref["spiral"]["stable"] or abs(ref["spiral"]["real"]) < 0.05
+
+
+@pytest.mark.parametrize("code", ("FWX", "STX"))
+def test_nonlinear_phugoid_has_the_linear_period_and_damping(code: str) -> None:
+    am = _am(code)
+    tr = sixdof.trim(am, am.v_trim)
+    lin = sixdof.linearize(am, tr)["phugoid"]
+    run = sixdof.simulate(am, duration=60.0, inputs=sixdof.MANEUVERS["phugoid"])
+    osc = sixdof.oscillation(run.t, run.series["v"], 3.0)
+    assert osc is not None and osc["peaks"] >= 6
+    assert osc["period_s"] == pytest.approx(lin["period_s"], rel=0.03)
+    assert osc["zeta"] == pytest.approx(lin["zeta"], abs=0.02)
+
+
+def test_controls_move_the_aircraft_the_right_way() -> None:
+    am = _am("FWX")
+    up = sixdof.simulate(am, duration=2.0, inputs=[sixdof.Input("elevator", "step", -3.0, 0.5)])
+    assert up.series["theta"][-1] > up.series["theta"][0] + 2.0  # trailing edge up: nose up
+    right = sixdof.simulate(am, duration=2.0, inputs=[sixdof.Input("aileron", "step", 3.0, 0.5)])
+    assert right.series["phi"][-1] > 10.0  # roll right
+    left = sixdof.simulate(am, duration=1.0, inputs=[sixdof.Input("rudder", "step", 5.0, 0.2)])
+    assert min(left.series["r"]) < -1.0  # nose left (negative yaw rate)
+    power = sixdof.simulate(am, duration=8.0, inputs=[sixdof.Input("throttle", "step", 0.3, 0.5)])
+    assert power.series["alt"][-1] > power.series["alt"][0] + 3.0  # more power: climb
+
+
+def test_stall_breaks_the_lift_and_the_aircraft_recovers_when_released() -> None:
+    am = _am("FWX")
+    run = sixdof.simulate(am, duration=20.0, inputs=sixdof.MANEUVERS["stall"])
+    assert any("stall" in e for e in run.events)
+    assert max(run.series["alpha"]) > math.degrees(am.alpha_stall)
+    # elevator released at 5 s: within a second and a half the wing is flying again. (Hands
+    # off, the big phugoid the stall left behind zooms it into secondary stalls later on.)
+    after = [a for t, a in zip(run.t, run.series["alpha"], strict=True) if 6.5 < t < 9.0]
+    assert max(after) < math.degrees(am.alpha_stall)
+    assert all(h > 0 for h in run.series["alt"])
+
+
+def test_post_stall_wing_drop_is_a_known_blind_spot() -> None:
+    """Real wings rarely stall both sides at once: one drops and the aircraft rolls or spins.
+    The lateral aerodynamics here are linear, so a symmetric stall stays perfectly symmetric.
+    Spin and wing-drop behaviour are not predicted; this test pins that down."""
+    run = sixdof.simulate(_am("FWX"), duration=8.0, inputs=sixdof.MANEUVERS["stall"])
+    assert max(abs(x) for x in run.series["phi"]) < 1e-6
+
+
+def test_attitude_hold_rides_out_turbulence_the_bare_airframe_does_not() -> None:
+    am = _am("FWX")  # spiral unstable
+    held = sixdof.simulate(am, duration=40.0, turbulence="moderate", seed=4, autopilot=True)
+    free = sixdof.simulate(am, duration=40.0, turbulence="moderate", seed=4)
+    assert max(abs(x) for x in held.series["phi"]) < 5.0
+    assert max(abs(x) for x in free.series["phi"]) > 15.0
+
+
+def test_turbulence_is_deterministic_for_a_seed() -> None:
+    am = _am("FLX")
+    a = sixdof.simulate(am, duration=5.0, turbulence="light", seed=7)
+    b = sixdof.simulate(am, duration=5.0, turbulence="light", seed=7)
+    c = sixdof.simulate(am, duration=5.0, turbulence="light", seed=8)
+    assert a.series == b.series
+    assert a.series["alt"] != c.series["alt"]
+    gust = a.series["gust_w"]
+    sigma = math.sqrt(sum(g * g for g in gust) / len(gust))
+    assert 0.1 < sigma < 2.0  # light: sigma_w = 0.77 m/s near the ground
+
+
+def test_multirotors_are_refused() -> None:
+    m = dataclasses.replace(_model("FWX"), type="multirotor")
+    with pytest.raises(ValueError, match="multirotor"):
+        sixdof.aero_model(m)
+
+
+def test_flight_test_card_and_cli(capsys: pytest.CaptureFixture[str]) -> None:
+    card = sixdof.flight_test(_model("FLX"))
+    assert {"short_period", "phugoid", "dutch_roll", "roll", "spiral"} <= set(card["modes"])
+    assert card["worst_level"] in (1, 2, 3, 4)
+    assert {h["criterion"] for h in card["handling"]} >= {"short period damping", "spiral time to double"}
+    assert "stall" in card["runs"]
+    assert [g["u_mps"] for g in card["gusts"]] == [2.0, 9.14]
+    assert any("discrete gusts" in line for line in sixdof.card_lines(card))
+    assert cli(["flighttest", "FLX"]) == 0
+    assert "handling qualities" in capsys.readouterr().out
+    assert (
+        cli(
+            [
+                "fly",
+                "FWX",
+                "--duration",
+                "3",
+                "--maneuver",
+                "aileron-doublet",
+                "--input",
+                "rudder:pulse:4:1:0.5",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    d = json.loads(capsys.readouterr().out)
+    assert d["model"].startswith("FWX") and len(d["t"]) == len(d["series"]["phi"]) > 10
+    assert d["lines"][0].startswith("FWX rev")  # the app's console prints these
+    with pytest.raises(SystemExit):
+        cli(["fly", "FWX", "--maneuver", "loop-the-loop"])
+
+
+# ------------------------------------------------------------------------------ discrete gusts
+@pytest.mark.parametrize("code", ["FWX", "FLX", "TWX", "STX", "QPX"])
+def test_plunge_only_gust_load_matches_pratt(code: str) -> None:
+    """With pitch frozen (huge Iyy) the aircraft only plunges, which is what Pratt's formula
+    models: the simulated load increment of a light 1 - cos gust agrees with it (Pratt's
+    alleviation factor is an empirical fit, hence the 15 %)."""
+    am = _am(code)
+    frozen = dataclasses.replace(am, iyy=am.iyy * 1e4)
+    v = 1.5 * am.v_trim
+    g = sixdof.gust_response(frozen, v, 1.0)
+    assert not g["stalled"]
+    assert 0.9 < g["ratio"] < 1.15, g
+
+
+@pytest.mark.parametrize("code", ["FWX", "TWX", "STX", "QPX"])
+def test_tailed_aircraft_take_about_the_pratt_gust_load(code: str) -> None:
+    am = _am(code)
+    g = sixdof.gust_response(am, 1.5 * am.v_trim, 1.0)
+    assert 0.85 < g["ratio"] < 1.15, g
+
+
+def test_flying_wing_pitches_into_the_gust_and_sheds_load() -> None:
+    """FLX has a tenth of the pitch inertia and pitch damping of the tailed designs, so it
+    weathercocks into a gust before the load builds: Pratt overstates its load by about half.
+    The plunge-only Pratt number in the V-n check is conservative for it."""
+    am = _am("FLX")
+    g = sixdof.gust_response(am, 1.5 * am.v_trim, 1.0)
+    assert g["ratio"] < 0.7, g
+
+
+def test_a_large_gust_is_capped_by_the_stall() -> None:
+    """A 30 ft/s gust at the trim speed of a small UAV is far past the stall: lift, and so the
+    load, cannot exceed what cl_max gives at that speed, whatever Pratt says."""
+    am = _am("STX")
+    v = am.v_trim
+    g = sixdof.gust_response(am, v, 9.14)
+    cap = 0.5 * am.rho * (v + 1.0) ** 2 * am.s * am.cl_max / (am.mass * sixdof.G)
+    assert g["stalled"]
+    assert g["n_sim_g"] < min(g["n_pratt_g"], cap * 1.15), (g, cap)

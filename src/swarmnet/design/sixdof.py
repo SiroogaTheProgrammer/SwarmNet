@@ -1,0 +1,1164 @@
+"""Six-degree-of-freedom flight simulation of a fleet design: aero model, trim, time response.
+
+The aerodynamic model is built once from the design's own analysis, so a change in ``fleet/``
+changes how the aircraft flies:
+
+* lift, pitching moment and their alpha slopes, stall angle and moment at zero alpha from the
+  vortex-lattice + airfoil report (``performance.analyse``);
+* the drag polar ``CD = CD0 + K (CL - CL_md)^2``, least-squares fitted to the report's
+  level-flight drag (profile drag per strip at its Reynolds number, induced drag, parasite);
+* rate and sideslip derivatives (``synth.dynamics.stability_derivatives``) and control
+  derivatives (``controls``) from the lattice at the trim angle of attack;
+* mass and inertia from the model's mass items (``synth.dynamics.inertia_tensor``);
+* thrust ``throttle x min(static thrust, eta P / V)`` from the propulsion.
+
+Beyond stall the lift blends into the flat-plate curve ``2 sin^2(a) cos(a)`` with the usual
+sigmoid (Beard & McLain, *Small Unmanned Aircraft*, 4.2), and drag into ``2 sin^2(a)``; so the
+simulation survives a stall and shows the lift break, which the linear model cannot.
+
+The equations of motion are the standard rigid-body ones in body axes (x forward, y right,
+z down), attitude as a unit quaternion, integrated with fourth-order Runge-Kutta. Control
+surfaces follow their commands through a first-order servo (``SERVO_TAU``) and are limited to
+``MAX_DEFLECTION``. Turbulence is the Dryden model of MIL-F-8785C at low altitude, driven by a
+seeded random stream so a run repeats exactly.
+
+Honest limits: quasi-steady aerodynamics (no unsteady lift beyond the alpha-dot terms), linear
+lateral aerodynamics (no wing drop at stall), propeller torque and slipstream ignored, no
+ground. The linear modes in ``synth.dynamics`` come from the same derivatives; the tests check
+the nonlinear response against them.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import asdict, dataclass, field
+
+from . import airfoils, controls, vlm
+from .model import Model
+from .performance import analyse
+from .synth import dynamics
+
+G = 9.81
+MAX_DEFLECTION = math.radians(25.0)
+SERVO_TAU = 0.05  # s, first-order servo lag
+STALL_SHARPNESS = 70.0  # sigmoid M of the stall blend, per radian: the lift breaks over about 2 degrees
+TURBULENCE_W20 = {"none": 0.0, "light": 7.7, "moderate": 15.4, "severe": 23.1}  # m/s at 6 m (15/30/45 kt)
+
+
+@dataclass(frozen=True)
+class AeroModel:
+    codename: str
+    revision: int
+    alt_m: float
+    rho: float
+    mass: float
+    ixx: float
+    iyy: float
+    izz: float
+    ixz: float
+    s: float
+    b: float
+    c: float
+    # longitudinal (per radian; rates per non-dimensional rate p b / 2V, q c / 2V, r b / 2V)
+    cl0: float
+    cl_alpha: float
+    cl_q: float
+    cl_alpha_dot: float
+    cd0: float
+    k: float
+    cl_md: float  # lift coefficient of minimum drag
+    polar: tuple[tuple[float, float], ...]  # (CL, CD) of the analysis's level-flight curve, CL rising
+    cm0: float
+    cm_alpha: float
+    cm_q: float
+    cm_alpha_dot: float
+    alpha_stall: float  # rad, stall angle from the analysis (lift at its maximum)
+    cl_max: float
+    alpha_blend: float  # rad, centre of the attached -> flat-plate blend, placed so the peak is cl_max
+    # lateral-directional
+    cy_beta: float
+    cy_p: float
+    cy_r: float
+    croll_beta: float
+    croll_p: float
+    croll_r: float
+    cn_beta: float
+    cn_p: float
+    cn_r: float
+    # controls: {channel: {"cl", "cdi", "cy", "cm", "croll", "cn"}} per radian
+    control: dict[str, dict[str, float]] = field(default_factory=dict)
+    # propulsion
+    static_thrust_n: float = 0.0
+    thrust_power_w: float = 0.0
+    v_trim: float = 0.0  # where the rate derivatives were taken
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _fit_polar(curve: list[dict]) -> tuple[float, float, float]:
+    """Least squares CD = a + b CL + c CL^2 over the report's level-flight curve, returned as
+    (CD0, K, CL_md) of CD = CD0 + K (CL - CL_md)^2."""
+    rows = [(1.0, r["cl"], r["cl"] ** 2, r["cd"]) for r in curve]
+    if len(rows) < 3:
+        cl = [r["cl"] for r in curve] or [0.5]
+        cd = [r["cd"] for r in curve] or [0.05]
+        return min(cd), 0.05, sum(cl) / len(cl)
+    ata = [[sum(r[i] * r[j] for r in rows) for j in range(3)] for i in range(3)]
+    atb = [sum(r[i] * r[3] for r in rows) for i in range(3)]
+    a, b, c = _solve3(ata, atb)
+    if c <= 1e-6:  # degenerate fit: fall back to a plain parabola through the minimum
+        best = min(curve, key=lambda r: r["cd"])
+        return best["cd"], 0.05, best["cl"]
+    cl_md = -b / (2 * c)
+    return a - c * cl_md * cl_md, c, cl_md
+
+
+def _solve3(a: list[list[float]], b: list[float]) -> list[float]:
+    m = [row[:] + [rhs] for row, rhs in zip(a, b, strict=True)]
+    for col in range(3):
+        piv = max(range(col, 3), key=lambda r: abs(m[r][col]))
+        m[col], m[piv] = m[piv], m[col]
+        for r in range(3):
+            if r != col and m[col][col] != 0:
+                f = m[r][col] / m[col][col]
+                m[r] = [x - f * y for x, y in zip(m[r], m[col], strict=True)]
+    return [m[i][3] / m[i][i] for i in range(3)]
+
+
+def aero_model(model: Model, alt_m: float = 0.0, n_span: int = 12, n_chord: int = 4) -> AeroModel:
+    """Build the flight model of a fixed-wing, flying-wing or quadplane design."""
+    if model.type == "multirotor":
+        raise ValueError("six-degree-of-freedom flight needs a wing: multirotors are not modelled here")
+    rep = analyse(model, alt_m, n_span, n_chord)
+    rho = rep["conditions"]["rho"]
+    lat = vlm.build(model, n_span, n_chord)
+    stab = rep["stability"]
+    alpha_t = rep["trim"]["alpha_deg"] if rep["trim"]["alpha_deg"] is not None else 2.0
+    v_t = rep["trim"]["v"] or 1.3 * rep["performance"]["v_stall"]
+    iner = dynamics.inertia_tensor(model)
+    d = dynamics.stability_derivatives(model, lat, alt_m, v_t, alpha_t, cg_z=iner["cg_z_m"])
+    ctrl = controls.derivatives(model, lat, alpha_t, (model.cg_x, 0.0, iner["cg_z_m"]))
+    cm0 = next((p["cm"] for p in rep["polar"] if abs(p["alpha"]) < 1e-9), None)
+    if cm0 is None:  # interpolate the moment curve to zero alpha
+        cm0 = rep["polar"][0]["cm"] - stab["cm_alpha"] * math.radians(rep["polar"][0]["alpha"])
+    cd0, k, cl_md = _fit_polar(rep["curve"])
+    polar = tuple(sorted((r["cl"], r["cd"]) for r in rep["curve"]))
+    prop = model.propulsion
+    eta = prop.prop_efficiency * prop.motor_efficiency if prop else 0.0
+    return AeroModel(
+        codename=model.codename,
+        revision=model.revision,
+        alt_m=alt_m,
+        rho=rho,
+        mass=iner["mass_kg"],
+        ixx=iner["ixx"],
+        iyy=iner["iyy"],
+        izz=iner["izz"],
+        ixz=iner["ixz"],
+        s=lat.s_ref,
+        b=lat.b_ref,
+        c=lat.c_ref,
+        cl0=stab["cl0"],
+        cl_alpha=stab["cl_alpha"],
+        cl_q=d["cl_q"],
+        cl_alpha_dot=d["cl_alpha_dot"],
+        cd0=cd0,
+        k=k,
+        cl_md=cl_md,
+        polar=polar,
+        cm0=cm0,
+        cm_alpha=stab["cm_alpha"],
+        cm_q=d["cm_q"],
+        cm_alpha_dot=d["cm_alpha_dot"],
+        alpha_stall=math.radians(rep["stall"]["alpha_deg"]),
+        cl_max=rep["stall"]["cl_max"],
+        alpha_blend=_blend_centre(
+            stab["cl0"], stab["cl_alpha"], rep["stall"]["cl_max"], math.radians(rep["stall"]["alpha_deg"])
+        ),
+        cy_beta=d["cy_beta"],
+        cy_p=d["cy_p"],
+        cy_r=d["cy_r"],
+        croll_beta=d["cl_beta"],
+        croll_p=d["cl_p"],
+        croll_r=d["cl_r"],
+        cn_beta=d["cn_beta"],
+        cn_p=d["cn_p"],
+        cn_r=d["cn_r"],
+        control=ctrl,
+        static_thrust_n=prop.static_thrust_n if prop else 0.0,
+        thrust_power_w=prop.max_power_w * eta if prop else 0.0,
+        v_trim=v_t,
+    )
+
+
+# ---------------------------------------------------------------------------- state and forces
+# state: [n, e, d, u, v, w, q0, q1, q2, q3, p, q, r, de, da, dr, df]  (NED position, body
+# velocity, attitude quaternion body->NED, body rates, actual surface deflections)
+N_STATE = 17
+CHANNEL_INDEX = {"elevator": 13, "aileron": 14, "rudder": 15, "flap": 16}
+
+
+def euler_to_quat(phi: float, theta: float, psi: float) -> tuple[float, float, float, float]:
+    cr, sr = math.cos(phi / 2), math.sin(phi / 2)
+    cp, sp = math.cos(theta / 2), math.sin(theta / 2)
+    cy, sy = math.cos(psi / 2), math.sin(psi / 2)
+    return (
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+    )
+
+
+def quat_to_euler(q0: float, q1: float, q2: float, q3: float) -> tuple[float, float, float]:
+    phi = math.atan2(2 * (q0 * q1 + q2 * q3), 1 - 2 * (q1 * q1 + q2 * q2))
+    theta = math.asin(max(-1.0, min(1.0, 2 * (q0 * q2 - q3 * q1))))
+    psi = math.atan2(2 * (q0 * q3 + q1 * q2), 1 - 2 * (q2 * q2 + q3 * q3))
+    return phi, theta, psi
+
+
+def _rot(q0: float, q1: float, q2: float, q3: float) -> list[list[float]]:
+    """Body -> NED rotation matrix."""
+    return [
+        [1 - 2 * (q2 * q2 + q3 * q3), 2 * (q1 * q2 - q0 * q3), 2 * (q1 * q3 + q0 * q2)],
+        [2 * (q1 * q2 + q0 * q3), 1 - 2 * (q1 * q1 + q3 * q3), 2 * (q2 * q3 - q0 * q1)],
+        [2 * (q1 * q3 - q0 * q2), 2 * (q2 * q3 + q0 * q1), 1 - 2 * (q1 * q1 + q2 * q2)],
+    ]
+
+
+def _lift_peak(cl0: float, cla: float, a0: float) -> float:
+    best = -1e9
+    for i in range(241):
+        a = math.radians(i * 0.125)
+        sig = _stall_blend(a, a0)
+        flat = 2.0 * math.sin(a) ** 2 * math.cos(a)
+        best = max(best, (1 - sig) * (cl0 + cla * a) + sig * flat)
+    return best
+
+
+def drag_coefficient(am: AeroModel, cl: float) -> float:
+    """Attached-flow drag at lift coefficient ``cl``: the analysis's own level-flight polar
+    (profile drag strip by strip at its Reynolds number, induced, parasite) where it has
+    points, the fitted parabola beyond them, shifted to meet the table's ends."""
+    pts = am.polar
+    if len(pts) < 2:
+        return am.cd0 + am.k * (cl - am.cl_md) ** 2
+    if cl <= pts[0][0] or cl >= pts[-1][0]:
+        end = pts[0] if cl <= pts[0][0] else pts[-1]
+        return end[1] + am.k * ((cl - am.cl_md) ** 2 - (end[0] - am.cl_md) ** 2)
+    lo, hi = 0, len(pts) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if pts[mid][0] <= cl:
+            lo = mid
+        else:
+            hi = mid
+    (c0, d0), (c1, d1) = pts[lo], pts[hi]
+    return d0 + (d1 - d0) * (cl - c0) / (c1 - c0) if c1 > c0 else d0
+
+
+def _blend_centre(cl0: float, cla: float, cl_max: float, alpha_stall: float) -> float:
+    """The blend centre whose lift curve peaks at the analysis's CLmax (bisection; the peak
+    rises monotonically as the centre moves out)."""
+    lo, hi = alpha_stall - math.radians(4.0), alpha_stall + math.radians(8.0)
+    if _lift_peak(cl0, cla, hi) <= cl_max:
+        return hi
+    if _lift_peak(cl0, cla, lo) >= cl_max:
+        return lo
+    for _ in range(40):
+        mid = 0.5 * (lo + hi)
+        if _lift_peak(cl0, cla, mid) < cl_max:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def _stall_blend(alpha: float, a0: float) -> float:
+    """Sigmoid 0 (attached) .. 1 (separated) around +-a0."""
+    m = STALL_SHARPNESS
+    e1 = math.exp(min(60.0, -m * (alpha - a0)))
+    e2 = math.exp(min(60.0, m * (alpha + a0)))
+    return (1 + e1 + e2) / ((1 + e1) * (1 + e2))
+
+
+@dataclass
+class Aero:
+    """Everything one evaluation of the aerodynamics produced (for logging)."""
+
+    v: float
+    alpha: float
+    beta: float
+    cl: float
+    cd: float
+    cm: float
+    thrust: float
+    force: tuple[float, float, float]
+    moment: tuple[float, float, float]
+    stalled: float
+
+
+def aero_forces(
+    am: AeroModel,
+    vb: tuple[float, float, float],
+    rates: tuple[float, float, float],
+    surf: dict[str, float],
+    throttle: float,
+    alpha_dot: float = 0.0,
+) -> Aero:
+    """Body-axis force and moment from the relative wind ``vb`` (body axes), body rates and
+    surface deflections (radians)."""
+    u, v, w = vb
+    p, q, r = rates
+    vt = math.sqrt(u * u + v * v + w * w)
+    vt = max(vt, 0.1)
+    alpha = math.atan2(w, u)
+    beta = math.asin(max(-1.0, min(1.0, v / vt)))
+    ph, qh, rh = p * am.b / (2 * vt), q * am.c / (2 * vt), r * am.b / (2 * vt)
+    adh = alpha_dot * am.c / (2 * vt)
+    ctl = am.control
+
+    def dc(key: str) -> float:
+        return sum(ctl[ch][key] * surf.get(ch, 0.0) for ch in ctl)
+
+    sig = _stall_blend(alpha, am.alpha_blend)
+    cl_lin = am.cl0 + am.cl_alpha * alpha
+    cl_flat = 2.0 * math.copysign(1.0, alpha) * math.sin(alpha) ** 2 * math.cos(alpha)
+    cl = (1 - sig) * cl_lin + sig * cl_flat + am.cl_q * qh + am.cl_alpha_dot * adh + dc("cl")
+    cd_att = drag_coefficient(am, cl)
+    cd_flat = am.cd0 + 2.0 * math.sin(alpha) ** 2
+    cd = (1 - sig) * cd_att + sig * max(cd_att, cd_flat)
+    # past the stall the restoring moment stops growing with alpha: it follows the bounded
+    # flat-plate normal force (sin alpha), not the attached-flow straight line
+    cm = (
+        am.cm0
+        + am.cm_alpha * ((1 - sig) * alpha + sig * math.sin(alpha))
+        + am.cm_q * qh
+        + am.cm_alpha_dot * adh
+        + dc("cm")
+    )
+    cy = am.cy_beta * beta + am.cy_p * ph + am.cy_r * rh + dc("cy")
+    croll = am.croll_beta * beta + am.croll_p * ph + am.croll_r * rh + dc("croll")
+    cn = am.cn_beta * beta + am.cn_p * ph + am.cn_r * rh + dc("cn")
+
+    qbar_s = 0.5 * am.rho * vt * vt * am.s
+    # drag along -V, lift perpendicular to V in the body x-z plane, side force along y
+    vx, vy, vz = u / vt, v / vt, w / vt
+    lx, lz = math.sin(alpha), -math.cos(alpha)
+    thrust = max(0.0, min(1.0, throttle)) * min(am.static_thrust_n, am.thrust_power_w / vt)
+    fx = qbar_s * (-cd * vx + cl * lx) + thrust
+    fy = qbar_s * (-cd * vy + cy)
+    fz = qbar_s * (-cd * vz + cl * lz)
+    mom = (qbar_s * am.b * croll, qbar_s * am.c * cm, qbar_s * am.b * cn)
+    return Aero(vt, alpha, beta, cl, cd, cm, thrust, (fx, fy, fz), mom, sig)
+
+
+ALPHA_DOT_ITERATIONS = 3
+
+
+def _derivative(
+    am: AeroModel, x: list[float], cmd: dict[str, float], throttle: float, wind_ned: tuple
+) -> list[float]:
+    """State derivative. The alpha-dot terms make the vertical force depend on its own result
+    (w-dot), so it is solved by fixed-point iteration: the loop gain is
+    C_L_alpha_dot q S c / (2 m V^2), well under one for any aeroplane."""
+    _, _, _, u, v, w, q0, q1, q2, q3, p, q, r = x[:13]
+    rm = _rot(q0, q1, q2, q3)
+    # wind into body axes (R^T w)
+    wb = tuple(rm[0][i] * wind_ned[0] + rm[1][i] * wind_ned[1] + rm[2][i] * wind_ned[2] for i in range(3))
+    surf = {ch: x[i] for ch, i in CHANNEL_INDEX.items()}
+    ur, vr, wr = u - wb[0], v - wb[1], w - wb[2]
+    m = am.mass
+    gb = (rm[2][0] * G, rm[2][1] * G, rm[2][2] * G)  # gravity (0, 0, g) NED, in body axes
+    alpha_dot = 0.0
+    for _ in range(ALPHA_DOT_ITERATIONS):
+        a = aero_forces(am, (ur, vr, wr), (p, q, r), surf, throttle, alpha_dot)
+        du = r * v - q * w + gb[0] + a.force[0] / m
+        dw = q * u - p * v + gb[2] + a.force[2] / m
+        alpha_dot = (ur * dw - wr * du) / max(1e-6, ur * ur + wr * wr)
+    dv = p * w - r * u + gb[1] + a.force[1] / m
+    ixx, iyy, izz, ixz = am.ixx, am.iyy, am.izz, am.ixz
+    lm, mm, nm = a.moment
+    # I w_dot = M - w x (I w), with the xz product of inertia
+    h1 = lm - (q * r * (izz - iyy) - ixz * p * q)
+    h2 = mm - (p * r * (ixx - izz) + ixz * (p * p - r * r))
+    h3 = nm - (p * q * (iyy - ixx) + ixz * q * r)
+    det = ixx * izz - ixz * ixz
+    dp = (izz * h1 + ixz * h3) / det
+    dq = h2 / iyy
+    dr = (ixz * h1 + ixx * h3) / det
+    dq0 = 0.5 * (-p * q1 - q * q2 - r * q3)
+    dq1 = 0.5 * (p * q0 + r * q2 - q * q3)
+    dq2 = 0.5 * (q * q0 - r * q1 + p * q3)
+    dq3 = 0.5 * (r * q0 + q * q1 - p * q2)
+    vn = [rm[i][0] * u + rm[i][1] * v + rm[i][2] * w for i in range(3)]
+    out = [vn[0], vn[1], vn[2], du, dv, dw, dq0, dq1, dq2, dq3, dp, dq, dr]
+    for ch, i in CHANNEL_INDEX.items():
+        target = max(-MAX_DEFLECTION, min(MAX_DEFLECTION, cmd.get(ch, 0.0)))
+        out.append((target - x[i]) / SERVO_TAU)
+    return out
+
+
+# ---------------------------------------------------------------------------- trim
+@dataclass(frozen=True)
+class Trim:
+    v: float
+    gamma_deg: float
+    alpha_deg: float
+    elevator_deg: float
+    throttle: float
+    flap_deg: float
+    cl: float
+    cd: float
+    ok: bool
+    note: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _trim_residual(am: AeroModel, v: float, gamma: float, alpha: float, de: float, thr: float, df: float):
+    theta = alpha + gamma
+    x = _state(0.0, v, alpha, theta, 0.0, {"elevator": de, "flap": df})
+    d = _derivative(am, x, {"elevator": de, "flap": df}, thr, (0.0, 0.0, 0.0))
+    return d[3], d[5], d[11]
+
+
+def trim(
+    am: AeroModel, v: float, gamma_deg: float = 0.0, flap_deg: float = 0.0, throttle: float | None = None
+) -> Trim:
+    """Steady straight flight at airspeed ``v`` and flight-path angle ``gamma_deg``: solves
+    angle of attack, elevator and throttle (or, with ``throttle`` given, the flight path:
+    ``trim(am, v, throttle=0)`` is the steady glide). Newton iteration on the nonlinear
+    equations of motion with a finite-difference Jacobian."""
+    df = math.radians(flap_deg)
+    gamma = math.radians(gamma_deg)
+    # linear first guess: CL for the weight, then the elevator that zeroes Cm
+    cl_req = am.mass * G * math.cos(gamma) / (0.5 * am.rho * v * v * am.s)
+    ce = am.control.get("elevator", {"cl": 0.0, "cm": -1e-3})
+    cfl = am.control.get("flap", {"cl": 0.0, "cm": 0.0})
+    a11, a12, b1 = am.cl_alpha, ce["cl"], cl_req - am.cl0 - cfl["cl"] * df
+    a21, a22, b2 = am.cm_alpha, ce["cm"], -am.cm0 - cfl["cm"] * df
+    det = a11 * a22 - a12 * a21
+    alpha = (b1 * a22 - a12 * b2) / det if det else 0.05
+    de = (a11 * b2 - a21 * b1) / det if det else 0.0
+    free_gamma = throttle is not None
+    third = gamma if free_gamma else 0.5
+    for _ in range(40):
+
+        def res(a: float, e: float, t: float) -> tuple[float, float, float]:
+            if free_gamma:
+                return _trim_residual(am, v, t, a, e, throttle, df)
+            return _trim_residual(am, v, gamma, a, e, t, df)
+
+        r0 = res(alpha, de, third)
+        if max(abs(r0[0]), abs(r0[1]), abs(r0[2])) < 1e-7:
+            break
+        h = 1e-6
+        cols = []
+        for k in range(3):
+            args = [alpha, de, third]
+            args[k] += h
+            rk = res(*args)
+            cols.append([(rk[i] - r0[i]) / h for i in range(3)])
+        jac = [[cols[j][i] for j in range(3)] for i in range(3)]
+        try:
+            step = _solve3(jac, [-r0[0], -r0[1], -r0[2]])
+        except ZeroDivisionError:
+            break
+        lim = [math.radians(3.0), math.radians(3.0), 0.2]
+        step = [max(-lim[i], min(lim[i], step[i])) for i in range(3)]
+        alpha, de, third = alpha + step[0], de + step[1], third + step[2]
+    if not free_gamma and third < 0.0:
+        # no power needed at this speed: the steady state is a glide on idle
+        g = trim(am, v, flap_deg=flap_deg, throttle=0.0)
+        note = "; ".join(x for x in (g.note, f"needs no power: glides at {g.gamma_deg:.1f} deg on idle") if x)
+        return Trim(g.v, g.gamma_deg, g.alpha_deg, g.elevator_deg, 0.0, flap_deg, g.cl, g.cd, g.ok, note)
+    r0 = (
+        _trim_residual(am, v, third, alpha, de, throttle, df)
+        if free_gamma
+        else _trim_residual(am, v, gamma, alpha, de, third, df)
+    )
+    thr = throttle if free_gamma else third
+    gam = third if free_gamma else gamma
+    notes = []
+    if max(abs(x) for x in r0) > 1e-4:
+        notes.append("did not converge")
+    if not free_gamma and thr > 1.0:
+        notes.append(f"needs {thr:.0%} throttle: not enough power")
+    if not free_gamma and thr < 0.0:
+        notes.append("needs negative thrust: descend or slow down")
+    if abs(de) > MAX_DEFLECTION:
+        notes.append(f"needs {math.degrees(de):.0f} deg of elevator: beyond its travel")
+    if alpha > am.alpha_stall:
+        notes.append("beyond the stall angle")
+    a = aero_forces(
+        am,
+        (v * math.cos(alpha), 0.0, v * math.sin(alpha)),
+        (0.0, 0.0, 0.0),
+        {"elevator": de, "flap": df},
+        thr,
+    )
+    return Trim(
+        v,
+        math.degrees(gam),
+        math.degrees(alpha),
+        math.degrees(de),
+        thr,
+        flap_deg,
+        a.cl,
+        a.cd,
+        not notes,
+        "; ".join(notes),
+    )
+
+
+def _state(
+    alt: float, v: float, alpha: float, theta: float, psi: float, surf: dict[str, float]
+) -> list[float]:
+    q = euler_to_quat(0.0, theta, psi)
+    x = [0.0, 0.0, -alt, v * math.cos(alpha), 0.0, v * math.sin(alpha), *q, 0.0, 0.0, 0.0]
+    x += [surf.get(ch, 0.0) for ch in CHANNEL_INDEX]
+    return x
+
+
+# ---------------------------------------------------------------------------- inputs
+@dataclass(frozen=True)
+class Input:
+    """One control input on top of trim: ``kind`` step | doublet | pulse, ``channel``
+    elevator | aileron | rudder | flap | throttle, amplitude in degrees (throttle: fraction)."""
+
+    channel: str
+    kind: str = "doublet"
+    amplitude: float = 3.0
+    t0: float = 1.0
+    width: float = 0.5
+
+    def value(self, t: float) -> float:
+        dt = t - self.t0
+        if dt < 0:
+            return 0.0
+        if self.kind == "step":
+            return self.amplitude
+        if self.kind == "pulse":
+            return self.amplitude if dt < self.width else 0.0
+        if self.kind == "doublet":
+            if dt < self.width:
+                return self.amplitude
+            if dt < 2 * self.width:
+                return -self.amplitude
+            return 0.0
+        raise ValueError(f"unknown input kind {self.kind!r}")
+
+
+MANEUVERS: dict[str, list[Input]] = {
+    "none": [],
+    "elevator-doublet": [Input("elevator", "doublet", 3.0, 1.0, 0.3)],
+    "elevator-pulse": [Input("elevator", "pulse", -4.0, 1.0, 1.0)],
+    "phugoid": [Input("elevator", "pulse", -1.0, 1.0, 1.0)],
+    "aileron-doublet": [Input("aileron", "doublet", 8.0, 1.0, 0.5)],
+    "aileron-step": [Input("aileron", "pulse", 6.0, 1.0, 1.5)],
+    "rudder-doublet": [Input("rudder", "doublet", 8.0, 1.0, 0.5)],
+    "throttle-step": [Input("throttle", "step", 0.2, 1.0)],
+    "stall": [Input("elevator", "pulse", -12.0, 1.0, 4.0), Input("throttle", "pulse", -1.0, 1.0, 6.0)],
+}
+
+
+# ---------------------------------------------------------------------------- autopilot
+@dataclass(frozen=True)
+class Autopilot:
+    """Attitude hold: wings level with the ailerons, pitch attitude at trim with the elevator,
+    yaw damper on the rudder (``autopilot_for`` places the gains). It is the simplest loop a
+    real autopilot has; the point is to see the airframe's gust response, not to tune a
+    controller."""
+
+    kphi: float
+    kp: float
+    ktheta: float
+    kq: float
+    kr: float
+    theta0: float
+    psi_hold: bool = False
+
+    def command(self, x: list[float], trim_cmd: dict[str, float]) -> dict[str, float]:
+        phi, theta, _ = quat_to_euler(*x[6:10])
+        p, q, r = x[10], x[11], x[12]
+        out = dict(trim_cmd)
+        out["aileron"] = out.get("aileron", 0.0) - self.kphi * phi - self.kp * p
+        out["elevator"] = out.get("elevator", 0.0) + self.ktheta * (theta - self.theta0) + self.kq * q
+        out["rudder"] = out.get("rudder", 0.0) + self.kr * r
+        return out
+
+
+def autopilot_for(
+    am: AeroModel, v: float, theta0: float, bandwidth: float = 3.0, zeta: float = 0.7
+) -> Autopilot:
+    """Proportional-derivative gains that add an attitude loop of ``bandwidth`` rad/s and
+    damping ``zeta`` on top of the airframe's own stiffness and damping, from the control
+    power (L_da, M_de, N_dr) at this speed."""
+    qs = 0.5 * am.rho * v * v * am.s
+    lda = qs * am.b * am.control.get("aileron", {}).get("croll", 0.0) / am.ixx
+    mde = qs * am.c * am.control.get("elevator", {}).get("cm", 0.0) / am.iyy
+    ndr = qs * am.b * am.control.get("rudder", {}).get("cn", 0.0) / am.izz
+    nr = qs * am.b * am.b * am.cn_r / (2 * v * am.izz)
+    wn2, damp = bandwidth * bandwidth, 2 * zeta * bandwidth
+    # aileron > 0 rolls right (L_da > 0); elevator > 0 pitches nose down (M_de < 0)
+    kphi, kp = (wn2 / lda, damp / lda) if lda > 0 else (0.0, 0.0)
+    ktheta, kq = (-wn2 / mde, -damp / mde) if mde < 0 else (0.0, 0.0)
+    kr = nr / ndr if ndr else 0.0  # yaw damper: doubles the airframe's own yaw damping
+    return Autopilot(kphi, kp, ktheta, kq, kr, theta0)
+
+
+# ---------------------------------------------------------------------------- simulation
+@dataclass
+class Result:
+    trim: Trim
+    t: list[float] = field(default_factory=list)
+    series: dict[str, list[float]] = field(default_factory=dict)
+    events: list[str] = field(default_factory=list)
+
+    def summary(self) -> dict:
+        s = self.series
+        out = {
+            "duration_s": self.t[-1] if self.t else 0.0,
+            "alt_change_m": s["alt"][-1] - s["alt"][0] if s.get("alt") else 0.0,
+            "min_v": min(s["v"]) if s.get("v") else 0.0,
+            "max_v": max(s["v"]) if s.get("v") else 0.0,
+            "max_alpha_deg": max(s["alpha"]) if s.get("alpha") else 0.0,
+            "max_nz_g": max(s["nz"]) if s.get("nz") else 0.0,
+            "min_nz_g": min(s["nz"]) if s.get("nz") else 0.0,
+            "max_bank_deg": max(abs(x) for x in s["phi"]) if s.get("phi") else 0.0,
+            "stalled_s": sum(1 for x in s.get("stall", []) if x > 0.5)
+            * (self.t[1] - self.t[0] if len(self.t) > 1 else 0),
+        }
+        return out
+
+    def to_dict(self) -> dict:
+        return {
+            "trim": self.trim.to_dict(),
+            "t": self.t,
+            "series": self.series,
+            "events": self.events,
+            "summary": self.summary(),
+        }
+
+
+def simulate(
+    am: AeroModel,
+    v: float | None = None,
+    duration: float = 20.0,
+    inputs: list[Input] | None = None,
+    *,
+    alt_m: float = 100.0,
+    dt: float = 0.005,
+    log_every: float = 0.05,
+    turbulence: str = "none",
+    wind_ned: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    seed: int = 1,
+    flap_deg: float = 0.0,
+    autopilot: bool = False,
+    discrete_gust: tuple[float, float, float] | None = None,
+) -> Result:
+    """Trim at ``v`` (default: the design's trim speed), then fly ``duration`` seconds with the
+    given inputs added to the trim controls. ``discrete_gust`` is a discrete vertical "1 - cos" gust
+    (start time s, gradient distance H m, peak upward speed m/s) as in the certification
+    specifications: the air rises over 2H of flight path and falls back."""
+    v = v or am.v_trim
+    tr = trim(am, v, flap_deg=flap_deg)
+    alpha, de, thr0 = (
+        math.radians(tr.alpha_deg),
+        math.radians(tr.elevator_deg),
+        min(1.0, max(0.0, tr.throttle)),
+    )
+    trim_surf = {"elevator": de, "flap": math.radians(flap_deg)}
+    x = _state(alt_m, v, alpha, alpha + math.radians(tr.gamma_deg), 0.0, trim_surf)
+    pilot = autopilot_for(am, v, alpha + math.radians(tr.gamma_deg)) if autopilot else None
+    inputs = inputs or []
+    res = Result(tr)
+    if tr.note:
+        res.events.append(f"trim: {tr.note}")
+    keys = (
+        "alt",
+        "v",
+        "alpha",
+        "beta",
+        "phi",
+        "theta",
+        "psi",
+        "p",
+        "q",
+        "r",
+        "nz",
+        "elevator",
+        "aileron",
+        "rudder",
+        "throttle",
+        "north",
+        "east",
+        "stall",
+        "gust_w",
+    )
+    for k in keys:
+        res.series[k] = []
+    rng = random.Random(seed)
+    w20 = TURBULENCE_W20.get(turbulence)
+    if w20 is None:
+        raise ValueError(f"turbulence is one of {', '.join(TURBULENCE_W20)}")
+    gust = [0.0, 0.0, 0.0]
+    discrete = discrete_gust
+    steps = int(round(duration / dt))
+    log_n = max(1, int(round(log_every / dt)))
+    stalled_logged = False
+    for n in range(steps + 1):
+        t = n * dt
+        cmd = pilot.command(x, trim_surf) if pilot else dict(trim_surf)
+        thr = thr0
+        for inp in inputs:
+            val = inp.value(t)
+            if inp.channel == "throttle":
+                thr += val
+            else:
+                cmd[inp.channel] = cmd.get(inp.channel, 0.0) + math.radians(val)
+        thr = max(0.0, min(1.0, thr))
+        # Dryden turbulence (MIL-F-8785C low altitude), body-ish axes approximated in NED
+        h_ft = max(10.0, (-x[2]) / 0.3048)
+        if w20 > 0:
+            sw = 0.1 * w20
+            su = sw / (0.177 + 0.000823 * h_ft) ** 0.4
+            lu = h_ft / (0.177 + 0.000823 * h_ft) ** 1.2 * 0.3048
+            lw = h_ft * 0.3048
+            vt = max(1.0, math.sqrt(x[3] ** 2 + x[4] ** 2 + x[5] ** 2))
+            for i, (sig, ln) in enumerate(((su, lu), (su, lu), (sw, lw))):
+                a = math.exp(-vt * dt / ln)
+                gust[i] = a * gust[i] + sig * math.sqrt(1 - a * a) * rng.gauss(0.0, 1.0)
+        wind = (wind_ned[0] + gust[0], wind_ned[1] + gust[1], wind_ned[2] + gust[2])
+        if discrete is not None and t >= discrete[0]:
+            s_path = (t - discrete[0]) * v  # flight path since the gust began (close enough at gust speeds)
+            if s_path < 2 * discrete[1]:
+                wind = (
+                    wind[0],
+                    wind[1],
+                    wind[2] - 0.5 * discrete[2] * (1 - math.cos(math.pi * s_path / discrete[1])),
+                )
+        if n % log_n == 0:
+            rm = _rot(*x[6:10])
+            wb = tuple(rm[0][i] * wind[0] + rm[1][i] * wind[1] + rm[2][i] * wind[2] for i in range(3))
+            surf = {ch: x[i] for ch, i in CHANNEL_INDEX.items()}
+            a = aero_forces(am, (x[3] - wb[0], x[4] - wb[1], x[5] - wb[2]), tuple(x[10:13]), surf, thr)
+            phi, theta, psi = quat_to_euler(*x[6:10])
+            nz = -a.force[2] / (am.mass * G)
+            row = (
+                -x[2],
+                a.v,
+                math.degrees(a.alpha),
+                math.degrees(a.beta),
+                math.degrees(phi),
+                math.degrees(theta),
+                math.degrees(psi),
+                math.degrees(x[10]),
+                math.degrees(x[11]),
+                math.degrees(x[12]),
+                nz,
+                math.degrees(x[13]),
+                math.degrees(x[14]),
+                math.degrees(x[15]),
+                thr,
+                x[0],
+                x[1],
+                a.stalled,
+                -(wind[2] - wind_ned[2]),
+            )
+            res.t.append(round(t, 6))
+            for k, val in zip(keys, row, strict=True):
+                res.series[k].append(val)
+            if a.stalled > 0.5 and not stalled_logged:
+                res.events.append(f"t={t:.2f} s: stall (alpha {math.degrees(a.alpha):.1f} deg)")
+                stalled_logged = True
+            if -x[2] < 0:
+                res.events.append(f"t={t:.2f} s: reached the ground")
+                break
+        if n == steps:
+            break
+        k1 = _derivative(am, x, cmd, thr, wind)
+        k2 = _derivative(am, [a + 0.5 * dt * b for a, b in zip(x, k1, strict=True)], cmd, thr, wind)
+        k3 = _derivative(am, [a + 0.5 * dt * b for a, b in zip(x, k2, strict=True)], cmd, thr, wind)
+        k4 = _derivative(am, [a + dt * b for a, b in zip(x, k3, strict=True)], cmd, thr, wind)
+        x = [a + dt / 6 * (b + 2 * c + 2 * d + e) for a, b, c, d, e in zip(x, k1, k2, k3, k4, strict=True)]
+        qn = math.sqrt(sum(c * c for c in x[6:10]))
+        x[6:10] = [c / qn for c in x[6:10]]
+    return res
+
+
+# ---------------------------------------------------------------------------- linearisation
+def _euler_derivative(am: AeroModel, y: list[float], surf: dict[str, float], throttle: float) -> list[float]:
+    """d/dt of y = [u, v, w, p, q, r, phi, theta, psi] (Euler-angle attitude) from the full model."""
+    u, v, w, p, q, r, phi, th, psi = y
+    qq = euler_to_quat(phi, th, psi)
+    x = [0.0, 0.0, -100.0, u, v, w, *qq, p, q, r] + [surf.get(ch, 0.0) for ch in CHANNEL_INDEX]
+    d = _derivative(am, x, surf, throttle, (0.0, 0.0, 0.0))
+    # Euler-angle rates from the body rates (the kinematic equations)
+    cphi, sphi, cth, tth = math.cos(phi), math.sin(phi), math.cos(th), math.tan(th)
+    dphi = p + (q * sphi + r * cphi) * tth
+    dth = q * cphi - r * sphi
+    dpsi = (q * sphi + r * cphi) / cth
+    return [d[3], d[4], d[5], d[10], d[11], d[12], dphi, dth, dpsi]
+
+
+def linearize(am: AeroModel, tr: Trim) -> dict:
+    """Small-perturbation state matrices of the nonlinear model about a trim (central differences),
+    split into longitudinal [u, w, q, theta] and lateral [v, p, r, phi], with their eigenvalues
+    classified into the classical modes."""
+    a, g = math.radians(tr.alpha_deg), math.radians(tr.gamma_deg)
+    surf = {"elevator": math.radians(tr.elevator_deg), "flap": math.radians(tr.flap_deg)}
+    y0 = [tr.v * math.cos(a), 0.0, tr.v * math.sin(a), 0.0, 0.0, 0.0, 0.0, a + g, 0.0]
+    n = len(y0)
+    jac = [[0.0] * n for _ in range(n)]
+    for j in range(n):
+        h = 1e-5 * max(1.0, abs(y0[j]))
+        yp, ym = y0[:], y0[:]
+        yp[j] += h
+        ym[j] -= h
+        fp = _euler_derivative(am, yp, surf, tr.throttle)
+        fm = _euler_derivative(am, ym, surf, tr.throttle)
+        for i in range(n):
+            jac[i][j] = (fp[i] - fm[i]) / (2 * h)
+    lon_i, lat_i = (0, 2, 4, 7), (1, 3, 5, 6)
+    a_lon = [[jac[i][j] for j in lon_i] for i in lon_i]
+    a_lat = [[jac[i][j] for j in lat_i] for i in lat_i]
+    sp, ph = dynamics._classify_longitudinal(dynamics.eigenvalues_4x4(a_lon))
+    dr, roll, spiral = dynamics._classify_lateral(dynamics.eigenvalues_4x4(a_lat))
+    return {
+        "a_lon": a_lon,
+        "a_lat": a_lat,
+        "short_period": sp,
+        "phugoid": ph,
+        "dutch_roll": dr,
+        "roll": roll,
+        "spiral": spiral,
+    }
+
+
+# ---------------------------------------------------------------------------- flight test
+def _level(value: float | None, bands: list[tuple[float, float]]) -> int:
+    """1, 2 or 3 for the first (lo, hi) band containing value, 4 if none (worse than level 3)."""
+    if value is None:
+        return 4
+    for i, (lo, hi) in enumerate(bands):
+        if lo <= value <= hi:
+            return i + 1
+    return 4
+
+
+def handling_qualities(am: AeroModel, lin: dict, v: float) -> list[dict]:
+    """Rate the linear modes against MIL-F-8785C, Class I (small, light aeroplanes), flight phase
+    Category B (cruise, climb, gentle manoeuvres). Level 1 is clearly adequate for the task,
+    2 adequate with extra workload, 3 controllable, 4 worse. The specification is written for
+    piloted aircraft; an autopilot can fly level 2-3 bare-airframe dynamics, but a level-1 airframe
+    is easier to tune and more forgiving when the autopilot is degraded or the pilot flies FPV."""
+    inf = float("inf")
+    sp, ph, dr, roll, sp_ = lin["short_period"], lin["phugoid"], lin["dutch_roll"], lin["roll"], lin["spiral"]
+    n_alpha = 0.5 * am.rho * v * v * am.s * am.cl_alpha / (am.mass * G)  # g per radian
+    cap = sp["omega_n"] ** 2 / n_alpha if n_alpha > 0 else None
+    tau_roll = -1.0 / roll["real"] if roll["real"] < 0 else inf
+    spiral_t2 = sp_["t_double_s"] if not sp_["stable"] else inf
+    ph_t2 = ph["t_double_s"] if not ph["stable"] else inf
+    rows = [
+        (
+            "short period damping",
+            sp["zeta"],
+            "",
+            [(0.30, 2.0), (0.20, 2.0), (0.15, inf)],
+            "zeta 0.30-2.0 (L1), 0.20-2.0 (L2), > 0.15 (L3)",
+        ),
+        (
+            "control anticipation",
+            cap,
+            "1/s^2",
+            [(0.085, 3.6), (0.038, 10.0), (0.0, inf)],
+            "omega_sp^2 / (n/alpha): 0.085-3.6 (L1), 0.038-10 (L2); not rated: frequencies grow as"
+            " 1/sqrt(size), so a small aircraft always sits high",
+        ),
+        ("phugoid damping", ph["zeta"], "", [(0.04, inf), (0.0, inf)], "zeta > 0.04 (L1), > 0 (L2)"),
+    ]
+    if not ph["stable"]:
+        rows.append(
+            ("phugoid time to double", ph_t2, "s", [(inf, inf), (inf, inf), (55.0, inf)], "> 55 s (L3)")
+        )
+    rows += [
+        (
+            "dutch roll damping",
+            dr["zeta"],
+            "",
+            [(0.08, inf), (0.02, inf), (0.0, inf)],
+            "zeta > 0.08 (L1), > 0.02 (L2), > 0 (L3)",
+        ),
+        (
+            "dutch roll zeta*omega",
+            dr["zeta"] * dr["omega_n"],
+            "1/s",
+            [(0.15, inf), (0.05, inf), (-inf, inf)],
+            "> 0.15 (L1), > 0.05 (L2)",
+        ),
+        ("dutch roll frequency", dr["omega_n"], "rad/s", [(0.4, inf), (0.4, inf), (0.4, inf)], "> 0.4 rad/s"),
+        (
+            "roll mode time constant",
+            tau_roll,
+            "s",
+            [(0.0, 1.4), (0.0, 3.0), (0.0, 10.0)],
+            "< 1.4 s (L1), < 3 s (L2), < 10 s (L3)",
+        ),
+        (
+            "spiral time to double",
+            spiral_t2,
+            "s",
+            [(20.0, inf), (12.0, inf), (4.0, inf)],
+            "> 20 s (L1), > 12 s (L2), > 4 s (L3); a stable spiral passes",
+        ),
+    ]
+    out = []
+    for name, val, unit, bands, rule in rows:
+        out.append(
+            {
+                "criterion": name,
+                "value": None if val is None or val == inf else val,
+                "unit": unit,
+                "level": _level(val, bands),
+                "rule": rule,
+                "rated": name != "control anticipation",
+            }
+        )
+    return out
+
+
+def envelope(am: AeroModel, alt_note: str = "", n: int = 40) -> dict:
+    """Level-flight envelope from trims across the speed range: the slowest speed that trims
+    below the stall angle, the fastest the power allows (both refined by bisection), the speeds
+    for best endurance (least power) and best range (least drag), and the steepest climb."""
+    w = am.mass * G
+    v_stall = math.sqrt(2 * w / (am.rho * am.s * max(0.1, am.cl0 + am.cl_alpha * am.alpha_stall)))
+    v_hi = max(4.0 * v_stall, 3.0 * am.v_trim)
+    rows = []
+    for i in range(n + 1):
+        v = v_stall * 0.95 + (v_hi - v_stall * 0.95) * i / n
+        t = trim(am, v)
+        thrust_avail = min(am.static_thrust_n, am.thrust_power_w / v)
+        drag = 0.5 * am.rho * v * v * am.s * t.cd
+        climb = (thrust_avail - drag) * v / w  # m/s, small-angle excess power
+        rows.append(
+            {
+                "v": v,
+                "alpha_deg": t.alpha_deg,
+                "elevator_deg": t.elevator_deg,
+                "throttle": t.throttle,
+                "gamma_deg": t.gamma_deg,
+                "drag_n": drag,
+                "power_w": drag * v,
+                "climb_ms": climb,
+                "ok": t.ok and t.gamma_deg >= -0.01,
+                "note": t.note,
+            }
+        )
+    flyable = [r for r in rows if r["ok"]]
+    if not flyable:
+        return {"rows": rows, "v_min": None, "v_max": None, "note": "no speed trims in level flight"}
+
+    def ok(v: float) -> bool:
+        t = trim(am, v)
+        return t.ok and t.gamma_deg >= -0.01
+
+    def edge(good: float, bad: float) -> float:
+        for _ in range(12):
+            mid = 0.5 * (good + bad)
+            good, bad = (mid, bad) if ok(mid) else (good, mid)
+        return good
+
+    i0, i1 = rows.index(flyable[0]), rows.index(flyable[-1])
+    v_min = edge(rows[i0]["v"], rows[i0 - 1]["v"]) if i0 > 0 else rows[0]["v"]
+    v_max = edge(rows[i1]["v"], rows[i1 + 1]["v"]) if i1 + 1 < len(rows) else rows[-1]["v"]
+    best_e = min(flyable, key=lambda r: r["power_w"])
+    best_r = min(flyable, key=lambda r: r["drag_n"])
+    best_c = max(flyable, key=lambda r: r["climb_ms"])
+    return {
+        "rows": rows,
+        "v_stall": v_stall,
+        "v_min": v_min,
+        "v_max": v_max,
+        "v_max_limited_by": "power" if i1 + 1 < len(rows) else "sweep",
+        "v_best_endurance": best_e["v"],
+        "v_best_range": best_r["v"],
+        "best_ld": w / best_r["drag_n"],
+        "max_climb_ms": best_c["climb_ms"],
+        "v_best_climb": best_c["v"],
+        "note": alt_note,
+    }
+
+
+def pratt_load(am: AeroModel, v: float, u: float) -> float:
+    """Pratt's gust load-factor increment (CS-23.341): plunge only, rigid, with the empirical
+    alleviation factor for the 1 - cos gust of gradient 12.5 chords."""
+    wing_loading = am.mass * G / am.s
+    mu = 2 * wing_loading / (am.rho * am.c * am.cl_alpha * G)
+    kg = 0.88 * mu / (5.3 + mu)
+    return kg * am.rho * u * v * am.cl_alpha / (2 * wing_loading)
+
+
+def gust_response(am: AeroModel, v: float, u: float, alt_m: float = 150.0) -> dict:
+    """Fly a vertical 1 - cos gust of peak ``u`` (m/s, gradient 12.5 chords, as in CS-23) hands
+    off and compare the peak load with Pratt's formula. The simulation adds what Pratt leaves
+    out: the aircraft pitching in the gust (a tailless, light-inertia design sheds much of the
+    load), the stall capping a large gust, and the speed change."""
+    h = 12.5 * am.c
+    r = simulate(am, v, 1.0 + 4 * h / v + 1.0, [], alt_m=alt_m, discrete_gust=(1.0, h, u), log_every=0.01)
+    peak = max(r.series["nz"])
+    pratt = pratt_load(am, v, u)
+    return {
+        "u_mps": u,
+        "h_m": round(h, 2),
+        "v": round(v, 2),
+        "n_sim_g": round(peak, 3),
+        "n_pratt_g": round(1.0 + pratt, 3),
+        "ratio": round((peak - 1.0) / pratt, 3) if pratt > 0 else None,
+        "max_alpha_deg": round(max(r.series["alpha"]), 2),
+        "stalled": any(x > 0.5 for x in r.series["stall"]),
+        "events": r.events,
+    }
+
+
+def flight_test(
+    model: Model, alt_m: float = 0.0, v: float | None = None, turbulence: str = "moderate", seed: int = 1
+) -> dict:
+    """The full card: aero model, trim, envelope, linear modes and handling qualities, and the
+    standard manoeuvres flown in the nonlinear simulation, hands off (elevator doublet, phugoid,
+    aileron and rudder doublets, a stall entry and release), and a minute in turbulence with the
+    attitude-hold autopilot on."""
+    am = aero_model(model, alt_m)
+    v = v or am.v_trim
+    tr = trim(am, v)
+    lin = linearize(am, tr)
+    hq = handling_qualities(am, lin, v)
+    env = envelope(am)
+    runs = {}
+    for name, dur in (
+        ("elevator-doublet", 6.0),
+        ("phugoid", 40.0),
+        ("aileron-doublet", 8.0),
+        ("rudder-doublet", 10.0),
+        ("stall", 12.0),
+    ):
+        r = simulate(am, v, dur, MANEUVERS[name], alt_m=alt_m + 150.0, log_every=0.05)
+        runs[name] = {"summary": r.summary(), "events": r.events}
+    r = simulate(
+        am, v, 60.0, [], alt_m=alt_m + 150.0, turbulence=turbulence, seed=seed, log_every=0.05, autopilot=True
+    )
+    gust = r.summary()
+    gust["rms_nz_g"] = math.sqrt(sum((x - 1.0) ** 2 for x in r.series["nz"]) / len(r.series["nz"]))
+    gust["rms_bank_deg"] = math.sqrt(sum(x * x for x in r.series["phi"]) / len(r.series["phi"]))
+    runs[f"turbulence-{turbulence}"] = {"summary": gust, "events": r.events}
+    # discrete gusts: a light one (linear range) and the CS-23 rough-air gust (30 ft/s)
+    gusts = [gust_response(am, v, u, alt_m + 150.0) for u in (2.0, 9.14)]
+    modes = {k: lin[k] for k in ("short_period", "phugoid", "dutch_roll", "roll", "spiral")}
+    return {
+        "model": f"{model.codename} rev {model.revision}",
+        "alt_m": alt_m,
+        "aero": {k: val for k, val in am.to_dict().items() if k != "control"},
+        "control": am.control,
+        "trim": tr.to_dict(),
+        "envelope": env,
+        "modes": modes,
+        "handling": hq,
+        "worst_level": max(h["level"] for h in hq if h["rated"]),
+        "runs": runs,
+        "gusts": gusts,
+    }
+
+
+def card_lines(card: dict) -> list[str]:
+    """The flight-test card as text."""
+    t, e = card["trim"], card["envelope"]
+    lines = [f"{card['model']} flight test (6-DOF, sea level + {card['alt_m']:.0f} m)"]
+    lines.append(
+        f"  trim      {t['v']:.1f} m/s  alpha {t['alpha_deg']:+.2f} deg"
+        f"  elevator {t['elevator_deg']:+.2f} deg  throttle {t['throttle']:.0%}"
+        + (f"  ({t['note']})" if t["note"] else "")
+    )
+    if e.get("v_min") is not None:
+        lines.append(
+            f"  envelope  {e['v_min']:.1f}-{e['v_max']:.1f} m/s level (stall {e['v_stall']:.1f})  "
+            f"endurance {e['v_best_endurance']:.1f}  range {e['v_best_range']:.1f} (L/D {e['best_ld']:.1f})  "
+            f"climb {e['max_climb_ms']:.1f} m/s at {e['v_best_climb']:.1f}"
+        )
+    lines.append("  modes")
+    for k, md in card["modes"].items():
+        per = f"period {md['period_s']:.2f} s" if md.get("period_s") else "aperiodic"
+        th = md.get("t_half_or_t_double")
+        tt = f"{'half' if md['stable'] else 'DOUBLE'} {th:.2f} s" if th else ""
+        lines.append(f"    {k:13} wn {md['omega_n']:6.2f}  zeta {md['zeta']:+.2f}  {per:16} {tt}")
+    lines.append(f"  handling qualities (MIL-F-8785C class I, cat B): worst level {card['worst_level']}")
+    for h in card["handling"]:
+        val = "-" if h["value"] is None else f"{h['value']:.3g}"
+        lvl = f"L{h['level']}" if h["level"] < 4 else "L>3"
+        lines.append(
+            f"    {lvl if h['rated'] else 'info':4} {h['criterion']:24} {val:>8} {h['unit']:6} {h['rule']}"
+        )
+    lines.append("  discrete gusts (1 - cos, 12.5 chords; Pratt is plunge-only)")
+    for gr in card.get("gusts", []):
+        lines.append(
+            f"    {gr['u_mps']:4.1f} m/s at {gr['v']:4.1f} m/s   n {gr['n_sim_g']:.2f} g simulated, "
+            f"{gr['n_pratt_g']:.2f} g Pratt ({gr['ratio']:.2f}x)  alpha max {gr['max_alpha_deg']:.1f}"
+            + ("  STALLED" if gr["stalled"] else "")
+        )
+    lines.append("  manoeuvres")
+    for k, r in card["runs"].items():
+        sm = r["summary"]
+        lines.append(
+            f"    {k:20} v {sm['min_v']:5.1f}-{sm['max_v']:5.1f}  alpha max {sm['max_alpha_deg']:5.1f}  "
+            f"n {sm['min_nz_g']:+.2f}..{sm['max_nz_g']:+.2f} g  bank {sm['max_bank_deg']:4.0f}  "
+            f"dh {sm['alt_change_m']:+6.1f} m" + ("  " + "; ".join(r["events"]) if r["events"] else "")
+        )
+    return lines
+
+
+# ---------------------------------------------------------------------------- response analysis
+def oscillation(
+    t: list[float], y: list[float], t_from: float = 0.0, t_to: float | None = None
+) -> dict | None:
+    """Period and damping ratio of a decaying oscillation in ``y`` (after removing its final
+    value), from successive peaks (logarithmic decrement). None if fewer than two peaks."""
+    pts = [(ti, yi) for ti, yi in zip(t, y, strict=True) if ti >= t_from and (t_to is None or ti <= t_to)]
+    if len(pts) < 5:
+        return None
+    tail = [p[1] for p in pts[-max(3, len(pts) // 10) :]]
+    mean = sum(tail) / len(tail)
+    ys = [p[1] - mean for p in pts]
+    ts = [p[0] for p in pts]
+    peaks = []
+    for i in range(1, len(ys) - 1):
+        if (
+            abs(ys[i]) >= abs(ys[i - 1])
+            and abs(ys[i]) > abs(ys[i + 1])
+            and (ys[i] > 0) == (ys[i - 1] > 0) == (ys[i + 1] > 0)
+        ):
+            # parabolic refinement of the extremum
+            y0, y1, y2 = ys[i - 1], ys[i], ys[i + 1]
+            den = y0 - 2 * y1 + y2
+            off = 0.5 * (y0 - y2) / den if den else 0.0
+            peaks.append((ts[i] + off * (ts[1] - ts[0]), abs(y1 - 0.25 * (y0 - y2) * off), ys[i] > 0))
+    # alternate signs: half periods
+    alt = [peaks[0]] if peaks else []
+    for pk in peaks[1:]:
+        if pk[2] != alt[-1][2]:
+            alt.append(pk)
+    if len(alt) < 3:
+        return None
+    half = [(alt[i + 1][0] - alt[i][0]) for i in range(len(alt) - 1)]
+    period = 2 * sum(half) / len(half)
+    decs = [math.log(alt[i][1] / alt[i + 2][1]) for i in range(len(alt) - 2) if alt[i + 2][1] > 0]
+    delta = sum(decs) / len(decs) if decs else 0.0
+    zeta = delta / math.sqrt(4 * math.pi**2 + delta * delta)
+    return {"period_s": period, "zeta": zeta, "peaks": len(alt)}
+
+
+def density(alt_m: float) -> float:
+    return airfoils.isa_density(alt_m)

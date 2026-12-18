@@ -609,6 +609,17 @@ void CadStudio::remesh() {
                   });
 }
 
+QString CadStudio::displayName() const {
+    QString n = code_.isEmpty() ? (label_.isEmpty() ? tr("no aircraft") : label_ + tr(" · unsaved")) : tr("%1 rev %2").arg(code_).arg(revision_);
+    if (dirty_) n += tr(" · edited");
+    return n;
+}
+
+void CadStudio::setPickerVisible(bool on) {
+    model_->setVisible(on);
+    rev_->setVisible(on);
+}
+
 void CadStudio::showMesh(const QJsonObject &mesh, bool keepCamera) {
     mesh_ = mesh;
     view_->setMesh(mesh, keepCamera);
@@ -641,6 +652,7 @@ void CadStudio::showMesh(const QJsonObject &mesh, bool keepCamera) {
                          .arg(st.value(QStringLiteral("triangles")).toInt())
                          .arg(st.value(QStringLiteral("closed")).toBool() ? tr("all solids closed") : tr("open surfaces")));
     if (!view_->selected().isEmpty()) showPart(view_->selected());
+    emit aircraftChanged();
 }
 
 QString CadStudio::resolvePart(const QString &name) const {

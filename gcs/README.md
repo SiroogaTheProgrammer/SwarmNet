@@ -1,15 +1,12 @@
 # SwarmNet Ground Control (C++ / Qt 6)
 
-A desktop app for Ubuntu and the project's workspace. It opens on a home panel with six areas:
+A desktop app for Ubuntu and the project's workspace. It opens on a home panel with three areas (and a shortcut card to Electronics):
 
 | Area | What it is for |
 |---|---|
-| **Operations** | Command a running swarm: the map, fleet, commands with exact parameters, task requests, signed software rollout, and the log |
-| **Simulator** | Pick a scenario, fly it live (then command it in Operations), run its checks headless, or record a replay |
-| **Testing** | Python tests, the scenario battery, the fleet check, lint, and the app's own tests, with pass/fail per job |
-| **Code** | A code map that keeps the **onboard core** (backbone), each **extension** (with the hardware it needs), contracts, ground, design, simulator, fleet data and the app apart, plus the editor |
-| **Field** | Real drones. Today it has a preflight checklist per unit, generated from its model's hardware and extensions, and a test of the PX4 bridge against its stand-in. The MAVLink link comes in roadmap phase W6 |
-| **Design** | Your drone **models** (one file per revision), **units** (physical aircraft with a logbook), **aerodynamics** (vortex lattice and performance) and **design history** |
+| **Design** | **Aircraft** is one workbench around the aircraft "on the bench" (picked at the top right): **1 · Synthesize** an airframe from a mission, **2 · Shape · 3D** the whole aircraft (edit any dimension; it re-meshes and re-analyses live), **3 · Aerodynamics** (vortex lattice and performance) and **4 · Flight test** (six-degree-of-freedom simulation). Every step works on the same aircraft, unsaved edits included. **Fleet:** your **models** (one file per revision), **units** (physical aircraft with a logbook) and **history**. **Build:** **balance**, **airfoils** for CAD, **electronics** |
+| **Code & Tests** | **Editor:** a code map that keeps the **onboard core** (backbone), each **extension** (with the hardware it needs), contracts, ground, design, simulator, fleet data and the app apart. **Tests:** Python tests, the scenario battery, the fleet check, lint, and the app's own tests, with pass/fail per job |
+| **Operations** | Fly the swarm, **simulated or real**: a simulation is the digital twin of a real mission, so both start from one **Launch** page and share the map, commands, task requests, signed software rollout and the log. Simulation picks a scenario, launches it live, runs its checks headless or records a replay. Real drones has a preflight checklist per unit, generated from its model's hardware and extensions, and a test of the PX4 bridge against its stand-in; the MAVLink link comes in roadmap phase W6 |
 
 The app opens as a **full-screen console**, which is the main way to work it. `F2` (or **▤ GUI** / **▣ CONSOLE**) switches to the plain GUI and back, and the app remembers your choice.
 
@@ -136,7 +133,11 @@ Each tool call is turned into a terminal command and shown as `▸ hold D21`. It
 
 ## Design area
 
-Everything here is computed by `python -m swarmnet.design` (the same code the tests use), from the files in `fleet/`:
+Everything here is computed by `python -m swarmnet.design` (the same code the tests use), from the files in `fleet/`.
+
+**The aircraft workbench.** One aircraft is on the bench at a time; the picker at the top right of the Aircraft stage chooses it, a synthesis result opened in 3-D replaces it (shown as unsaved), and **Flight test** or **Analyse aerodynamics** on a model puts that revision on it. The 3-D step edits it; aerodynamics and flight test always run on what is on the bench, edits included (the edited text goes to the tools on stdin), and re-run when you come back to them after a change.
+
+- **Flight test** (`python -m swarmnet.design flighttest|fly`, `sixdof.py`). A rigid-body six-degree-of-freedom model built from the design's own vortex-lattice derivatives (the control derivatives from each control surface's strips), the analysis drag polar, the inertia build-up and the propulsion, with a lift curve that blends to a flat plate past the stall, first-order servos and Dryden turbulence. The **test card** gives the trim, the trimmed level-flight envelope, the five dynamic modes linearised from the nonlinear model, MIL-F-8785C handling-quality levels, the standard manoeuvres flown hands off, a minute in turbulence with an attitude-hold autopilot, and two discrete 1 − cos gusts compared with Pratt's formula. **Fly** runs one manoeuvre (doublets, phugoid, stall and release, steps) with charts of attitude, airflow and load, speed and height, and the controls. Checked against the linear modes (`synth/dynamics.py`), the performance report and Pratt's formula with pitch frozen (`tests/test_sixdof.py`). Not modelled: wing drop and spin, propeller torque and slipstream, ground effect.
 
 - **Models.** Each model has a top-view drawing with the centre of gravity, plus its surfaces, mass breakdown, hardware, and extensions (with any missing hardware flagged), and the findings of the fleet check. **New model** copies a template or one of your models. **New revision** copies the latest revision to the next number. Both open the file in Code.
 - **Units · logbook.** Each physical aircraft has a timeline: built, flights (with hours), software, repairs, incidents, parts. **New unit** picks the tail number and swarm node id; **Add log entry** appends to the unit's file.
@@ -151,6 +152,7 @@ Everything here is computed by `python -m swarmnet.design` (the same code the te
 
 | Tab | What it does |
 |---|---|
+| **Launch** | **Simulation** or **Real drones**. Simulation: pick a scenario and speed, **Launch**, **Stop**, run its checks or record a replay. Real drones: pick a unit and read its preflight checklist. |
 | **Map** | Map (ground picture, or simulation truth) over satellite imagery or the simulator's terrain: drones, radio links, fused estimates. Fleet list (state and battery). Commands for the selected drones, with exact parameters. Waiting mission requests to approve or reject. |
 | **Software rollout** | Generate the release key (once). Package the current code (`tools/build_release.py`, reproducible tar.gz), sign it (`tools/sign_release.py`) and push it as a canary-first campaign (commander only). Watch each drone download, stage, switch at home, health-check and roll back. |
 | **Log** | Events, the audit log, and the output of the backend the app started. Demo passwords and authenticator secrets are filtered out. |
@@ -189,7 +191,7 @@ Each area, and each tabbed page inside it, takes its minimum size from the page 
 
 The strip at the top holds the area tabs, the link state, **Pause** (`Space`) and the **≡** menu. The menu holds log in and log out, **Truth view** (`T`), **Radar sweep** (`S`), the satellite location and **App update**. App update checks a folder or an `https://` URL for `manifest.json` and installs only a build that is signed by the release key, matches its SHA-256 and is newer. It swaps the binary atomically, keeping the previous build as `swarmnet-gcs.previous`, and restarts.
 
-In **Simulator**, pick a scenario and speed, then **Fly live**. The app starts `swarmnet.sim.swarm.live` with throw-away demo accounts (commander, operator, viewer) and, if you have generated one, your release public key, so the drones trust your releases. **Log in…** has a *Use demo account* button. It fills the password and computes the current 2FA code from the demo secret. For real accounts, type the code from your authenticator app.
+In **Operations → Launch → Simulation**, pick a scenario and speed, then **Launch**. The app starts `swarmnet.sim.swarm.live` with throw-away demo accounts (commander, operator, viewer) and, if you have generated one, your release public key, so the drones trust your releases. **Log in…** has a *Use demo account* button. It fills the password and computes the current 2FA code from the demo secret. For real accounts, type the code from your authenticator app.
 
 ## Publishing an app update
 
@@ -202,7 +204,7 @@ Or use **App update → Publish a new build**. Point running apps at `gcs/dist` 
 
 ## Scripting
 
-`--connect URL --demo-login FILE --role commander --tab N --truth --select 2,4 --imagery satellite --design-tab N --analyse CODE --size WxH --terminal "cmd; cmd" --agent-url URL --agent-model NAME --ask "text" --screenshot out.png --after 6` logs in, opens an area (`--tab`: 0 home, 1 operations, 2 simulator, 3 testing, 4 code, 5 field, 6 design), saves a screenshot and quits. `SWARMNET_TERMINAL_ECHO=1` copies the terminal to stderr. CI and the docs screenshots use these options. `--version` prints the compiled-in version (the self-updater relies on it).
+`--connect URL --demo-login FILE --role commander --tab N --truth --select 2,4 --imagery satellite --design-tab N --analyse CODE --size WxH --terminal "cmd; cmd" --agent-url URL --agent-model NAME --ask "text" --screenshot out.png --after 6` logs in, opens an area (`--tab`: 0 home, 1 design, 2 code & tests, 3 operations, simulated or real), saves a screenshot and quits. `SWARMNET_TERMINAL_ECHO=1` copies the terminal to stderr. CI and the docs screenshots use these options. `--version` prints the compiled-in version (the self-updater relies on it).
 
 ## Security notes
 

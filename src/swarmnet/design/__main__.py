@@ -11,6 +11,9 @@
     python -m swarmnet.design dat s1223.dat --scale 200 --out curves/
                                                  # airfoil .dat -> <name>_top.txt + <name>_bottom.txt
                                                  # (SolidWorks "Curve Through XYZ Points")
+    python -m swarmnet.design fly FWX --maneuver aileron-doublet --turbulence light
+                                                 # 6-DOF nonlinear flight from trim (sixdof.py)
+    python -m swarmnet.design flighttest FWX     # envelope, modes, handling qualities, manoeuvres
     python -m swarmnet.design synth --family flying_wing --payload 0.5 --endurance 60
                                                  # optimal airframe for a mission (synth --help)
 
@@ -26,7 +29,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from . import airfoils
+from . import airfoils, sixdof
 from .checks import CORE_NEEDS, check_fleet, check_model, diff_models, extension_requirements
 from .model import Fleet, Model, model_from_toml
 from .performance import analyse, summary_lines
@@ -206,6 +209,67 @@ def _dat(a: argparse.Namespace) -> int:
     return 0
 
 
+def _inputs(a: argparse.Namespace) -> list[sixdof.Input]:
+    inputs: list[sixdof.Input] = []
+    for name in (x.strip() for x in a.maneuver.split(",") if x.strip()):
+        if name not in sixdof.MANEUVERS:
+            raise SystemExit(f"unknown manoeuvre {name!r}; known: {', '.join(sixdof.MANEUVERS)}")
+        inputs += sixdof.MANEUVERS[name]
+    for spec in a.input:
+        parts = spec.split(":")
+        if len(parts) < 3 or parts[0] not in (*sixdof.CHANNEL_INDEX, "throttle"):
+            raise SystemExit(f"--input {spec!r}: CHANNEL:KIND:AMP[:T0[:WIDTH]]")
+        try:
+            nums = [float(x) for x in parts[2:]]
+        except ValueError:
+            raise SystemExit(f"--input {spec!r}: numbers expected after the kind") from None
+        inputs.append(sixdof.Input(parts[0], parts[1], *nums))
+        if parts[1] not in ("step", "pulse", "doublet"):
+            raise SystemExit(f"--input {spec!r}: kind is step, pulse or doublet")
+    return inputs
+
+
+def _fly(a: argparse.Namespace, m: Model, out) -> int:
+    if m.type == "multirotor":
+        raise SystemExit("six-degree-of-freedom flight is for winged models")
+    if a.turbulence not in sixdof.TURBULENCE_W20:
+        raise SystemExit(f"--turbulence is one of {', '.join(sixdof.TURBULENCE_W20)}")
+    if a.command == "flighttest":
+        card = sixdof.flight_test(m, a.alt, a.speed, a.turbulence if a.turbulence != "none" else "moderate")
+        card["lines"] = sixdof.card_lines(card)
+        out(card, card["lines"])
+        return 0
+    am = sixdof.aero_model(m, a.alt)
+    res = sixdof.simulate(
+        am,
+        a.speed,
+        a.duration,
+        _inputs(a),
+        alt_m=a.alt + 150.0,
+        turbulence=a.turbulence,
+        seed=a.seed,
+        flap_deg=a.flap,
+        autopilot=a.autopilot,
+        log_every=a.every,
+    )
+    d = res.to_dict()
+    d["model"] = f"{m.codename} rev {m.revision}"
+    t, sm = res.trim, res.summary()
+    lines = [
+        f"{m.codename} rev {m.revision}: {a.maneuver}, {a.duration:.0f} s, turbulence {a.turbulence}"
+        + (", attitude hold" if a.autopilot else ", hands off"),
+        f"  trim  {t.v:.1f} m/s  alpha {t.alpha_deg:+.2f} deg  elevator {t.elevator_deg:+.2f} deg"
+        f"  throttle {t.throttle:.0%}  path {t.gamma_deg:+.1f} deg" + (f"  ({t.note})" if t.note else ""),
+        f"  speed {sm['min_v']:.1f}-{sm['max_v']:.1f} m/s   alpha max {sm['max_alpha_deg']:.1f} deg"
+        f"   load {sm['min_nz_g']:+.2f}..{sm['max_nz_g']:+.2f} g   bank max {sm['max_bank_deg']:.0f} deg",
+        f"  height change {sm['alt_change_m']:+.1f} m   stalled {sm['stalled_s']:.1f} s",
+        *[f"  {e}" for e in res.events],
+    ]
+    d["lines"] = lines
+    out(d, lines)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="python -m swarmnet.design",
@@ -226,6 +290,8 @@ def main(argv: list[str] | None = None) -> int:
             "balance",
             "actuate",
             "dat",
+            "fly",
+            "flighttest",
         ),
     )
     ap.add_argument("name", nargs="?", help="model code name, unit tail number, or (dat) the .dat file")
@@ -263,6 +329,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--move", action="append", default=[], metavar="ITEM=X", help="balance: what-if position, m"
     )
+    ap.add_argument("--speed", type=float, help="fly/flighttest: airspeed, m/s (default: trim speed)")
+    ap.add_argument(
+        "--maneuver",
+        default="elevator-doublet",
+        help="fly: " + ", ".join(sixdof.MANEUVERS) + " (comma-separated)",
+    )
+    ap.add_argument(
+        "--input",
+        action="append",
+        default=[],
+        metavar="CH:KIND:AMP[:T0[:WIDTH]]",
+        help="fly: extra input, e.g. aileron:step:5:2 (degrees; throttle as a fraction)",
+    )
+    ap.add_argument("--duration", type=float, default=20.0, help="fly: seconds")
+    ap.add_argument(
+        "--turbulence", default="none", help="fly/flighttest: " + ", ".join(sixdof.TURBULENCE_W20)
+    )
+    ap.add_argument("--seed", type=int, default=1, help="fly: turbulence seed")
+    ap.add_argument("--autopilot", action="store_true", help="fly: attitude hold on")
+    ap.add_argument("--flap", type=float, default=0.0, help="fly: flap deflection, degrees")
+    ap.add_argument("--every", type=float, default=0.05, help="fly --json: log interval, s")
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "synth":
         from .synth.cli import main as synth_main
@@ -431,6 +518,8 @@ def main(argv: list[str] | None = None) -> int:
             ],
         )
         return 0
+    if a.command in ("fly", "flighttest"):
+        return _fly(a, pick(), out)
     m = pick()  # analyse
     if m.type == "multirotor":
         raise SystemExit("aerodynamic analysis is for winged models")

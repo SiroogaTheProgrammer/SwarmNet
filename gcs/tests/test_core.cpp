@@ -102,8 +102,13 @@ private slots:
         QCOMPARE(Agent::toCommand(QStringLiteral("generate_electronics"), elec),
                  QStringLiteral("electronics QPX autopilot ardupilot redundancy dual export"));
         QVERIFY(Agent::toCommand(QStringLiteral("generate_electronics"), QJsonObject{{"target", "QPX; lost D11"}}).isEmpty());
+        const QJsonObject fly{{"codename", "fwx"}, {"maneuver", "stall"}, {"turbulence", "light"}, {"speed_mps", 14}};
+        QCOMPARE(Agent::toCommand(QStringLiteral("fly_aircraft"), fly), QStringLiteral("fly FWX maneuver stall turbulence light speed 14"));
+        QCOMPARE(Agent::toCommand(QStringLiteral("fly_aircraft"), QJsonObject{{"codename", "FLX"}, {"maneuver", "loop; lost D11"}}),
+                 QStringLiteral("fly FLX"));  // an unknown manoeuvre is dropped, not passed on
+        QVERIFY(Agent::toCommand(QStringLiteral("fly_aircraft"), QJsonObject{{"codename", "FWX; lost D11"}}).isEmpty());
         QVERIFY(Agent::toCommand(QStringLiteral("format_disk"), {}).isEmpty());  // unknown tools do nothing
-        QCOMPARE(Agent::tools().size(), 16);
+        QCOMPARE(Agent::tools().size(), 17);
     }
 };
 

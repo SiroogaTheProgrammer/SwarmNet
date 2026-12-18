@@ -152,10 +152,8 @@ QList<HomeView::Area> HomeView::areas() {
     return {
         {QStringLiteral("design"), QObject::tr("DESIGN & CAD"), QObject::tr("Airframe geometry, aerodynamics, synthesis, balance and 3D CAD")},
         {QStringLiteral("electronics"), QObject::tr("ELECTRONICS"), QObject::tr("Power tree, FC pinout, 3D harness, dynamic actions, KiCad & BOM")},
-        {QStringLiteral("code"), QObject::tr("CODE & FIRMWARE"), QObject::tr("Bare-metal pin headers, onboard core, extensions, pytest and lint")},
-        {QStringLiteral("sim"), QObject::tr("SIMULATE & TEST"), QObject::tr("Live scenarios, swarm comms, contested RF and full test battery")},
-        {QStringLiteral("ops"), QObject::tr("OPERATIONS"), QObject::tr("Command a running swarm: live map, tasks, software rollout, logs")},
-        {QStringLiteral("field"), QObject::tr("FIELD"), QObject::tr("Real drones: MAVLink link, preflight checks and flight logbook")},
+        {QStringLiteral("code"), QObject::tr("CODE & TESTS"), QObject::tr("Pin headers, onboard core, extensions, and every test suite")},
+        {QStringLiteral("ops"), QObject::tr("OPERATIONS"), QObject::tr("Fly the swarm, simulated or real: launch, live map, tasks, rollout, logs")},
     };
 }
 
@@ -163,17 +161,15 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent) {
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setAttribute(Qt::WA_TranslucentBackground);
-    status_ = QStringList(6, QString());
-    live_ = QList<bool>(6, false);
-    static const char *kArt[6] = {
+    status_ = QStringList(kCards, QString());
+    live_ = QList<bool>(kCards, false);
+    static const char *kArt[kCards] = {
         ":/images/card_design.jpg",
         ":/images/card_electronics.jpg",
         ":/images/card_firmware.jpg",
-        ":/images/card_sim.jpg",
         ":/images/card_swarm.jpg",
-        ":/images/card_field.jpg",
     };
-    for (int i = 0; i < 6; ++i) cardArt_[i] = QPixmap(QString::fromLatin1(kArt[i]));
+    for (int i = 0; i < kCards; ++i) cardArt_[i] = QPixmap(QString::fromLatin1(kArt[i]));
     animTimer_.setInterval(16);
     connect(&animTimer_, &QTimer::timeout, this, &HomeView::stepAnim);
 }
@@ -192,12 +188,13 @@ void HomeView::setFooter(const QString &text) {
 
 QRectF HomeView::tileRect(int i) const {
     const double top = 144, gap = 16, side = 36;
-    const double w = (width() - 2 * side - 2 * gap) / 3.0;
+    const double w = (width() - 2 * side - gap) / 2.0;  // two by two
     const double h = std::clamp((height() - top - 62 - gap) / 2.0, 176.0, 290.0);
-    return QRectF(side + (i % 3) * (w + gap), top + (i / 3) * (h + gap), w, h);
+    return QRectF(side + (i % 2) * (w + gap), top + (i / 2) * (h + gap), w, h);
 }
 
 namespace {
+constexpr int kGlyph[HomeView::kCards] = {5, 2, 3, 0};  // wing, series, brackets, sweep
 // A thin line drawing per area, in a 56 px box: what the area is about, at a glance.
 void drawAreaGlyph(QPainter &p, int area, const QRectF &b, const QColor &c, const QColor &accent) {
     p.save();
@@ -287,7 +284,7 @@ void HomeView::paintEvent(QPaintEvent *) {
     drawDisplay(p, QPointF(108, 38), QStringLiteral("SwarmNet"), 22.0, kBone);
     p.setFont(ui(10.5));
     p.setPen(kDim);
-    p.drawText(QPointF(109, 84), tr("Design · Electronics · Firmware · Simulate & Test · Swarm Operations. Press 1–6 or click a stage."));
+    p.drawText(QPointF(109, 84), tr("Design · Electronics · Code & Tests · Operations. Press 1–4 or click a card."));
 
     const QList<Area> list = areas();
     for (int i = 0; i < list.size(); ++i) {
@@ -320,7 +317,7 @@ void HomeView::paintEvent(QPaintEvent *) {
             p.restore();
         } else {
             const double gs = std::min(56.0, r.height() * 0.3);
-            drawAreaGlyph(p, i, QRectF(r.right() - 34 - gs, r.top() + 34, gs, gs), hot ? kBone : alpha(kBone, 80),
+            drawAreaGlyph(p, kGlyph[i], QRectF(r.right() - 34 - gs, r.top() + 34, gs, gs), hot ? kBone : alpha(kBone, 80),
                           hot ? kBone : alpha(kBone, 130));
         }
 
@@ -362,7 +359,7 @@ void HomeView::paintEvent(QPaintEvent *) {
 
 void HomeView::stepAnim() {
     bool settled = true;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < kCards; ++i) {
         const double target = (i == hover_) ? 1.0 : 0.0;
         const double d = target - hoverFrac_[i];
         if (std::abs(d) > 0.015) {
@@ -391,13 +388,13 @@ void HomeView::leaveEvent(QEvent *) {
 
 void HomeView::mouseMoveEvent(QMouseEvent *e) {
     int h = -1;
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < kCards; ++i)
         if (tileRect(i).contains(e->position())) h = i;
     if (h != hover_) {
         hover_ = h;
         setCursor(h >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
         if (reducedMotion()) {
-            for (int i = 0; i < 6; ++i) hoverFrac_[i] = (i == hover_) ? 1.0 : 0.0;
+            for (int i = 0; i < kCards; ++i) hoverFrac_[i] = (i == hover_) ? 1.0 : 0.0;
             animTimer_.stop();
             update();
         } else if (!animTimer_.isActive()) {
@@ -407,12 +404,12 @@ void HomeView::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void HomeView::mousePressEvent(QMouseEvent *e) {
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < kCards; ++i)
         if (tileRect(i).contains(e->position())) emit areaChosen(i);
 }
 
 void HomeView::keyPressEvent(QKeyEvent *e) {
-    if (e->key() >= Qt::Key_1 && e->key() <= Qt::Key_6) emit areaChosen(e->key() - Qt::Key_1);
+    if (e->key() >= Qt::Key_1 && e->key() <= Qt::Key_0 + kCards) emit areaChosen(e->key() - Qt::Key_1);
     else QWidget::keyPressEvent(e);
 }
 
@@ -505,9 +502,9 @@ SimulatorArea::SimulatorArea(QWidget *parent) : QWidget(parent) {
     speed_->setPrefix(tr("Speed "));
     speed_->setSuffix(QStringLiteral("×"));
     speed_->setToolTip(tr("Simulated seconds per real second"));
-    auto *live = cmdButton(tr("Fly live"), "primary");
-    live->setToolTip(tr("Start this scenario as a live backend, then command it in Operations"));
-    auto *stop = cmdButton(tr("Stop live"), "danger");
+    auto *live = cmdButton(tr("Launch"), "primary");
+    live->setToolTip(tr("Fly this scenario live, then command it on the map"));
+    auto *stop = cmdButton(tr("Stop"), "danger");
     runner_ = new RunPanel;
     auto *check = cmdButton(tr("Run checks"));
     check->setToolTip(tr("Run the scenario headless and evaluate its acceptance checks"));
@@ -554,19 +551,10 @@ SimulatorArea::SimulatorArea(QWidget *parent) : QWidget(parent) {
     split->addWidget(detail);
     split->setSizes({340, 1040});
 
-    tabs_ = new LiquidTabWidget;
-    tabs_->addTab(split, tr("Scenarios & Swarm Comms"));
-    tabs_->addTab(new TestingArea, tr("Verification Suite"));
-    theme::sizeToCurrentPage(tabs_->findChild<QStackedWidget *>());
-
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
-    lay->addWidget(tabs_);
+    lay->addWidget(split);
     load();
-}
-
-void SimulatorArea::showTestSuite() {
-    if (tabs_) tabs_->setCurrentIndex(1);
 }
 
 void SimulatorArea::load() {
@@ -639,12 +627,56 @@ TestingArea::TestingArea(QWidget *parent) : QWidget(parent) {
 
 // ================================================================ code map
 CodeMapArea::CodeMapArea(CodeEditor *editor, QWidget *parent) : QWidget(parent), editor_(editor) {
+    tabs_ = new LiquidTabWidget;
+    tabs_->addTab(editor_, tr("EDITOR"));
+    tabs_->addTab(new TestingArea, tr("TESTS"));
+    theme::sizeToCurrentPage(tabs_->findChild<QStackedWidget *>());
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
-    lay->addWidget(editor_, 1);
+    lay->addWidget(tabs_, 1);
 }
 
+void CodeMapArea::showTests() { tabs_->setCurrentIndex(1); }
+
 void CodeMapArea::refresh() {}
+
+// ================================================================ launch
+LaunchArea::LaunchArea(QWidget *parent) : QWidget(parent) {
+    sim_ = new SimulatorArea;
+    field_ = new FieldArea;
+    stack_ = new QStackedWidget;
+    stack_->addWidget(sim_);
+    stack_->addWidget(field_);
+    theme::sizeToCurrentPage(stack_);
+    auto *row = new QHBoxLayout;
+    row->setSpacing(6);
+    mode_ = new LiquidTabBar;
+    mode_->addTab(tr("SIMULATION"));
+    mode_->addTab(tr("REAL DRONES"));
+    mode_->setTabToolTip(0, tr("The digital twin: the same swarm, ground station and commands, flown in a scenario"));
+    mode_->setTabToolTip(1, tr("The same mission on real aircraft over MAVLink, with preflight checks per unit"));
+    note_ = dim(QString());
+    row->addWidget(mode_);
+    row->addSpacing(12);
+    row->addWidget(note_, 1);
+    connect(mode_, &QTabBar::currentChanged, this, [this](int i) { setReal(i == 1); });
+    connect(sim_, &SimulatorArea::startLive, this, &LaunchArea::startLive);
+    connect(sim_, &SimulatorArea::stopLive, this, &LaunchArea::stopLive);
+    auto *lay = new QVBoxLayout(this);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(8);
+    lay->addLayout(row);
+    lay->addWidget(stack_, 1);
+    setReal(false);
+}
+
+void LaunchArea::setReal(bool real) {
+    stack_->setCurrentIndex(real ? 1 : 0);
+    mode_->setCurrentIndex(real ? 1 : 0);
+    note_->setText(real ? tr("Pick a unit, run its preflight, connect. The map, tasks and rollout work the same as in simulation.")
+                        : tr("Pick a scenario and launch: the map, tasks and rollout are the ones you will use on real drones."));
+    if (real) field_->refresh();
+}
 
 // ================================================================ field
 FieldArea::FieldArea(QWidget *parent) : QWidget(parent) {

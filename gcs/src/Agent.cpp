@@ -16,7 +16,8 @@ const char *kSystem =
     "call synthesize_aircraft (SQP math optimizer) or build_aircraft (composes 10 complex multi-surface "
     "architectures — V-tail, T-tail, twin-boom, canard, tandem, biplane, flying wing, delta, quadplane — "
     "and auto-balances them via VLM — never invent aerodynamic numbers). Use balance_model to test CG/margin, "
-    "flight_test for V-n gust/climb/turn/6-DoF qualification, and open_cad to show a model in 3D. "
+    "flight_test for V-n gust/climb/turn/6-DoF qualification, fly_aircraft to fly a model in the nonlinear 6-DOF "
+    "simulator (the test card, or one manoeuvre), and open_cad to show a model in 3D. "
     "Commands that act wait for the operator's approval, so say briefly what you are about to do and why. "
     "Never invent drone ids, task numbers or models: read them with the tools. Keep answers short and plain.";
 
@@ -118,6 +119,16 @@ QJsonArray Agent::tools() {
                        {"revision", prop("integer", "revision number (optional)")},
                        {"alt_m", prop("number", "test altitude in metres, default 0")}},
            QJsonArray{QStringLiteral("target")}),
+        fn("fly_aircraft", "Fly a winged fleet model in the nonlinear six-degree-of-freedom simulator. Without a manoeuvre it runs the "
+                           "whole flight-test card: trim, level-flight envelope, dynamic modes, MIL-F-8785C handling qualities, the "
+                           "standard manoeuvres, discrete gusts against Pratt, and a minute of turbulence with attitude hold.",
+           QJsonObject{{"codename", prop("string", "model code name, e.g. FWX")},
+                       {"maneuver", enumProp({"elevator-doublet", "aileron-doublet", "rudder-doublet", "phugoid", "stall", "none"},
+                                             "one manoeuvre to fly (optional; omit for the full card)")},
+                       {"turbulence", enumProp({"none", "light", "moderate", "severe"}, "Dryden turbulence (optional)")},
+                       {"speed_mps", prop("number", "airspeed, m/s (optional; default the trim speed)")},
+                       {"revision", prop("integer", "revision number (optional)")}},
+           QJsonArray{QStringLiteral("codename")}),
         fn("generate_electronics", "Generate a complete UAV electronics, power-tree, FC pinout, 3D wire-harness (AWG & voltage drop), ERC check, SVG schematic, KiCad netlist, CSV BOM, and ArduPilot .param package for a fleet model or .toml file.",
            QJsonObject{{"target", prop("string", "model code name (e.g. QPX, FWX, STX) or path to a .toml file")},
                        {"revision", prop("integer", "revision number (optional)")},
@@ -128,7 +139,7 @@ QJsonArray Agent::tools() {
         fn("run_tests", "Run a test suite and report the result.",
            QJsonObject{{"suite", enumProp({"pytest", "scenarios", "fleet", "lint"}, "which suite")}}, QJsonArray{QStringLiteral("suite")}),
         fn("show", "Switch what the operator sees: an area of the app and optionally the map imagery.",
-           QJsonObject{{"area", enumProp({"home", "ops", "sim", "test", "code", "field", "design"}, "area")},
+           QJsonObject{{"area", enumProp({"home", "ops", "sim", "test", "code", "field", "design", "electronics"}, "area: sim and field open Operations → Launch, test opens Code → Tests")},
                        {"layer", enumProp({"none", "sim", "satellite"}, "map imagery (optional)")}},
            QJsonArray{QStringLiteral("area")}),
         fn("terminal", "Run any other terminal command (see the terminal's `help`), e.g. `units`, `log FWX-01`, `tasks`.",
@@ -173,6 +184,21 @@ QString Agent::toCommand(const QString &name, const QJsonObject &a) {
         QString c = QStringLiteral("flighttest ") + target;
         if (a.value(QStringLiteral("revision")).toInt() > 0) c += QStringLiteral(" rev %1").arg(a.value(QStringLiteral("revision")).toInt());
         if (a.contains(QStringLiteral("alt_m"))) c += QStringLiteral(" alt ") + num(a.value(QStringLiteral("alt_m")));
+        return c;
+    }
+    if (name == QStringLiteral("fly_aircraft")) {
+        const QString code = a.value(QStringLiteral("codename")).toString().trimmed().toUpper();
+        if (!QRegularExpression(QStringLiteral("^[A-Z][A-Z0-9]{1,7}$")).match(code).hasMatch()) return {};
+        QString c = QStringLiteral("fly ") + code;
+        static const QStringList kManeuvers{QStringLiteral("elevator-doublet"), QStringLiteral("aileron-doublet"), QStringLiteral("rudder-doublet"),
+                                            QStringLiteral("phugoid"), QStringLiteral("stall"), QStringLiteral("none")};
+        static const QStringList kTurb{QStringLiteral("none"), QStringLiteral("light"), QStringLiteral("moderate"), QStringLiteral("severe")};
+        const QString m = a.value(QStringLiteral("maneuver")).toString().trimmed().toLower();
+        if (kManeuvers.contains(m)) c += QStringLiteral(" maneuver ") + m;
+        const QString tb = a.value(QStringLiteral("turbulence")).toString().trimmed().toLower();
+        if (kTurb.contains(tb)) c += QStringLiteral(" turbulence ") + tb;
+        if (a.value(QStringLiteral("speed_mps")).toDouble() > 0) c += QStringLiteral(" speed ") + num(a.value(QStringLiteral("speed_mps")));
+        if (a.value(QStringLiteral("revision")).toInt() > 0) c += QStringLiteral(" rev %1").arg(a.value(QStringLiteral("revision")).toInt());
         return c;
     }
     if (name == QStringLiteral("generate_electronics")) {

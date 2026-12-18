@@ -4,6 +4,7 @@
 #include "BalanceBench.h"
 #include "CadStudio.h"
 #include "ElectronicsBench.h"
+#include "FlightBench.h"
 
 #include "Figures.h"
 #include "LiquidGlass.h"
@@ -98,37 +99,151 @@ const QStringList kLogKinds = {QStringLiteral("flight"), QStringLiteral("built")
 }  // namespace
 
 DesignArea::DesignArea(QWidget *parent) : QWidget(parent) {
+    // Three stages. AIRCRAFT is one workbench around one aircraft: synthesize it from a mission
+    // (or pick one from the fleet), shape it in 3-D, then analyse and fly it; every step works on
+    // the aircraft on the bench, edits included. FLEET is the record (models, units, history);
+    // BUILD the parts you make. Each page keeps its old number (kModels..kFlight) for the
+    // console and --design-tab.
     tabs_ = new LiquidTabWidget;
-    tabs_->addTab(buildModels(), tr("MODELS"));
-    tabs_->addTab(buildUnits(), tr("UNITS · LOGBOOK"));
-    tabs_->addTab(buildAero(), tr("AERODYNAMICS"));
-    tabs_->addTab(buildHistory(), tr("DESIGN HISTORY"));
-    tabs_->addTab(buildSynth(), tr("SYNTHESIZE"));
+    const QStringList stageNames = {tr("AIRCRAFT"), tr("FLEET"), tr("BUILD")};
+    for (const QString &name : stageNames) {
+        auto *stage = new LiquidTabWidget;
+        stage->setDocumentMode(true);
+        stages_ << stage;
+        tabs_->addTab(stage, name);
+    }
+    tabs_->setTabToolTip(0, tr("One aircraft from mission to flight test: synthesize, shape in 3-D, analyse, fly"));
+    tabs_->setTabToolTip(1, tr("Models and their revisions, units with their logbooks, design history"));
+    tabs_->setTabToolTip(2, tr("Balance, airfoil curves for CAD, the electronics harness"));
+    pages_.resize(kPageCount);
+    auto add = [this](int page, int stage, QWidget *w, const QString &title) { pages_[page] = {stage, stages_[stage]->addTab(w, title)}; };
     cad_ = new CadStudio;
     cad_->setFleetDir(fleetDir());
-    cadTab_ = tabs_->addTab(cad_, tr("3D · CAD"));
+    cad_->setPickerVisible(false);  // the AIRCRAFT bar picks
+    flight_ = new FlightBench;
+    add(kSynth, 0, buildSynth(), tr("1 · SYNTHESIZE"));
+    add(kCad, 0, cad_, tr("2 · SHAPE · 3D"));
+    add(kAero, 0, buildAero(), tr("3 · AERODYNAMICS"));
+    add(kFlight, 0, flight_, tr("4 · FLIGHT TEST"));
+    stages_[0]->setTabToolTip(0, tr("Generate the best airframe for a mission, then open a result on the bench"));
+    stages_[0]->setTabToolTip(1, tr("The whole aircraft in 3-D: edit any dimension, it re-meshes and re-analyses live"));
+    stages_[0]->setTabToolTip(2, tr("Vortex lattice: lift, drag, stability, trim, stall and performance of the aircraft on the bench"));
+    stages_[0]->setTabToolTip(3, tr("Six-degree-of-freedom simulation: envelope, dynamic modes, handling qualities, manoeuvres, turbulence"));
+    stages_[0]->setCornerWidget(buildCraftBar(), Qt::TopRightCorner);
+    add(kModels, 1, buildModels(), tr("MODELS"));
+    add(kUnits, 1, buildUnits(), tr("UNITS · LOGBOOK"));
+    add(kHistory, 1, buildHistory(), tr("HISTORY"));
+    balance_ = new BalanceBench;
+    add(kBalance, 2, balance_, tr("BALANCE"));
+    airfoils_ = new AirfoilBench;
+    add(kAirfoils, 2, airfoils_, tr("AIRFOILS"));
+    electronics_ = new ElectronicsBench;
+    add(kElectronics, 2, electronics_, tr("ELECTRONICS"));
     connect(cad_, &CadStudio::savedRevision, this, [this] { refresh(); });
+    connect(cad_, &CadStudio::aircraftChanged, this, &DesignArea::aircraftChanged);
     connect(cad_, &CadStudio::balanceRequested, this, [this](const QString &toml, const QString &label) {
         balance_->openText(toml, label);
-        tabs_->setCurrentIndex(balanceTab_);
+        showTab(kBalance);
     });
-    balance_ = new BalanceBench;
-    balanceTab_ = tabs_->addTab(balance_, tr("Balance"));
-    electronics_ = new ElectronicsBench;
-    electronicsTab_ = tabs_->addTab(electronics_, tr("Electronics"));
+    connect(flight_, &FlightBench::finished, this, &DesignArea::flightFinished);
+    // entering a step brings it up to date with the aircraft on the bench
+    connect(stages_[0], &QTabWidget::currentChanged, this, [this](int) {
+        QWidget *w = stages_[0]->currentWidget();
+        if (w == flight_ && flight_->hasAircraft() && flight_->stale() && !pendingFlight_) flight_->runCard();
+        else if (w && w != cad_ && w != flight_ && w->isAncestorOf(aeroNumbers_) && aeroStale_) runAnalysis();
+    });
     connect(electronics_, &ElectronicsBench::openCodeFile, this, &DesignArea::editFile);
-    airfoils_ = new AirfoilBench;
-    airfoilTab_ = tabs_->addTab(airfoils_, tr("Airfoils"));
     // "Watch in 3D CAD": the same action played on the airframe
     connect(electronics_, &ElectronicsBench::actionTriggered, this, [this](const QString &code, const QJsonObject &action) {
-        tabs_->setCurrentIndex(cadTab_);
+        showTab(kCad);
         cad_->playActionFor(code, action);
     });
     theme::sizeToCurrentPage(tabs_->findChild<QStackedWidget *>());
+    for (QTabWidget *stage : stages_) theme::sizeToCurrentPage(stage->findChild<QStackedWidget *>());
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
     lay->addWidget(tabs_);
     refresh();
+}
+
+QWidget *DesignArea::buildCraftBar() {
+    auto *bar = new QWidget;
+    auto *row = new QHBoxLayout(bar);
+    row->setContentsMargins(8, 0, 4, 4);
+    row->setSpacing(6);
+    auto *label = new QLabel(tr("On the bench"));
+    label->setObjectName(QStringLiteral("dim"));
+    craftModel_ = new QComboBox;
+    craftModel_->setMinimumWidth(90);
+    craftModel_->setToolTip(tr("The aircraft every step works on; a synthesis result opened in 3-D shows as unsaved"));
+    craftRev_ = new QComboBox;
+    craftRev_->setMinimumWidth(80);
+    craftState_ = new QLabel;
+    craftState_->setObjectName(QStringLiteral("dim"));
+    row->addWidget(label);
+    row->addWidget(craftModel_);
+    row->addWidget(craftRev_);
+    row->addWidget(craftState_);
+    connect(craftModel_, &QComboBox::activated, this, [this] { selectAircraft(craftModel_->currentText(), 0); });
+    connect(craftRev_, &QComboBox::activated, this, [this] {
+        if (!craftModel_->currentText().isEmpty()) selectAircraft(craftModel_->currentText(), craftRev_->currentData().toInt());
+    });
+    return bar;
+}
+
+void DesignArea::fillCraftRevisions(const QString &codename, int revision) {
+    craftRev_->clear();
+    if (codename.isEmpty()) {
+        craftRev_->addItem(tr("unsaved"), 0);
+        return;
+    }
+    for (const QJsonValue &v : list_.value(QStringLiteral("models")).toArray())
+        if (v.toObject().value(QStringLiteral("codename")).toString() == codename)
+            for (int r = v.toObject().value(QStringLiteral("latest")).toInt(); r >= 1; --r) craftRev_->addItem(tr("rev %1").arg(r), r);
+    craftRev_->setCurrentIndex(std::max(0, craftRev_->findData(revision)));
+}
+
+bool DesignArea::selectAircraft(const QString &codename, int revision) {
+    const QString code = codename.trimmed().toUpper();
+    if (code.isEmpty()) return false;
+    if (code == cad_->code() && (revision == 0 || revision == cad_->revision())) return false;  // already there: keep any edits
+    cad_->open(code, revision);
+    return true;
+}
+
+// The bench's aircraft changed (opened, edited and re-meshed, or a synthesis result): every
+// step follows it.
+void DesignArea::aircraftChanged() {
+    craftModel_->blockSignals(true);
+    craftModel_->setCurrentIndex(craftModel_->findText(cad_->code()));
+    craftModel_->blockSignals(false);
+    fillCraftRevisions(cad_->code(), cad_->revision());
+    craftState_->setText(cad_->edited() ? tr("edited, unsaved") : cad_->code().isEmpty() ? tr("synthesis, unsaved") : QString());
+    flight_->setAircraft(cad_->currentToml(), cad_->displayName());
+    aeroStale_ = true;
+    QWidget *w = stages_[0]->currentWidget();
+    if (tabs_->currentIndex() == 0 && w && w->isAncestorOf(aeroNumbers_)) runAnalysis();
+    if (pendingFlight_) runPendingFlight();
+    else if (tabs_->currentIndex() == 0 && w == flight_ && flight_->stale()) flight_->runCard();
+}
+
+void DesignArea::flightTest(const QString &codename, const QString &maneuver, const QString &turbulence, int revision) {
+    pendingFlightCode_ = codename.trimmed().toUpper();
+    pendingManeuver_ = maneuver;
+    pendingFlight_ = true;
+    if (!turbulence.isEmpty()) flight_->setTurbulence(turbulence);
+    if (!maneuver.isEmpty()) flight_->setManeuver(maneuver);
+    showTab(kFlight);
+    // a different aircraft (or revision) flies once it has arrived on the bench
+    if (!selectAircraft(pendingFlightCode_, revision)) runPendingFlight();
+}
+
+void DesignArea::runPendingFlight() {
+    if (!pendingFlight_ || !flight_->hasAircraft()) return;
+    if (!pendingFlightCode_.isEmpty() && pendingFlightCode_ != cad_->code()) return;
+    pendingFlight_ = false;
+    if (pendingManeuver_.isEmpty()) flight_->runCard();
+    else flight_->fly();
 }
 
 DesignArea::~DesignArea() {
@@ -140,22 +255,26 @@ DesignArea::~DesignArea() {
     }
 }
 
-void DesignArea::showTab(int index) { tabs_->setCurrentIndex(index); }
+void DesignArea::showTab(int page) {
+    if (page < 0 || page >= pages_.size()) return;
+    tabs_->setCurrentIndex(pages_[page].stage);
+    stages_[pages_[page].stage]->setCurrentIndex(pages_[page].index);
+}
 
 void DesignArea::openCad(const QString &codename, int revision) {
-    tabs_->setCurrentIndex(cadTab_);
+    showTab(kCad);
     cad_->open(codename.trimmed().toUpper(), revision);
 }
 void DesignArea::openAirfoil(const QString &path, double scale, const QString &outDir) {
-    tabs_->setCurrentIndex(airfoilTab_);
+    showTab(kAirfoils);
     if (!path.isEmpty()) airfoils_->openFile(path, scale, outDir);
 }
 void DesignArea::openBalance(const QString &codename) {
-    tabs_->setCurrentIndex(balanceTab_);
+    showTab(kBalance);
     balance_->open(codename.trimmed().toUpper());
 }
 void DesignArea::openElectronics(const QString &codename) {
-    tabs_->setCurrentIndex(electronicsTab_);
+    showTab(kElectronics);
     electronics_->open(codename.trimmed().toUpper());
 }
 QString DesignArea::fleetDir() const { return paths::repoRoot() + QStringLiteral("/fleet"); }
@@ -189,6 +308,14 @@ void DesignArea::refresh() {
             QStringList codes;
             for (const QJsonValue &v : list_.value(QStringLiteral("models")).toArray()) codes << v.toObject().value(QStringLiteral("codename")).toString();
             cad_->setModels(codes);
+            craftModel_->blockSignals(true);
+            craftModel_->clear();
+            craftModel_->addItems(codes);
+            craftModel_->setCurrentIndex(craftModel_->findText(cad_->code()));
+            craftModel_->blockSignals(false);
+            fillCraftRevisions(cad_->code(), cad_->revision());
+            // the bench is never empty: the first model until you pick another
+            if (cad_->code().isEmpty() && cad_->label().isEmpty() && !codes.isEmpty() && !pendingFlight_) selectAircraft(codes.first());
             balance_->setModels(codes);
             electronics_->setModels(codes);
         }
@@ -215,7 +342,6 @@ void DesignArea::refresh() {
         aeroModel_->setCurrentText(keepModel.isEmpty() ? aeroModel_->itemText(0) : keepModel);
         fillAeroRevisions(aeroModel_->currentText());
         showHistory(historyModel_->currentText());
-        if (!pendingAnalyse_.isEmpty()) analyseModel(std::exchange(pendingAnalyse_, QString()));
         emit fleetChanged(modelCount(), unitCount());
     });
 }
@@ -261,11 +387,19 @@ QWidget *DesignArea::buildModels() {
     connect(analyse, &QPushButton::clicked, this, [this]() {
         analyseModel(shownModel_.value(QStringLiteral("codename")).toString(), shownModel_.value(QStringLiteral("revision")).toInt());
     });
+    auto *flyIt = cmdButton(tr("FLIGHT TEST"));
+    flyIt->setToolTip(tr("Put this revision on the AIRCRAFT bench and run its 6-DOF flight-test card"));
+    connect(flyIt, &QPushButton::clicked, this, [this]() {
+        const QString code = shownModel_.value(QStringLiteral("codename")).toString();
+        if (code.isEmpty()) return;
+        flightTest(code, QString(), QString(), shownModel_.value(QStringLiteral("revision")).toInt());
+    });
     auto *right = new Plate(tr("Model"));
     auto *top = new QHBoxLayout;
     top->addWidget(modelHead_, 1);
     top->addWidget(modelRev_);
     top->addWidget(analyse);
+    top->addWidget(flyIt);
     right->body()->addLayout(top);
     auto *split = new QSplitter;
     split->addWidget(planform_);
@@ -609,7 +743,8 @@ QWidget *DesignArea::buildAero() {
     aeroAlt_->setSuffix(tr(" M"));
     analyseBtn_ = cmdButton(tr("ANALYSE"), "primary");
     connect(analyseBtn_, &QPushButton::clicked, this, &DesignArea::runAnalysis);
-    aeroStatus_ = new QLabel(tr("Pick a model and press ANALYSE: vortex lattice over every lifting surface, then trim, stall, stability and performance."));
+    connect(aeroAlt_, &QDoubleSpinBox::editingFinished, this, &DesignArea::runAnalysis);
+    aeroStatus_ = new QLabel(tr("The aircraft on the bench, edits included: vortex lattice over every lifting surface, then trim, stall, stability and performance."));
     aeroStatus_->setObjectName(QStringLiteral("dim"));
     aeroStatus_->setWordWrap(true);
     aeroPlan_ = new PlanformView;
@@ -625,8 +760,8 @@ QWidget *DesignArea::buildAero() {
     spanChart_->setLabels(tr("Wing loading along the span at trim"), tr("span station m"), tr("section cl"));
 
     auto *bar = new QHBoxLayout;
-    bar->addWidget(aeroModel_);
-    bar->addWidget(aeroRev_);
+    aeroModel_->hide();  // the AIRCRAFT bar picks what is analysed
+    aeroRev_->hide();
     bar->addWidget(aeroAlt_);
     bar->addWidget(analyseBtn_);
     bar->addWidget(aeroStatus_, 1);
@@ -660,27 +795,30 @@ void DesignArea::fillAeroRevisions(const QString &codename) {
 }
 
 void DesignArea::analyseModel(const QString &codename, int revision) {
-    tabs_->setCurrentIndex(2);
-    if (list_.isEmpty()) {
-        pendingAnalyse_ = codename;
-        return;
-    }
-    aeroModel_->setCurrentText(codename);
-    if (revision > 0) aeroRev_->setCurrentIndex(aeroRev_->findData(revision));
-    runAnalysis();
+    showTab(kAero);
+    const QString code = codename.trimmed().toUpper();
+    if (code.isEmpty() || (code == cad_->code() && (revision == 0 || revision == cad_->revision()))) runAnalysis();
+    else selectAircraft(code, revision);  // analysed when it arrives on the bench
 }
 
 void DesignArea::runAnalysis() {
-    const QString code = aeroModel_->currentText();
-    if (code.isEmpty()) return;
+    const QString toml = cad_->currentToml();
+    if (toml.isEmpty()) {
+        aeroStatus_->setText(tr("Put an aircraft on the bench first: pick one at the top right, or synthesize one."));
+        return;
+    }
+    aeroStale_ = false;
+    const QString name = cad_->displayName();
     analyseBtn_->setEnabled(false);
-    aeroStatus_->setText(tr("Solving the vortex lattice for %1…").arg(code));
-    QStringList args{QStringLiteral("analyse"), code, QStringLiteral("--alt"), QString::number(aeroAlt_->value())};
-    if (aeroRev_->currentData().toInt() > 0) args << QStringLiteral("--rev") << QString::number(aeroRev_->currentData().toInt());
+    aeroStatus_->setText(tr("Solving the vortex lattice for %1…").arg(name));
+    const int req = ++aeroRequest_;
+    const QStringList args{QStringLiteral("analyse"), QStringLiteral("--stdin"), QStringLiteral("--alt"), QString::number(aeroAlt_->value())};
     // surfaces for the drawing come from `show`; the report adds panels and loading
-    py::json(this, QStringLiteral("swarmnet.design"), {QStringLiteral("show"), code, QStringLiteral("--rev"), QString::number(aeroRev_->currentData().toInt())},
-             [this, args](const QJsonDocument &shown, const QString &) {
-        py::json(this, QStringLiteral("swarmnet.design"), args, [this, shown](const QJsonDocument &doc, const QString &err) {
+    py::jsonInput(this, QStringLiteral("swarmnet.design"), {QStringLiteral("show"), QStringLiteral("--stdin")}, toml.toUtf8(),
+                  [this, args, toml, req](const QJsonDocument &shown, const QString &) {
+        if (req != aeroRequest_) return;
+        py::jsonInput(this, QStringLiteral("swarmnet.design"), args, toml.toUtf8(), [this, shown, req](const QJsonDocument &doc, const QString &err) {
+            if (req != aeroRequest_) return;
             analyseBtn_->setEnabled(true);
             if (doc.isNull()) {
                 aeroStatus_->setText(tr("Analysis failed: %1").arg(err));
@@ -991,7 +1129,7 @@ QWidget *DesignArea::buildSynth() {
         const QJsonObject item = synthRanking_[row].toObject();
         const QString toml = item.value(QStringLiteral("model_toml")).toString();
         if (toml.isEmpty()) return;
-        tabs_->setCurrentIndex(cadTab_);
+        showTab(kCad);
         cad_->openText(toml, tr("synthesis #%1 (%2)").arg(row + 1).arg(item.value(QStringLiteral("family")).toString()));
     });
 

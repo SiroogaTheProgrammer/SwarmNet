@@ -60,6 +60,7 @@ add_executable(swarmnet-gcs
     src/Terminal.cpp src/Terminal.h
     src/Viewer3D.cpp src/Viewer3D.h
     src/CadStudio.cpp src/CadStudio.h
+    src/FlightBench.cpp src/FlightBench.h
     src/BalanceBench.cpp src/BalanceBench.h
     src/AirfoilBench.cpp src/AirfoilBench.h
     src/ElectronicsBench.cpp src/ElectronicsBench.h

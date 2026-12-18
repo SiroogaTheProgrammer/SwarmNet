@@ -21,6 +21,7 @@ Read `README.md`, `docs/ARCHITECTURE.md` and `docs/EXTENSION_CONTRACT.md` first.
 - `python3 cad/slice_mk4.py TWX|STX|minis`: slice with PrusaSlicer (flatpak) for a Prusa MK4; per-part time and filament in `PRINT.md` next to the STLs.
 - `blender --python cad/load_parts.py -- STX`: view a build (TWX default, or `minis`).
 - `python -m swarmnet.design dat FOIL.dat --scale 200 [--out DIR]`: split an airfoil `.dat` (Selig or Lednicer, e.g. from airfoiltools.com) into `<name>_top.txt` and `<name>_bottom.txt`, scaled, for SolidWorks "Curve Through XYZ Points" (`design/airfoil_dat.py`). In the app: Design → Airfoils (`gcs/src/AirfoilBench.cpp`, `--airfoil FILE`) and the console's `airfoil <file.dat> [scale S] [out DIR]`.
+- `python -m swarmnet.design flighttest CODE` / `fly CODE --maneuver stall [--turbulence light] [--autopilot]`: the six-degree-of-freedom flight test (`design/sixdof.py`, checked against `synth/dynamics.py`, the performance report and Pratt in `tests/test_sixdof.py`). In the app: Design → Aircraft → Flight test, and the console's `fly <CODE> [maneuver M] [turbulence X]`.
 - `python -m swarmnet.design check|list|show|history|unit|analyse [NAME] [--json]`: the fleet registry (`fleet/models/<CODE>/rev-NNN.toml`, `fleet/units/<TAIL>.toml`) and the vortex-lattice + performance report. The app's Design area calls these.
 
 ## Invariants

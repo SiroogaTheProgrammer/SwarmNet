@@ -56,7 +56,7 @@ IconRail::IconRail(QWidget *parent) : QWidget(parent) {
 
 void IconRail::addArea(Icon icon, const QString &tip) {
     areas_.append({icon, tip});
-    if (!activeYInit_ && areas_.size() > current_) {
+    if (!activeYInit_ && current_ >= 0 && areas_.size() > current_) {
         activeY_ = areaRect(current_).top();
         activeYInit_ = true;
     }
@@ -70,7 +70,13 @@ void IconRail::addTool(Icon icon, const QString &tip) {
 
 void IconRail::setCurrent(int area) {
     if (area == current_ && activeYInit_) return;
+    const bool fromNone = current_ < 0;
     current_ = area;
+    if (area < 0) {  // nothing in the rail is shown (Home, from the logo)
+        update();
+        return;
+    }
+    if (fromNone) activeYInit_ = false;  // appear in place rather than glide from the last area
     const double target = areaRect(current_).top();
     if (!activeYInit_ || reducedMotion()) {
         activeY_ = target;
@@ -85,7 +91,12 @@ QRect IconRail::areaRect(int i) const { return {14, kTop + i * kPitch, kBtn, kBt
 
 QRect IconRail::toolRect(int t) const { return {14, height() - 18 - kBtn - t * kPitch, kBtn, kBtn}; }
 
+QRect IconRail::logoRect() const { return {14, 15, kBtn, kBtn}; }
+
+QRect IconRail::hitRect(int h) const { return h == kLogo ? logoRect() : h >= 1000 ? toolRect(h - 1000) : areaRect(h); }
+
 int IconRail::hit(const QPoint &pos) const {
+    if (logoRect().contains(pos)) return kLogo;
     for (int i = 0; i < areas_.size(); ++i)
         if (areaRect(i).contains(pos)) return i;
     for (int t = 0; t < tools_.size(); ++t)
@@ -95,9 +106,9 @@ int IconRail::hit(const QPoint &pos) const {
 
 void IconRail::startAnim() {
     if (reducedMotion()) {
-        if (!areas_.isEmpty()) activeY_ = areaRect(current_).top();
+        if (current_ >= 0) activeY_ = areaRect(current_).top();
         hoverAlpha_ = hover_ >= 0 ? 1.0 : 0.0;
-        if (hover_ >= 0) hoverY_ = (hover_ >= 1000 ? toolRect(hover_ - 1000) : areaRect(hover_)).top();
+        if (hover_ >= 0) hoverY_ = hitRect(hover_).top();
         animTimer_.stop();
         update();
         return;
@@ -107,7 +118,7 @@ void IconRail::startAnim() {
 
 void IconRail::stepAnim() {
     bool settled = true;
-    if (!areas_.isEmpty()) {
+    if (current_ >= 0) {
         const double targetY = areaRect(current_).top();
         const double dy = targetY - activeY_;
         if (std::abs(dy) > 0.35) {
@@ -126,7 +137,7 @@ void IconRail::stepAnim() {
         hoverAlpha_ = targetHoverA;
     }
     if (hover_ >= 0) {
-        const double hy = (hover_ >= 1000 ? toolRect(hover_ - 1000) : areaRect(hover_)).top();
+        const double hy = hitRect(hover_).top();
         const double dhy = hy - hoverY_;
         if (std::abs(dhy) > 0.35) {
             hoverY_ += dhy * 0.32;
@@ -143,7 +154,7 @@ bool IconRail::event(QEvent *e) {
     if (e->type() == QEvent::ToolTip) {
         const auto *he = static_cast<QHelpEvent *>(e);
         const int h = hit(he->pos());
-        const QString tip = h < 0 ? QString() : h >= 1000 ? tools_[h - 1000].second : areas_[h].second;
+        const QString tip = h < 0 ? QString() : h == kLogo ? logoTip_ : h >= 1000 ? tools_[h - 1000].second : areas_[h].second;
         if (tip.isEmpty()) QToolTip::hideText();
         else QToolTip::showText(he->globalPos(), tip, this);
         return true;
@@ -158,7 +169,7 @@ void IconRail::mouseMoveEvent(QMouseEvent *e) {
         hover_ = h;
         setCursor(h >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
         if (h >= 0 && (wasNone || reducedMotion())) {
-            hoverY_ = (h >= 1000 ? toolRect(h - 1000) : areaRect(h)).top();
+            hoverY_ = hitRect(h).top();
         }
         startAnim();
     }
@@ -174,7 +185,8 @@ void IconRail::leaveEvent(QEvent *) {
 
 void IconRail::mousePressEvent(QMouseEvent *e) {
     const int h = hit(e->position().toPoint());
-    if (h >= 1000) emit toolClicked(h - 1000);
+    if (h == kLogo) emit homeClicked();
+    else if (h >= 1000) emit toolClicked(h - 1000);
     else if (h >= 0) emit areaChosen(h);
 }
 
@@ -186,13 +198,18 @@ void IconRail::paintEvent(QPaintEvent *) {
     const QRectF capsule(6.5, 8.5, width() - 13.0, height() - 17.0);
     paintGlass(p, this, panelPath(capsule, kRadiusPanel), true, hover_ >= 0);
 
-    // SwarmNet mark at top
+    // SwarmNet mark at top: it opens Home
+    if (hover_ == kLogo || current_ < 0) {
+        p.setPen(QPen(QColor(255, 255, 255, hover_ == kLogo ? 60 : 40), 1));
+        p.setBrush(QColor(255, 255, 255, hover_ == kLogo ? 26 : 14));
+        p.drawRoundedRect(QRectF(logoRect()).adjusted(0.5, 0.5, -0.5, -0.5), kRadiusControl + 2.0, kRadiusControl + 2.0);
+    }
     drawMark(p, QRectF(17, 18, 36, 36));
     p.setPen(QPen(QColor(255, 255, 255, 20), 1));
     p.drawLine(QPointF(18, 66.5), QPointF(width() - 18, 66.5));
 
     // Smoothly gliding hover pill
-    if (hoverAlpha_ > 0.01 && hover_ != current_) {
+    if (hoverAlpha_ > 0.01 && hover_ != current_ && hover_ != kLogo) {
         const QRectF hb(14.5, hoverY_ + 0.5, kBtn - 1.0, kBtn - 1.0);
         p.setPen(QPen(QColor(255, 255, 255, int(34 * hoverAlpha_)), 1));
         p.setBrush(QColor(255, 255, 255, int(18 * hoverAlpha_)));
@@ -200,7 +217,7 @@ void IconRail::paintEvent(QPaintEvent *) {
     }
 
     // Smoothly gliding active liquid pill indicator (clean frosted silver-white glass)
-    if (!areas_.isEmpty()) {
+    if (current_ >= 0 && current_ < areas_.size()) {
         const double ay = activeYInit_ ? activeY_ : double(areaRect(current_).top());
         const QRectF ab(14.5, ay + 0.5, kBtn - 1.0, kBtn - 1.0);
         QLinearGradient ag(ab.topLeft(), ab.bottomLeft());

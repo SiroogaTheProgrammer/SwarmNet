@@ -18,7 +18,8 @@ public:
     // Area buttons from the top (below the logo); tools from the bottom up.
     void addArea(theme::Icon icon, const QString &tip);
     void addTool(theme::Icon icon, const QString &tip);
-    void setCurrent(int area);
+    void setCurrent(int area);  // -1: none (Home)
+    void setLogoTip(const QString &tip) { logoTip_ = tip; }
     QRect toolRect(int tool) const;  // for popping a menu up beside a tool
     QSize sizeHint() const override { return {70, 480}; }
     QSize minimumSizeHint() const override { return {70, 200}; }
@@ -26,6 +27,7 @@ public:
 signals:
     void areaChosen(int area);
     void toolClicked(int tool);
+    void homeClicked();  // the logo
 
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -37,10 +39,14 @@ protected:
 private:
     void startAnim();
     void stepAnim();
+    static constexpr int kLogo = 2000;
     QRect areaRect(int i) const;
-    int hit(const QPoint &pos) const;  // 0.. areas, 1000+ tools, -1 nothing
+    QRect logoRect() const;
+    QRect hitRect(int h) const;
+    int hit(const QPoint &pos) const;  // 0.. areas, 1000+ tools, kLogo, -1 nothing
     QList<QPair<theme::Icon, QString>> areas_, tools_;
-    int current_ = 0, hover_ = -1;
+    QString logoTip_;
+    int current_ = -1, hover_ = -1;  // -1: Home, shown by the logo
     double activeY_ = 0.0;
     bool activeYInit_ = false;
     double hoverAlpha_ = 0.0;

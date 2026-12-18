@@ -68,9 +68,10 @@ namespace {
 constexpr int kTabHome = 0;
 constexpr int kTabDesign = 1;
 constexpr int kTabCode = 2;
-constexpr int kTabSim = 3;
-constexpr int kTabOps = 4;
-constexpr int kTabField = 5;
+constexpr int kTabOps = 3;
+// Operations' pages
+constexpr int kOpsLaunch = 0;
+constexpr int kOpsMap = 1;
 
 const char *kLevel[] = {"NOMINAL", "DEGRADED", "LOST"};
 QColor sevColor(const QString &sev) {
@@ -90,23 +91,25 @@ MainWindow::MainWindow() {
     const QString saved = QSettings().value(QStringLiteral("serverUrl")).toString();
     if (!saved.isEmpty()) api_.setBaseUrl(QUrl(saved));
 
-    // 5-stage engineering pipeline: Home -> Design -> Code -> Simulate & Test -> Operations -> Field
+    // Home -> Design -> Code & Tests -> Operations. Operations flies the swarm, simulated or real:
+    // a simulation is the digital twin of a real mission, so both share one launch page and one map.
     stack_ = new QStackedWidget;
     home_ = new HomeView;
     stack_->addWidget(home_);           // 0: Home
     design_ = new DesignArea;
     stack_->addWidget(design_);         // 1: Design (Models, Aero, Synth, 3D CAD, Balance, Electronics)
     code_ = new CodeEditor;
-    stack_->addWidget(new CodeMapArea(code_));  // 2: Code & Firmware
-    simulator_ = new SimulatorArea;
-    stack_->addWidget(simulator_);      // 3: Simulate & Test (Scenarios + Verification Suite)
-    auto *ops = new LiquidTabWidget;
+    codeArea_ = new CodeMapArea(code_);
+    stack_->addWidget(codeArea_);       // 2: Code & Tests (editor · verification suite)
+    auto *ops = ops_ = new LiquidTabWidget;
+    launch_ = new LaunchArea;
+    simulator_ = launch_->simulator();
+    field_ = launch_->field();
+    ops->addTab(launch_, tr("LAUNCH"));
     ops->addTab(buildOperations(), tr("MAP"));
     releases_ = new ReleasePanel(&api_);
     ops->addTab(releases_, tr("SOFTWARE ROLLOUT"));
-    stack_->addWidget(ops);             // 4: Operations
-    field_ = new FieldArea;
-    stack_->addWidget(field_);          // 5: Field
+    stack_->addWidget(ops);             // 3: Operations (launch sim or real · map · rollout · log)
     selfUpdate_ = new SelfUpdatePanel;  // lives in a dialog: ≡ → App update
     backendLog_ = new QPlainTextEdit;
     backendLog_->setReadOnly(true);
@@ -122,17 +125,15 @@ MainWindow::MainWindow() {
     ops->addTab(logs, tr("LOG"));
     connect(home_, &HomeView::areaChosen, this, [this](int card) {
         if (card == 0) showTab(kTabDesign);
-        else if (card == 1) showDesignTab(7);
+        else if (card == 1) showDesignTab(DesignArea::kElectronics);
         else if (card == 2) showTab(kTabCode);
-        else if (card == 3) showTab(kTabSim);
-        else if (card == 4) showTab(kTabOps);
-        else if (card == 5) showTab(kTabField);
+        else if (card == 3) showOps(backend_.running() ? kOpsMap : kOpsLaunch);
     });
-    connect(simulator_, &SimulatorArea::startLive, this, [this](const QString &scenario, double speed) {
+    connect(launch_, &LaunchArea::startLive, this, [this](const QString &scenario, double speed) {
         startBackend(scenario, speed);
-        showTab(kTabOps);
+        showOps(kOpsMap);
     });
-    connect(simulator_, &SimulatorArea::stopLive, this, [this]() { backend_.stop(); });
+    connect(launch_, &LaunchArea::stopLive, this, [this]() { backend_.stop(); });
     connect(design_, &DesignArea::editFile, this, [this](const QString &path) {
         showTab(kTabCode);
         code_->openFile(path);
@@ -142,10 +143,8 @@ MainWindow::MainWindow() {
         field_->refresh();
     });
     home_->setStatus(1, tr("power tree · pinout · 3D harness · KiCad"));
-    home_->setStatus(2, tr("bare-metal · onboard core · pytest · lint"));
-    home_->setStatus(3, tr("scenarios · swarm comms · test battery"));
-    home_->setStatus(4, tr("map · tasks · rollout · logs"));
-    home_->setStatus(5, tr("MAVLink · preflight · phase W6"));
+    home_->setStatus(2, tr("core · extensions · pytest · lint"));
+    home_->setStatus(3, tr("simulated or real"));
     home_->setFooter(tr("SwarmNet Ground Control %1  ·  %2").arg(QStringLiteral(GCS_VERSION), paths::repoRoot()));
     // areas above, the terminal below; the window and every tabbed area size from the page shown
     theme::sizeToCurrentPage(stack_);
@@ -226,12 +225,10 @@ void MainWindow::buildToolbar() {
     lay->setSpacing(6);
     chips_ = new ChipBar;
     rail_ = new IconRail;
-    rail_->addArea(theme::Icon::Home, tr("Home (Ctrl+0)"));
+    rail_->setLogoTip(tr("Home (Ctrl+0)"));  // the logo opens Home; the rail lists the areas
     rail_->addArea(theme::Icon::Design, tr("Design & Electronics (Ctrl+1)"));
-    rail_->addArea(theme::Icon::Code, tr("Code & Firmware (Ctrl+2)"));
-    rail_->addArea(theme::Icon::Simulator, tr("Simulate & Test (Ctrl+3)"));
-    rail_->addArea(theme::Icon::Operations, tr("Operations (Ctrl+4)"));
-    rail_->addArea(theme::Icon::Field, tr("Field (Ctrl+5)"));
+    rail_->addArea(theme::Icon::Code, tr("Code & Tests (Ctrl+2)"));
+    rail_->addArea(theme::Icon::Operations, tr("Operations: simulated or real (Ctrl+3)"));
     rail_->addTool(theme::Icon::Menu, tr("Session, view and simulator"));
     rail_->addTool(theme::Icon::Console, tr("Full-screen console (F2)"));
     modes_ = new QTabBar;
@@ -240,19 +237,18 @@ void MainWindow::buildToolbar() {
     modes_->setExpanding(false);
     modes_->addTab(QStringLiteral("⌂ HOME"));
     modes_->addTab(tr("DESIGN"));
-    modes_->addTab(tr("CODE"));
-    modes_->addTab(tr("SIMULATE & TEST"));
+    modes_->addTab(tr("CODE & TESTS"));
     modes_->addTab(tr("OPERATIONS"));
-    modes_->addTab(tr("FIELD"));
     modes_->setUsesScrollButtons(true);  // a narrow window scrolls the tabs instead of refusing to shrink
     modes_->setElideMode(Qt::ElideNone);
     connect(modes_, &QTabBar::currentChanged, stack_, &QStackedWidget::setCurrentIndex);
     modes_->hide();  // kept as the one source of the current area; the rail shows it
     connect(modes_, &QTabBar::currentChanged, this, [this](int i) {
-        rail_->setCurrent(i);
+        rail_->setCurrent(i - 1);  // the rail starts at Design
         chips_->setTitle(i == 0 ? tr("HOME") : modes_->tabText(i));
     });
-    connect(rail_, &IconRail::areaChosen, this, [this](int i) { showTab(i); });
+    connect(rail_, &IconRail::areaChosen, this, [this](int i) { showTab(i + 1); });
+    connect(rail_, &IconRail::homeClicked, this, [this]() { showTab(kTabHome); });
     chips_->setTitle(tr("HOME"));
 
     // everything that is not an operation lives in one menu; the strip keeps only what you use
@@ -307,7 +303,7 @@ void MainWindow::buildToolbar() {
         updateDialog_->show();
         updateDialog_->raise();
     });
-    for (int i = 0; i <= 5; ++i) {  // Ctrl+0 home, Ctrl+1..5 the pipeline areas, Home key home
+    for (int i = 0; i <= kTabOps; ++i) {  // Ctrl+0 home, Ctrl+1..3 the areas, Home key home
         auto *go = new QAction(this);
         go->setShortcut(QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_0 + i)));
         connect(go, &QAction::triggered, this, [this, i]() { showTab(i); });
@@ -1079,6 +1075,11 @@ QString MainWindow::layoutReport() const {
     return out.join(QStringLiteral(", "));
 }
 
+void MainWindow::showOps(int page) {
+    showTab(kTabOps);
+    ops_->setCurrentIndex(page);
+}
+
 void MainWindow::showDesignTab(int index) {
     showTab(kTabDesign);
     design_->showTab(index);
@@ -1090,7 +1091,7 @@ void MainWindow::analyse(const QString &codename) {
 }
 
 void MainWindow::synthesize(const QString &cliArgs) {
-    showDesignTab(4);
+    showDesignTab(DesignArea::kSynth);
     design_->runSynthArgs(cliArgs);
 }
 
@@ -1144,7 +1145,7 @@ const QStringList kActing = {QStringLiteral("goto"), QStringLiteral("orbit"), QS
                              QStringLiteral("login"), QStringLiteral("logout"), QStringLiteral("synth"), QStringLiteral("build"),
                              QStringLiteral("airfoil")};  // airfoil writes files
 const char *kHelp =
-    "AREAS      area home|design|electronics|code|sim|test|ops|field (also: go …)\n"
+    "AREAS      area home|design|electronics|code|test|ops; sim and field open the launch page (also: go …)\n"
     "SWARM      status · tasks · select D11,D12|all|none\n"
     "           goto  <ids> <east> <north> [alt A]                   fly there and stay (wings loiter)\n"
     "           orbit <ids> <east> <north> [r R] [for S] [alt A]     circle a point, then resume\n"
@@ -1156,6 +1157,7 @@ const char *kHelp =
     "TESTS      test pytest|scenarios|fleet|lint\n"
     "DESIGN     models · units · log <TAIL> · history <CODE> · analyse <CODE> [rev N]\n"
     "           balance <CODE|file.toml> [rev N] [target PCT] · flighttest <CODE|file.toml> · cad <CODE>\n"
+    "           fly <CODE> [maneuver M] [turbulence none|light|moderate|severe] [speed V] [rev N]  6-DOF\n"
     "           electronics <CODE|file.toml> [rev N] [autopilot ardupilot|px4] [redundancy auto|minimal|standard|dual] [export]\n"
     "           synth family <fam> payload <kg> endurance <min> [write CODE]\n"
     "           build config <cfg> code <CODE> span <m> [payload kg] [battery wh] [material m]\n"
@@ -1223,7 +1225,9 @@ void MainWindow::setupTerminal() {
                                QStringLiteral("pytest"), QStringLiteral("scenarios"), QStringLiteral("fleet"), QStringLiteral("lint"),
                                QStringLiteral("models"), QStringLiteral("units"), QStringLiteral("log"), QStringLiteral("analyse"),
                                QStringLiteral("balance"), QStringLiteral("synth"), QStringLiteral("cad"), QStringLiteral("airfoil"),
-                               QStringLiteral("build"), QStringLiteral("flighttest"), QStringLiteral("electronics"),
+                               QStringLiteral("build"), QStringLiteral("flighttest"), QStringLiteral("fly"), QStringLiteral("electronics"),
+                               QStringLiteral("maneuver"), QStringLiteral("turbulence"), QStringLiteral("elevator-doublet"), QStringLiteral("aileron-doublet"),
+                               QStringLiteral("rudder-doublet"), QStringLiteral("phugoid"), QStringLiteral("stall"),
                                QStringLiteral("layer"), QStringLiteral("satellite"), QStringLiteral("truth"), QStringLiteral("sweep"),
                                QStringLiteral("login"), QStringLiteral("logout"), QStringLiteral("clear"), QStringLiteral("help"),
                                QStringLiteral("agent"), QStringLiteral("models"), QStringLiteral("auto"), QStringLiteral("swarm_winged"),
@@ -1259,6 +1263,7 @@ void MainWindow::setupTerminal() {
         C{QStringLiteral("cad"), QStringLiteral("<CODE>"), tr("open model in interactive 3D CAD studio")},
         C{QStringLiteral("airfoil"), QStringLiteral("<file.dat> [scale S] [out DIR]"), tr("split an airfoil into top/bottom SolidWorks curves")},
         C{QStringLiteral("flighttest"), QStringLiteral("<CODE|file.toml> [rev N] [alt M]"), tr("V-n gust envelope, climb/turn, CG-sweep 6-DoF check")},
+        C{QStringLiteral("fly"), QStringLiteral("<CODE> [maneuver M] [turbulence X] [speed V] [rev N]"), tr("6-DOF flight: the test card, or one manoeuvre")},
         C{QStringLiteral("electronics"), QStringLiteral("<CODE|file.toml> [autopilot ...] [redundancy ...] [export]"), tr("power tree, FC pinout, 3D harness, SVG/BOM/KiCad")},
         C{QStringLiteral("build"), QStringLiteral("config <cfg> code <CODE> span <m>"), tr("compose & VLM-balance a complex multi-surface aircraft")},
         C{QStringLiteral("synth"), QStringLiteral("family <fam> payload <kg> endurance <min> [write CODE]"), tr("mathematically optimise & certify a new aircraft")},
@@ -1267,7 +1272,7 @@ void MainWindow::setupTerminal() {
         C{QStringLiteral("layer"), QStringLiteral("none|sim|satellite"), tr("map imagery")},
         C{QStringLiteral("truth"), QStringLiteral("on|off"), tr("simulation truth on the maps")},
         C{QStringLiteral("sweep"), QStringLiteral("on|off"), tr("radar sweep animation")},
-        C{QStringLiteral("area"), QStringLiteral("home|ops|sim|test|code|field|design"), tr("open a GUI area")},
+        C{QStringLiteral("area"), QStringLiteral("home|design|electronics|code|test|ops|sim|field"), tr("open a GUI area (sim, field: Operations → Launch)")},
         C{QStringLiteral("gui"), {}, tr("the plain GUI (F2)")},
         C{QStringLiteral("console"), {}, tr("back to the full-screen console")},
         C{QStringLiteral("fx"), QStringLiteral("on|off"), tr("scanlines, glow, typewriter")},
@@ -1605,19 +1610,21 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
     if (verb == QStringLiteral("area") || verb == QStringLiteral("go")) {
         QString a = arg(1).toLower();
         if (a == QStringLiteral("operations")) a = QStringLiteral("ops");
-        if (a == QStringLiteral("simulator")) a = QStringLiteral("sim");
-        if (a == QStringLiteral("testing")) a = QStringLiteral("test");
+        if (a == QStringLiteral("simulator") || a == QStringLiteral("simulate")) a = QStringLiteral("sim");
+        if (a == QStringLiteral("testing") || a == QStringLiteral("tests")) a = QStringLiteral("test");
+        if (a == QStringLiteral("real")) a = QStringLiteral("field");
         if (uiTerminal_ && !fromAgent) setUiMode(false);  // the areas live in the GUI
         if (a == QStringLiteral("home")) showTab(kTabHome);
         else if (a == QStringLiteral("design")) showTab(kTabDesign);
-        else if (a == QStringLiteral("electronics")) showDesignTab(7);
+        else if (a == QStringLiteral("electronics")) showDesignTab(DesignArea::kElectronics);
         else if (a == QStringLiteral("code")) showTab(kTabCode);
-        else if (a == QStringLiteral("sim")) showTab(kTabSim);
         else if (a == QStringLiteral("test")) {
-            showTab(kTabSim);
-            simulator_->showTestSuite();
-        } else if (a == QStringLiteral("ops")) showTab(kTabOps);
-        else if (a == QStringLiteral("field")) showTab(kTabField);
+            showTab(kTabCode);
+            codeArea_->showTests();
+        } else if (a == QStringLiteral("sim") || a == QStringLiteral("field")) {
+            launch_->setReal(a == QStringLiteral("field"));
+            showOps(kOpsLaunch);
+        } else if (a == QStringLiteral("ops")) showOps(backend_.running() ? kOpsMap : kOpsLaunch);
         else return done(QStringLiteral("error: areas are home, design, electronics, code, sim, test, ops, field"));
         return done(QStringLiteral("area %1").arg(a));
     }
@@ -1682,7 +1689,7 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
         const QList<int> ids = parseIds(arg(1), &err);
         if (!err.isEmpty()) return done(err);
         setSelection(QSet<int>(ids.begin(), ids.end()), true);
-        showTab(kTabOps);
+        showOps(kOpsMap);
         return done(QStringLiteral("selected %1").arg(arg(1)));
     }
     if (QStringList{QStringLiteral("goto"), QStringLiteral("orbit"), QStringLiteral("hold"), QStringLiteral("rtb"), QStringLiteral("resume"),
@@ -1765,7 +1772,7 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
                 if (!want.isEmpty() && (f.chopped(5) == want || f.chopped(5) == QStringLiteral("swarm_") + want)) file = f;
             if (file.isEmpty()) return done(QStringLiteral("error: no scenario %1 (sim list)").arg(want));
             startBackend(QStringLiteral("scenarios/") + file, kw(QStringLiteral("speed"), 5));
-            showTab(kTabOps);
+            showOps(kOpsMap);
             return done(QStringLiteral("starting %1: log in when the dialog opens").arg(file.chopped(5)));
         }
         return done(QStringLiteral("error: sim list | start <name> [speed X] | stop"));
@@ -2102,6 +2109,41 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
                 setUiMode(false);
                 openCad(writeCode);
             }
+            done(out.join(QLatin1Char('\n')));
+        });
+        return;
+    }
+    if (verb == QStringLiteral("fly")) {
+        // fly <CODE> [maneuver M] [turbulence X] [speed V] [rev N]: the six-degree-of-freedom
+        // simulation; with no manoeuvre, the whole flight-test card. The GUI's Flight test
+        // step flies it too, on the aircraft bench.
+        const QString code = arg(1).toUpper();
+        static const QRegularExpression kCode(QStringLiteral("^[A-Z][A-Z0-9]{1,7}$"));
+        if (!kCode.match(code).hasMatch()) return done(QStringLiteral("error: fly <CODE> [maneuver M] [turbulence none|light|moderate|severe] [speed V] [rev N]"));
+        static const QStringList kKeys{QStringLiteral("maneuver"), QStringLiteral("turbulence"), QStringLiteral("speed"), QStringLiteral("rev")};
+        QString maneuver = kwStr(QStringLiteral("maneuver")).toLower();
+        if (maneuver.isEmpty() && !arg(2).isEmpty() && !kKeys.contains(arg(2).toLower())) maneuver = arg(2).toLower();  // fly FWX stall
+        const QString turbulence = kwStr(QStringLiteral("turbulence")).toLower();
+        static const QStringList kTurb{QStringLiteral("none"), QStringLiteral("light"), QStringLiteral("moderate"), QStringLiteral("severe")};
+        if (!turbulence.isEmpty() && !kTurb.contains(turbulence)) return done(QStringLiteral("error: turbulence is none, light, moderate or severe"));
+        static const QRegularExpression kManeuver(QStringLiteral("^[a-z][a-z-]{1,30}$"));
+        if (!maneuver.isEmpty() && !kManeuver.match(maneuver).hasMatch()) return done(QStringLiteral("error: unknown manoeuvre"));
+        const int rev = int(kw(QStringLiteral("rev"), 0));
+        QStringList args{maneuver.isEmpty() ? QStringLiteral("flighttest") : QStringLiteral("fly"), code};
+        if (rev > 0) args << QStringLiteral("--rev") << QString::number(rev);
+        if (!maneuver.isEmpty()) args << QStringLiteral("--maneuver") << maneuver << QStringLiteral("--every") << QStringLiteral("1");
+        if (!turbulence.isEmpty()) args << QStringLiteral("--turbulence") << turbulence;
+        if (hasKw(QStringLiteral("speed"))) args << QStringLiteral("--speed") << QString::number(kw(QStringLiteral("speed"), 0.0), 'f', 2);
+        if (!uiTerminal_) {
+            showTab(kTabDesign);
+            design_->flightTest(code, maneuver, turbulence, rev);  // and on the bench, with its charts
+        }
+        terminal_->setBusy(maneuver.isEmpty() ? tr("flying the test card") : tr("flying %1").arg(maneuver));
+        py::json(this, QStringLiteral("swarmnet.design"), args, [this, done](const QJsonDocument &doc, const QString &err) {
+            terminal_->setBusy(QString());
+            if (doc.isNull()) return done(QStringLiteral("error: ") + err.section(QLatin1Char('\n'), -1));
+            QStringList out;
+            for (const QJsonValue &l : doc.object().value(QStringLiteral("lines")).toArray()) out << l.toString();
             done(out.join(QLatin1Char('\n')));
         });
         return;

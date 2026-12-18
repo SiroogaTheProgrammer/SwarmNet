@@ -38,7 +38,9 @@ public:
     explicit DesignArea(QWidget *parent = nullptr);
     ~DesignArea() override;
     void refresh();  // re-read fleet/
-    void showTab(int index);
+    // Pages, numbered as before the stages existed (console `area`, --design-tab)
+    enum Page { kModels, kUnits, kAero, kHistory, kSynth, kCad, kBalance, kElectronics, kAirfoils, kFlight, kPageCount };
+    void showTab(int page);
     void analyseModel(const QString &codename, int revision = 0);
     void runSynthArgs(const QString &cliArgs);
     int modelCount() const;
@@ -48,10 +50,15 @@ public:
     void openBalance(const QString &codename);
     void openAirfoil(const QString &path, double scale = 0, const QString &outDir = QString());  // Design → Airfoils, a .dat file to split for SolidWorks
     void openElectronics(const QString &codename);
+    // AIRCRAFT workbench: make `codename` the aircraft on the bench (keeps unsaved edits when it
+    // already is), then fly it: `maneuver` empty runs the whole test card.
+    bool selectAircraft(const QString &codename, int revision = 0);  // true: loading it now
+    void flightTest(const QString &codename, const QString &maneuver = QString(), const QString &turbulence = QString(), int revision = 0);
 
 signals:
     void editFile(const QString &path);  // open a fleet file in the code editor
     void fleetChanged(int models, int units);
+    void flightFinished(const QString &summary);  // a flight-test run ended (for the console)
 
 private:
     QWidget *buildModels();
@@ -59,6 +66,10 @@ private:
     QWidget *buildAero();
     QWidget *buildHistory();
     QWidget *buildSynth();
+    QWidget *buildCraftBar();
+    void aircraftChanged();
+    void fillCraftRevisions(const QString &codename, int revision);
+    void runPendingFlight();
     void showModel(const QString &codename, int revision = 0);
     void showUnit(const QString &tail);
     void showHistory(const QString &codename);
@@ -81,15 +92,22 @@ private:
 
     QJsonObject list_;  // `list --json`
     QJsonObject shownModel_;
-    QTabWidget *tabs_;
+    QTabWidget *tabs_;           // the four stages
+    QList<QTabWidget *> stages_;  // each stage's pages
+    struct Where { int stage = 0, index = 0; };
+    QList<Where> pages_;          // Page -> stage and tab
     CadStudio *cad_ = nullptr;
-    int cadTab_ = -1;
     BalanceBench *balance_ = nullptr;
-    int balanceTab_ = -1;
     ElectronicsBench *electronics_ = nullptr;
-    int electronicsTab_ = -1;
     AirfoilBench *airfoils_ = nullptr;
-    int airfoilTab_ = -1;
+    class FlightBench *flight_ = nullptr;
+    // the AIRCRAFT bar: the one aircraft every workbench step works on
+    QComboBox *craftModel_ = nullptr, *craftRev_ = nullptr;
+    QLabel *craftState_ = nullptr;
+    bool aeroStale_ = true;
+    int aeroRequest_ = 0;
+    QString pendingFlightCode_, pendingManeuver_;
+    bool pendingFlight_ = false;
     QPushButton *synthCadBtn_ = nullptr;
     // models
     QListWidget *models_;
@@ -113,7 +131,6 @@ private:
     QComboBox *historyModel_;
     TimelineView *history_;
     int historyRequest_ = 0;
-    QString pendingAnalyse_;  // asked for before the fleet list arrived
     // synthesize
     QComboBox *synthFamily_ = nullptr;
     QComboBox *synthObjective_ = nullptr;
