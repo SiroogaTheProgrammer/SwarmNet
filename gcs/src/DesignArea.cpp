@@ -288,6 +288,10 @@ void DesignArea::layoutGear(const QString &codename, const QString &kind, int re
     showTab(kCad);
     cad_->layoutGearFor(codename.trimmed().toUpper(), kind, revision);
 }
+void DesignArea::configure(const QString &codename, const QStringList &args, int revision) {
+    showTab(kCad);
+    cad_->configureFor(codename.trimmed().toUpper(), args, revision);
+}
 void DesignArea::openAirfoil(const QString &path, double scale, const QString &outDir) {
     showTab(kAirfoils);
     if (!path.isEmpty()) airfoils_->openFile(path, scale, outDir);

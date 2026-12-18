@@ -14,6 +14,8 @@
     python -m swarmnet.design fly FWX --maneuver aileron-doublet --turbulence light
                                                  # 6-DOF nonlinear flight from trim (sixdof.py)
     python -m swarmnet.design flighttest FWX     # envelope, modes, handling qualities, manoeuvres
+    python -m swarmnet.design configure STX --add vtail   (--remove N, --vh X --vv Y, --margin PCT)
+                                                 # change the configuration: surfaces, tail sizes
     python -m swarmnet.design gear STX --layout tricycle
                                                  # lay out landing gear (or check the one it has)
     python -m swarmnet.design synth --family flying_wing --payload 0.5 --endurance 60
@@ -33,7 +35,7 @@ from pathlib import Path
 
 from . import airfoils, sixdof
 from .checks import CORE_NEEDS, check_fleet, check_model, diff_models, extension_requirements
-from .model import Fleet, Model, model_from_toml
+from .model import Fleet, Model, model_from_toml, prop_discs
 from .performance import analyse, summary_lines
 
 DEFAULT_FLEET = Path(__file__).resolve().parents[3] / "fleet"
@@ -57,6 +59,8 @@ def _model_json(m: Model) -> dict:
             for s in m.surfaces
         ],
         mass_items=[dataclasses.asdict(i) for i in m.mass_items],
+        # the props where the analyses put them (stated or worked out)
+        discs=[dataclasses.asdict(p) for p in prop_discs(m)],
     )
     reqs = extension_requirements()
     d["extension_needs"] = {e: list(reqs.get(e, ())) for e in m.extensions}
@@ -69,15 +73,7 @@ def _gear(a: argparse.Namespace, fleet: Fleet, out) -> int:
     result and, with ``--json``, the revision text with its ``[[gear]]`` replaced."""
     from . import gear
 
-    if a.stdin:
-        text = sys.stdin.read()
-    else:
-        if not a.name or a.name not in fleet.models:
-            raise SystemExit(f"unknown model {a.name!r}")
-        found = fleet.revision(a.name, a.rev) if a.rev else fleet.latest(a.name)
-        if found is None:
-            raise SystemExit(f"{a.name} has no revision {a.rev}")
-        text = Path(found.path).read_text()
+    text = _source(a, fleet)
     try:
         m = model_from_toml(text)
     except (ValueError, tomllib.TOMLDecodeError) as e:
@@ -99,6 +95,55 @@ def _gear(a: argparse.Namespace, fleet: Fleet, out) -> int:
     d["lines"] = lines[:]
     if a.layout and m.gear:
         lines += ["", gear.gear_toml(m.gear)]
+    out(d, lines)
+    return 0
+
+
+def _source(a: argparse.Namespace, fleet: Fleet) -> str:
+    """The revision text: stdin, or the fleet's file for NAME (--rev)."""
+    if a.stdin:
+        return sys.stdin.read()
+    if not a.name or a.name not in fleet.models:
+        raise SystemExit(f"unknown model {a.name!r}")
+    found = fleet.revision(a.name, a.rev) if a.rev else fleet.latest(a.name)
+    if found is None:
+        raise SystemExit(f"{a.name} has no revision {a.rev}")
+    return Path(found.path).read_text()
+
+
+def _configure(a: argparse.Namespace, fleet: Fleet, out) -> int:
+    """Add or remove a surface, or size the tails (``configure.py``); with none of those, the
+    tail volumes. ``--json`` has the new revision text as ``toml``."""
+    from . import configure
+
+    text = _source(a, fleet)
+    notes: list[str] = []
+    try:
+        if a.remove is not None:
+            text, n = configure.remove(text, a.remove - 1)
+            notes += n
+        if a.add:
+            text, n = configure.add(text, a.add)
+            notes += n
+        if a.margin is not None or a.vh is not None or a.vv is not None:
+            text, n = configure.size_tails(
+                text, v_h=a.vh, v_v=a.vv, static_margin=None if a.margin is None else a.margin / 100
+            )
+            notes += n
+        m = model_from_toml(text)
+    except (ValueError, tomllib.TOMLDecodeError) as e:
+        raise SystemExit(f"configure: {e}") from None
+    vol = configure.volumes(m)
+    changed = bool(notes)
+    lines = [f"{m.codename} rev {m.revision}" + (" (changed, unsaved)" if changed else "")]
+    lines += [f"  {n}" for n in notes]
+    lines.append(
+        f"  tail volumes: horizontal {vol['v_h']:.3f} (textbook {configure.V_H}), "
+        f"vertical {vol['v_v']:.3f} ({configure.V_V})" + (f", canard {vol['v_c']:.3f}" if vol["v_c"] else "")
+    )
+    d = {"volumes": vol, "notes": notes, "lines": lines, "surfaces": [s.name for s in m.surfaces]}
+    if changed:
+        d["toml"] = text
     out(d, lines)
     return 0
 
@@ -143,6 +188,7 @@ def _mesh(m: Model, a: argparse.Namespace) -> int:
                 d["analysis"] = {
                     "static_margin": st["static_margin"],
                     "x_np": st["x_np"],
+                    "cn_beta": st["cn_beta"],
                     "cg_range": st["cg_range"],
                     "v_stall": p["v_stall"],
                     "ld_max": p["ld_max"],
@@ -151,6 +197,9 @@ def _mesh(m: Model, a: argparse.Namespace) -> int:
                     "trim_v": r["trim"]["v"],
                     "warnings": r["warnings"],
                 }
+                from .configure import volumes
+
+                d["analysis"]["volumes"] = volumes(m)
                 if m.gear:
                     from . import gear
 
@@ -378,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
             "fly",
             "flighttest",
             "gear",
+            "configure",
         ),
     )
     ap.add_argument("name", nargs="?", help="model code name, unit tail number, or (dat) the .dat file")
@@ -444,6 +494,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--autopilot", action="store_true", help="fly: attitude hold on")
     ap.add_argument("--flap", type=float, default=0.0, help="fly: flap deflection, degrees")
     ap.add_argument("--every", type=float, default=0.05, help="fly --json: log interval, s")
+    ap.add_argument(
+        "--add", help="configure: add a surface: htail, fin, vtail (replaces stab and fin), canard, winglets"
+    )
+    ap.add_argument("--remove", type=int, help="configure: remove surface number N (1 = the first)")
+    ap.add_argument("--vh", type=float, help="configure: size the stab to this tail volume")
+    ap.add_argument("--vv", type=float, help="configure: size the fins to this tail volume")
+    ap.add_argument(
+        "--margin", type=float, help="configure: size the stab for this static margin, %% of the MAC"
+    )
     ap.add_argument(
         "--layout",
         choices=("tricycle", "taildragger", "none"),
@@ -566,6 +625,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.command == "gear":
         return _gear(a, fleet, out)
+    if a.command == "configure":
+        return _configure(a, fleet, out)
     if a.command == "show":
         m = pick()
         d = _model_json(m)

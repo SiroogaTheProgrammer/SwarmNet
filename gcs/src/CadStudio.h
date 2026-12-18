@@ -1,6 +1,7 @@
 #pragma once
 #include <QHash>
 #include <QPointer>
+#include <functional>
 // DESIGN → 3D · CAD: the full 3-D model of a fleet design (or a synthesis result) in a CAD
 // viewport, with live parametric editing. Every edit patches the revision's TOML text, which
 // `python -m swarmnet.design mesh --stdin --analyse` re-meshes and re-analyses (~0.25 s), so the
@@ -56,6 +57,8 @@ public:
     // Lay out landing gear (tricycle, taildragger or none) on model `code` (empty: the one
     // on screen, edits kept); opens it first when another is shown. Unsaved until Save.
     void layoutGearFor(const QString &code, const QString &kind, int revision = 0);
+    // The same for `configure` (--add KIND, --remove N, --vh/--vv, --margin PCT).
+    void configureFor(const QString &code, const QStringList &args, int revision = 0);
     // In the workbench the shared aircraft bar picks the model; hide this page's own picker.
     void setPickerVisible(bool on);
 
@@ -81,15 +84,21 @@ private:
     // Swap the [[gear]] for a laid-out one (`gear --stdin --layout KIND`): kind tricycle,
     // taildragger or none. The edits made so far are kept; Reset brings back pristine_.
     void layoutGear(const QString &kind);
+    // Change the configuration (`configure --stdin ARGS`: --add KIND, --remove N, --vh/--vv,
+    // --margin PCT) on the aircraft as edited; `busy` is the status line meanwhile.
+    void configure(const QStringList &args, const QString &busy);
     // A new working text (edits folded in): rebuild the editors from it and re-mesh.
     void adoptText(const QString &toml, bool dirty, bool showGear = false);
-    QString pendingGear_;  // laid out once the requested model has loaded
+    // run `op` on model `code` once its text is here (now, if it is on screen already)
+    void whenLoaded(const QString &code, int revision, std::function<void()> op);
+    std::function<void()> pendingOp_;  // waiting for the requested model's text
     bool opening_ = false;  // open() asked for a model whose text has not come back yet
     class QScrollArea *editorScroll_ = nullptr;
     QPointer<QWidget> gearSection_;  // the editors' landing-gear heading
 
     QString fleetDir_, code_, label_, original_;
     QString pristine_;  // the text as opened, before any layout
+    QString configNotes_;  // what the last configuration change did (shown under the analysis)
     int revision_ = 0;
     QJsonObject mesh_;
     QHash<QString, double> shownDefl_;  // the surface angles on screen now (for easing)

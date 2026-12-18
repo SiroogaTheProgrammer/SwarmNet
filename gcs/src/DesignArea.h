@@ -49,6 +49,8 @@ public:
     void openCad(const QString &codename, int revision = 0);
     // SHAPE · 3D with landing gear laid out on `codename` (tricycle, taildragger, none)
     void layoutGear(const QString &codename, const QString &kind, int revision = 0);
+    // SHAPE · 3D with the configuration changed (`configure` arguments)
+    void configure(const QString &codename, const QStringList &args, int revision = 0);
     void openBalance(const QString &codename);
     void openAirfoil(const QString &path, double scale = 0, const QString &outDir = QString());  // Design → Airfoils, a .dat file to split for SolidWorks
     void openElectronics(const QString &codename);
