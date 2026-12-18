@@ -30,8 +30,15 @@ from .membership import Membership
 
 
 class Tasking:
-    def __init__(self, bus: Bus, clock: Clock, node_id: int, membership: Membership,
-                 publish_interval_s: float = 2.0, settle_s: float = 3.0) -> None:
+    def __init__(
+        self,
+        bus: Bus,
+        clock: Clock,
+        node_id: int,
+        membership: Membership,
+        publish_interval_s: float = 2.0,
+        settle_s: float = 3.0,
+    ) -> None:
         self.bus, self.clock, self.node_id = bus, clock, node_id
         self.membership = membership
         self.publish_interval_s = publish_interval_s
@@ -83,8 +90,10 @@ class Tasking:
         if changed or now - self._last_publish >= self.publish_interval_s:
             self._last_publish = now
             for sid, assignee in sorted(self.table.items()):
-                self.bus.publish(ASSIGNMENTS, Assignment(now, self.node_id, self.mission.mission_id, sid,
-                                                         assignee, self.epoch))
+                self.bus.publish(
+                    ASSIGNMENTS,
+                    Assignment(now, self.node_id, self.mission.mission_id, sid, assignee, self.epoch),
+                )
 
     # ------------------------------------------------------------------ allocation
     def _allocate(self) -> bool:

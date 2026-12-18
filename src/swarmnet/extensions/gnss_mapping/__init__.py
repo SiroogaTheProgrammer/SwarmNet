@@ -87,20 +87,44 @@ class GnssObserver(Extension):
         if depression < ctx.config["min_depression_db"]:
             return
         self._last_sample = pose.stamp
-        ctx.publish(EXT_DETECTIONS, Detection(
-            pose.stamp, ctx.node_id, self.manifest.name, KIND_SAMPLE, 0.5, position=pose.position,
-            sensor_pose=pose,
-            attributes={"cn0": fix.cn0_dbhz, "depression_db": depression,
-                        "pos_sigma_m": max(pose.sigma.x, pose.sigma.y)}))
+        ctx.publish(
+            EXT_DETECTIONS,
+            Detection(
+                pose.stamp,
+                ctx.node_id,
+                self.manifest.name,
+                KIND_SAMPLE,
+                0.5,
+                position=pose.position,
+                sensor_pose=pose,
+                attributes={
+                    "cn0": fix.cn0_dbhz,
+                    "depression_db": depression,
+                    "pos_sigma_m": max(pose.sigma.x, pose.sigma.y),
+                },
+            ),
+        )
 
     def _on_integrity(self, ev: NavIntegrityEvent) -> None:
-        kind = {Anomaly.SPOOFING_SUSPECTED: KIND_SPOOF_ONSET, Anomaly.JAMMING_SUSPECTED: KIND_LOSS,
-                Anomaly.SOURCE_LOST: KIND_LOSS}.get(ev.anomaly)
+        kind = {
+            Anomaly.SPOOFING_SUSPECTED: KIND_SPOOF_ONSET,
+            Anomaly.JAMMING_SUSPECTED: KIND_LOSS,
+            Anomaly.SOURCE_LOST: KIND_LOSS,
+        }.get(ev.anomaly)
         if kind is None or ev.source != "gnss" or ev.node_id != self.ctx.node_id:
             return
-        self.ctx.publish(EXT_DETECTIONS, Detection(
-            ev.stamp, self.ctx.node_id, self.manifest.name, kind, ev.confidence,
-            position=ev.pose_at_event, sensor_pose=self._pose))
+        self.ctx.publish(
+            EXT_DETECTIONS,
+            Detection(
+                ev.stamp,
+                self.ctx.node_id,
+                self.manifest.name,
+                kind,
+                ev.confidence,
+                position=ev.pose_at_event,
+                sensor_pose=self._pose,
+            ),
+        )
 
 
 # ------------------------------------------------------------------------------ ground side
@@ -125,8 +149,9 @@ def cluster(points: list[Vec3], link_m: float) -> list[list[int]]:
     return out
 
 
-def fit_jammer(samples: list[tuple[Vec3, float]],
-               margin_m: float = 800.0) -> tuple[Vec3, float, float, float]:
+def fit_jammer(
+    samples: list[tuple[Vec3, float]], margin_m: float = 800.0
+) -> tuple[Vec3, float, float, float]:
     """Fit ``J/N_i = P - 20 log10(d_i)`` to (position, J/N dB) samples.
 
     Returns (position, power_db, rms_residual_db, sigma_m). For a candidate position
@@ -167,8 +192,11 @@ def fit_jammer(samples: list[tuple[Vec3, float]],
     noise2 = max(best[0] / max(1, n - 3), 0.25)  # residual variance, floored at (0.5 dB)^2
     limit = best[0] + 2.3 * noise2
     region = [(x, y) for c, _, x, y in grid if c <= limit]
-    sigma = math.sqrt(sum((x - best[2]) ** 2 + (y - best[3]) ** 2 for x, y in region) / len(region)) \
-        if region else 0.0
+    sigma = (
+        math.sqrt(sum((x - best[2]) ** 2 + (y - best[3]) ** 2 for x, y in region) / len(region))
+        if region
+        else 0.0
+    )
     sigma = max(sigma, step / 2)
     on_edge = best[2] <= x0 + step or best[2] >= x1 - step or best[3] <= y0 + step or best[3] >= y1 - step
     if on_edge:
@@ -185,11 +213,19 @@ class GnssMapper(Extension):
         consumes=(EXT_DETECTIONS,),
         produces=(EXT_DETECTIONS, EXT_ALERTS, TASK_REQUESTS),
         capabilities=("gnss.interference_map",),
-        config_schema={"fit_interval_s": 10.0, "min_samples": 6, "cluster_link_m": 1200.0,
-                       "max_samples": 120, "max_rms_db": 3.0, "loss_threshold_db": 14.0,
-                       "nominal_cn0_dbhz": 42.0,
-                       "min_onset_spread_m": 150.0, "prior_zone_radius_m": 300.0,
-                       "survey_request_sigma_m": 60.0, "survey_request_interval_s": 120.0},
+        config_schema={
+            "fit_interval_s": 10.0,
+            "min_samples": 6,
+            "cluster_link_m": 1200.0,
+            "max_samples": 120,
+            "max_rms_db": 3.0,
+            "loss_threshold_db": 14.0,
+            "nominal_cn0_dbhz": 42.0,
+            "min_onset_spread_m": 150.0,
+            "prior_zone_radius_m": 300.0,
+            "survey_request_sigma_m": 60.0,
+            "survey_request_interval_s": 120.0,
+        },
     )
 
     def configure(self, ctx) -> None:
@@ -249,25 +285,61 @@ class GnssMapper(Extension):
                 continue  # samples do not fit one free-space emitter: do not publish a guess
             radius = 10 ** ((power - cfg["loss_threshold_db"]) / 20)
             cid, new = self._stable_id(KIND_JAMMER, pos)
-            ctx.publish(EXT_DETECTIONS, Detection(
-                now, ctx.node_id, self.manifest.name, KIND_JAMMER, min(1.0, len(samples) / 30),
-                position=pos, sigma=Vec3(sigma, sigma, 0.0),
-                attributes={"cluster": cid, "power_db": power, "denial_radius_m": radius,
-                            "samples": len(samples), "rms_db": rms, "ttl_s": 300.0}))
-            if (sigma > cfg["survey_request_sigma_m"]
-                    and now - self._last_request.get(cid, -1e9) >= cfg["survey_request_interval_s"]):
+            ctx.publish(
+                EXT_DETECTIONS,
+                Detection(
+                    now,
+                    ctx.node_id,
+                    self.manifest.name,
+                    KIND_JAMMER,
+                    min(1.0, len(samples) / 30),
+                    position=pos,
+                    sigma=Vec3(sigma, sigma, 0.0),
+                    attributes={
+                        "cluster": cid,
+                        "power_db": power,
+                        "denial_radius_m": radius,
+                        "samples": len(samples),
+                        "rms_db": rms,
+                        "ttl_s": 300.0,
+                    },
+                ),
+            )
+            if (
+                sigma > cfg["survey_request_sigma_m"]
+                and now - self._last_request.get(cid, -1e9) >= cfg["survey_request_interval_s"]
+            ):
                 # Poor geometry: ask for a drone to circle the estimate and collect samples
                 # from all sides. A human approves it at the ground station.
                 self._last_request[cid] = now
-                ctx.publish(TASK_REQUESTS, TaskRequest(
-                    now, ctx.node_id, self.manifest.name, "gnss.observe", priority=1, position=pos,
-                    ttl_s=cfg["survey_request_interval_s"],
-                    details={"reason": f"jammer J{cid} only known to ±{sigma:.0f} m",
-                             "radius_m": radius + 150}))
+                ctx.publish(
+                    TASK_REQUESTS,
+                    TaskRequest(
+                        now,
+                        ctx.node_id,
+                        self.manifest.name,
+                        "gnss.observe",
+                        priority=1,
+                        position=pos,
+                        ttl_s=cfg["survey_request_interval_s"],
+                        details={
+                            "reason": f"jammer J{cid} only known to ±{sigma:.0f} m",
+                            "radius_m": radius + 150,
+                        },
+                    ),
+                )
             if new:
-                ctx.publish(EXT_ALERTS, Alert(now, ctx.node_id, self.manifest.name, Severity.WARNING,
-                                              f"GNSS jammer located near ({pos.x:.0f}, {pos.y:.0f}) "
-                                              f"±{sigma:.0f} m, denial radius ~{radius:.0f} m"))
+                ctx.publish(
+                    EXT_ALERTS,
+                    Alert(
+                        now,
+                        ctx.node_id,
+                        self.manifest.name,
+                        Severity.WARNING,
+                        f"GNSS jammer located near ({pos.x:.0f}, {pos.y:.0f}) "
+                        f"±{sigma:.0f} m, denial radius ~{radius:.0f} m",
+                    ),
+                )
         for group in cluster(self._onsets, cfg["cluster_link_m"]):
             ps = [self._onsets[i] for i in group]
             c = Vec3.mean(ps)
@@ -278,12 +350,29 @@ class GnssMapper(Extension):
             surrounded = r >= cfg["min_onset_spread_m"]
             sigma = max(30.0, r / math.sqrt(len(ps))) if surrounded else cfg["prior_zone_radius_m"]
             cid, new = self._stable_id(KIND_SPOOF_ZONE, c)
-            ctx.publish(EXT_DETECTIONS, Detection(
-                now, ctx.node_id, self.manifest.name, KIND_SPOOF_ZONE, min(1.0, len(ps) / 5),
-                position=c, sigma=Vec3(sigma, sigma, 0.0),
-                attributes={"cluster": cid, "radius_m": r, "onsets": len(ps), "ttl_s": 300.0}))
+            ctx.publish(
+                EXT_DETECTIONS,
+                Detection(
+                    now,
+                    ctx.node_id,
+                    self.manifest.name,
+                    KIND_SPOOF_ZONE,
+                    min(1.0, len(ps) / 5),
+                    position=c,
+                    sigma=Vec3(sigma, sigma, 0.0),
+                    attributes={"cluster": cid, "radius_m": r, "onsets": len(ps), "ttl_s": 300.0},
+                ),
+            )
             if new:
                 extent = f"radius ~{r:.0f} m" if surrounded else "extent unknown"
-                ctx.publish(EXT_ALERTS, Alert(now, ctx.node_id, self.manifest.name, Severity.CRITICAL,
-                                              f"GNSS spoofing near ({c.x:.0f}, {c.y:.0f}) ±{sigma:.0f} m, "
-                                              f"{extent} ({len(ps)} detection{'s' if len(ps) > 1 else ''})"))
+                ctx.publish(
+                    EXT_ALERTS,
+                    Alert(
+                        now,
+                        ctx.node_id,
+                        self.manifest.name,
+                        Severity.CRITICAL,
+                        f"GNSS spoofing near ({c.x:.0f}, {c.y:.0f}) ±{sigma:.0f} m, "
+                        f"{extent} ({len(ps)} detection{'s' if len(ps) > 1 else ''})",
+                    ),
+                )

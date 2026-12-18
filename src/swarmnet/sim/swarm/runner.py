@@ -85,8 +85,9 @@ class SwarmResult:
 
 
 class SwarmSim:
-    def __init__(self, scn: SwarmScenario, recorder: Recorder | None = None,
-                 release_public: bytes | None = None) -> None:
+    def __init__(
+        self, scn: SwarmScenario, recorder: Recorder | None = None, release_public: bytes | None = None
+    ) -> None:
         self.scn = scn
         self.clock = SimClock()
         self.radio = SimRadio(scn.radio, scn.seed)
@@ -97,11 +98,19 @@ class SwarmSim:
         ids = [0] + [d.id for d in scn.drones]
         if scn.secure_comms:
             from swarmnet.backbone.comms.security import Keyring, SecureTransport
+
             keyring, privs = Keyring.provision(ids, seed=scn.seed)  # out-of-band provisioning, simulated
             self.transports = {
-                n: SecureTransport(self.radio, n, privs[n], keyring.for_node(n), self.clock,
-                                   rotate_every_s=scn.key_rotation_s if n == 0 else None)
-                for n in ids}
+                n: SecureTransport(
+                    self.radio,
+                    n,
+                    privs[n],
+                    keyring.for_node(n),
+                    self.clock,
+                    rotate_every_s=scn.key_rotation_s if n == 0 else None,
+                )
+                for n in ids
+            }
         else:
             self.transports = {n: self.radio for n in ids}
         self.ground = GroundStation(self.clock, self.transports[0], self.mission, scn.ground_extensions)
@@ -111,6 +120,7 @@ class SwarmSim:
         self.release_key = None
         if scn.campaigns:
             from swarmnet.backbone.comms.security import release_keypair
+
             self.release_key = release_keypair(scn.seed)  # held offline by the project, simulated
         if release_public is not None:  # a real release key (tools/sign_release.py keygen): drones trust it
             self.release_key = (None, release_public)
@@ -119,8 +129,14 @@ class SwarmSim:
         self.camera_ifov = (self.terrain.res if self.terrain else 8.0) / scn.altitude
         self.nodes: dict[int, DroneNode] = {}
         self.truth: dict[int, Multirotor] = {}
-        flight = FlightParams.from_dict({"max_accel": scn.max_accel, "velocity_tau_s": scn.velocity_tau_s,
-                                         "drag_lin": scn.wind_drag, **scn.flight})
+        flight = FlightParams.from_dict(
+            {
+                "max_accel": scn.max_accel,
+                "velocity_tau_s": scn.velocity_tau_s,
+                "drag_lin": scn.wind_drag,
+                **scn.flight,
+            }
+        )
         self.sensors: dict[int, DroneSensors] = {}
         self.result = SwarmResult(scn.name, naive={d.id for d in scn.drones if d.naive})
         self.result.max_error = {d.id: 0.0 for d in scn.drones}
@@ -133,18 +149,27 @@ class SwarmSim:
         for spec in scn.drones:
             start = Vec3(spec.launch.x, spec.launch.y, scn.altitude)
             ad = self.airframe_data.get(spec.id)
-            nav = NavConfig(initial_position=start, integrity=integrity,
-                            vio_scale_sigma=integrity.vio_scale_sigma, use_integrity_monitor=not spec.naive,
-                            use_map_matching=not spec.naive,
-                            use_peer_ranging=scn.peer_ranging and not spec.naive)
-            cfg = DroneConfig(spec.id, home=start, priority=spec.priority,
-                              speed=ad.v_cruise if ad else scn.speed_mps, nav=nav,
-                              turn_radius_m=ad.turn_radius if ad else 0.0,
-                              can_hover=ad.can_hover if ad else True,
-                              extensions=scn.drone_extensions,
-                              reference_map=self.terrain.reference if self.terrain else None,
-                              release_key=self.release_key[1] if self.release_key else None,
-                              flight_time_s=spec.flight_time_h * 3600)
+            nav = NavConfig(
+                initial_position=start,
+                integrity=integrity,
+                vio_scale_sigma=integrity.vio_scale_sigma,
+                use_integrity_monitor=not spec.naive,
+                use_map_matching=not spec.naive,
+                use_peer_ranging=scn.peer_ranging and not spec.naive,
+            )
+            cfg = DroneConfig(
+                spec.id,
+                home=start,
+                priority=spec.priority,
+                speed=ad.v_cruise if ad else scn.speed_mps,
+                nav=nav,
+                turn_radius_m=ad.turn_radius if ad else 0.0,
+                can_hover=ad.can_hover if ad else True,
+                extensions=scn.drone_extensions,
+                reference_map=self.terrain.reference if self.terrain else None,
+                release_key=self.release_key[1] if self.release_key else None,
+                flight_time_s=spec.flight_time_h * 3600,
+            )
             transport = self.transports[spec.id]
             liar = next((x for x in scn.liars if x.node == spec.id), None)
             if liar is not None:
@@ -175,9 +200,11 @@ class SwarmSim:
         self.birds = BirdField(scn.seed, scn.bird_rate_per_s, scn.max_birds)
         self.sky = SkyRing(scn.seed) if scn.eo_mode == "frames" else None
         self.attackers = [
-            RadioAttacker(a, self.radio, scn.secure_comms, scn.seed + i, scn.sectors(), self.clock,
-                          self.transports)
-            for i, a in enumerate(scn.attackers)]
+            RadioAttacker(
+                a, self.radio, scn.secure_comms, scn.seed + i, scn.sectors(), self.clock, self.transports
+            )
+            for i, a in enumerate(scn.attackers)
+        ]
         self._rotations_seen = 0
         self._ranging_rng = random.Random(scn.seed * 97 + 5)
         self._next_ranging = 0.0
@@ -197,6 +224,7 @@ class SwarmSim:
         from pathlib import Path
 
         from swarmnet.design import Fleet
+
         if not hasattr(self, "_fleet"):
             self._fleet = Fleet.load(Path(self.scn.fleet_dir))
         fleet = self._fleet
@@ -206,8 +234,9 @@ class SwarmSim:
             if unit is None:
                 raise ValueError(f"drone {spec.id}: unit {spec.unit!r} is not in {self.scn.fleet_dir}")
             if unit.node_id != spec.id:
-                raise ValueError(f"drone {spec.id}: unit {spec.unit} flies as node {unit.node_id}, "
-                                 f"not {spec.id}")
+                raise ValueError(
+                    f"drone {spec.id}: unit {spec.unit} flies as node {unit.node_id}, not {spec.id}"
+                )
             code, rev = unit.model, unit.revision
         if code not in fleet.models:
             raise ValueError(f"drone {spec.id}: model {code!r} is not in {self.scn.fleet_dir}")
@@ -231,8 +260,9 @@ class SwarmSim:
             p = self.truth[i].pos
             x0, x1 = int((max(lo.x, p.x - r) - lo.x) // cell), int((min(hi.x, p.x + r) - lo.x) // cell)
             for cx in range(x0, x1 + 1):
-                for cy in range(int((max(lo.y, p.y - r) - lo.y) // cell),
-                                int((min(hi.y, p.y + r) - lo.y) // cell) + 1):
+                for cy in range(
+                    int((max(lo.y, p.y - r) - lo.y) // cell), int((min(hi.y, p.y + r) - lo.y) // cell) + 1
+                ):
                     self._covered.add((cx, cy))
         nx = math.ceil((hi.x - lo.x) / cell)
         ny = math.ceil((hi.y - lo.y) / cell)
@@ -283,8 +313,9 @@ class SwarmSim:
                 self._failed[f.node] = (t, held)
                 self.result.reassign_latency[f.node] = None
                 if self.recorder:
-                    self.recorder.event(t, "failure", f.node, f"drone {f.node} lost (simulated failure)",
-                                        "critical")
+                    self.recorder.event(
+                        t, "failure", f.node, f"drone {f.node} lost (simulated failure)", "critical"
+                    )
 
         positions = {0: self.ground_pos} | {i: self.truth[i].pos for i in self.alive_ids()}
         self.radio.set_positions(t, positions)
@@ -315,9 +346,14 @@ class SwarmSim:
             if self.terrain is not None:
                 if sens.camera_due(t):  # flat world: height above ground = z
                     img = self.terrain.camera(truth.pos, sens.rng, truth.yaw, truth.pos.z * self.camera_ifov)
-                    node.on_camera(img, t, heading_rad=sens.heading(truth.yaw),
-                                   height_m=sens.altimeter(truth.pos.z), ifov_rad=self.camera_ifov,
-                                   heading_sigma_rad=math.radians(1.2))
+                    node.on_camera(
+                        img,
+                        t,
+                        heading_rad=sens.heading(truth.yaw),
+                        height_m=sens.altimeter(truth.pos.z),
+                        ifov_rad=self.camera_ifov,
+                        heading_sigma_rad=math.radians(1.2),
+                    )
             else:
                 mm = sens.mapmatch(t, truth.pos)
                 if mm is not None:
@@ -351,7 +387,7 @@ class SwarmSim:
         self._lies(t)
         self.ground.tick(t)
         rotations = getattr(self.transports[0], "rotations", [])
-        for tr, epoch, revoked in rotations[self._rotations_seen:]:
+        for tr, epoch, revoked in rotations[self._rotations_seen :]:
             if self.recorder:
                 why = f", revoked {list(revoked)}" if revoked else ""
                 self.recorder.event(tr, "security", 0, f"group key rotated to epoch {epoch}{why}", "info")
@@ -362,13 +398,17 @@ class SwarmSim:
             # "re-assigned" = the swarm's authoritative table (quorum leader) no longer has the
             # failed drone on any sector it was flying
             if self.result.reassign_latency[nid] is None and all(
-                    table.get(s) not in (None, nid) for s in held):
+                table.get(s) not in (None, nid) for s in held
+            ):
                 self.result.reassign_latency[nid] = t - tf
                 if self.recorder:
-                    self.recorder.event(t, "assign", nid,
-                                        f"sectors {sorted(held)} of drone {nid} re-assigned "
-                                        f"after {t - tf:.1f}s",
-                                        "info")
+                    self.recorder.event(
+                        t,
+                        "assign",
+                        nid,
+                        f"sectors {sorted(held)} of drone {nid} re-assigned after {t - tf:.1f}s",
+                        "info",
+                    )
         if self.recorder:
             self.recorder.capture(t, self)
 
@@ -393,8 +433,10 @@ class SwarmSim:
                 if true > scn.ranging_range_m:
                     continue
                 pos, sigma = self.claimed(b, t)
-                self.nodes[a].bus.publish(SENSOR_PEER_RANGE, PeerRange(
-                    t, a, b, true + g(0, scn.ranging_sigma_m), scn.ranging_sigma_m, pos, sigma))
+                self.nodes[a].bus.publish(
+                    SENSOR_PEER_RANGE,
+                    PeerRange(t, a, b, true + g(0, scn.ranging_sigma_m), scn.ranging_sigma_m, pos, sigma),
+                )
 
     def _software_hook(self, node):
         broken = {c.version for c in self.scn.campaigns if c.broken}
@@ -403,6 +445,7 @@ class SwarmSim:
             if version in broken and node.runtime.handles:  # the new build crashes an extension
                 h = next(iter(node.runtime.handles.values()))
                 node.runtime._fail(h, f"crash in build {version}")
+
         return hook
 
     def _campaign_step(self, t: float) -> None:
@@ -411,10 +454,11 @@ class SwarmSim:
 
         from swarmnet.backbone.comms.security import release_keypair, sign_release
         from swarmnet.contracts import release_manifest
+
         while self._pending_campaigns and self._pending_campaigns[0].at <= t:
             spec = self._pending_campaigns.pop(0)
             seed = hashlib.sha256(spec.version.encode()).digest()
-            image = (seed * (spec.size_kb * 1024 // len(seed) + 1))[:spec.size_kb * 1024]
+            image = (seed * (spec.size_kb * 1024 // len(seed) + 1))[: spec.size_kb * 1024]
             cid = len(self.ground.fleet_manager.campaigns) + 1
             manifest = release_manifest(cid, spec.version, len(image), hashlib.sha256(image).hexdigest())
             key = release_keypair(None)[0] if spec.tamper == "signature" else self.release_key[0]
@@ -428,7 +472,7 @@ class SwarmSim:
                 self.recorder.event(t, "operator", 0, msg, "warning")
         log = self.ground.fleet_manager.log
         if self.recorder:
-            for tt, msg, sev in log[self._fleet_log_seen:]:
+            for tt, msg, sev in log[self._fleet_log_seen :]:
                 self.recorder.event(tt, "fleet", 0, msg, sev)
         self._fleet_log_seen = len(log)
 
@@ -457,9 +501,18 @@ class SwarmSim:
             self._next_accuse[liar.node] = t + 5.0
             node = self.nodes[liar.node]
             if node.pose is not None:
-                node.bus.publish(EXT_DETECTIONS, Detection(
-                    t, liar.node, "peer_integrity_observer", "swarm.peer_suspect", 1.0, sensor_pose=node.pose,
-                    attributes={"suspect": liar.accuse, "z": 9.0, "residual_m": 50.0, "samples": 10}))
+                node.bus.publish(
+                    EXT_DETECTIONS,
+                    Detection(
+                        t,
+                        liar.node,
+                        "peer_integrity_observer",
+                        "swarm.peer_suspect",
+                        1.0,
+                        sensor_pose=node.pose,
+                        attributes={"suspect": liar.accuse, "z": 9.0, "residual_m": 50.0, "samples": 10},
+                    ),
+                )
 
     def _operator_step(self, t: float) -> None:
         """Scripted operator actions and (optional) automatic approval of task requests."""
@@ -471,21 +524,34 @@ class SwarmSim:
                 if o.command == "hold":
                     self._holds[o.target] = (t, self.truth[o.target].pos)
             if self.recorder:
-                self.recorder.event(t, "operator", o.target,
-                                    f"{o.operator} ({o.role}): {o.command} D{o.target}"
-                                    + ("" if c else " - REFUSED"), "info" if c else "warning")
+                self.recorder.event(
+                    t,
+                    "operator",
+                    o.target,
+                    f"{o.operator} ({o.role}): {o.command} D{o.target}" + ("" if c else " - REFUSED"),
+                    "info" if c else "warning",
+                )
         delay = self.scn.auto_approve_tasks_after_s
         if delay is None:
             return
         for task in self.ground.tasks:
             if task.status == "pending" and t - task.request.stamp >= delay:
                 r = task.request
-                c = self.ground.approve(task.task_id, operator="auto-approve", role="operator",
-                                        radius_m=float(r.details.get("radius_m", 300.0)))
+                c = self.ground.approve(
+                    task.task_id,
+                    operator="auto-approve",
+                    role="operator",
+                    radius_m=float(r.details.get("radius_m", 300.0)),
+                )
                 if c and self.recorder:
-                    self.recorder.event(t, "operator", c.target,
-                                        f"task #{task.task_id} approved: D{c.target} investigates "
-                                        f"({r.details.get('reason', r.capability)})", "info")
+                    self.recorder.event(
+                        t,
+                        "operator",
+                        c.target,
+                        f"task #{task.task_id} approved: D{c.target} investigates "
+                        f"({r.details.get('reason', r.capability)})",
+                        "info",
+                    )
 
     @property
     def ground_pos(self) -> Vec3:
@@ -497,8 +563,9 @@ class SwarmSim:
             self.step()
         r = self.result
         r.estimates = self.ground.current_estimates(self.clock.now())
-        for owner, rt in [("ground", self.ground.runtime)] + [(f"drone {i}", n.runtime)
-                                                               for i, n in self.nodes.items()]:
+        for owner, rt in [("ground", self.ground.runtime)] + [
+            (f"drone {i}", n.runtime) for i, n in self.nodes.items()
+        ]:
             for name, st in rt.status().items():
                 if st["state"] == "failed":
                     r.failed_extensions.append(f"{owner}: {name} ({st['error']})")
@@ -545,18 +612,26 @@ def evaluate_swarm(scn: SwarmScenario, r: SwarmResult) -> list[tuple[str, bool, 
 
     if c.jammer_error_m is not None:
         errs = nearest("gnss.jammer", [j.position for j in scn.jammers])
-        out.append(("jammer_error_m", all(e <= c.jammer_error_m for e in errs),
-                    ", ".join(f"{e:.0f}" for e in errs) + f" <= {c.jammer_error_m}"))
+        out.append(
+            (
+                "jammer_error_m",
+                all(e <= c.jammer_error_m for e in errs),
+                ", ".join(f"{e:.0f}" for e in errs) + f" <= {c.jammer_error_m}",
+            )
+        )
     if c.spoof_zone_within_sigma is not None:
         k, details, ok = c.spoof_zone_within_sigma, [], True
         zones = [e for e in r.estimates if e.kind == "gnss.spoof_zone" and e.position and e.sigma]
         # The ground can only estimate what reached it: no protected drone in the zone, or a
         # detection lost together with its drone, means there is honestly nothing to estimate.
         if not r.onsets_delivered:
-            why = ("detected, but the report was lost with the drone" if r.guarded_spoofed
-                   else "no protected drone entered a spoof zone")
+            why = (
+                "detected, but the report was lost with the drone"
+                if r.guarded_spoofed
+                else "no protected drone entered a spoof zone"
+            )
             out.append(("spoof_zone_within_sigma", True, f"nothing delivered ({why})"))
-        for s in (scn.spoofers if r.onsets_delivered else ()):
+        for s in scn.spoofers if r.onsets_delivered else ():
             best = min(zones, key=lambda e: (e.position - s.position).norm_h(), default=None)
             if best is None:
                 ok = False
@@ -569,13 +644,23 @@ def evaluate_swarm(scn: SwarmScenario, r: SwarmResult) -> list[tuple[str, bool, 
             out.append(("spoof_zone_within_sigma", ok, ", ".join(details)))
     if c.track_error_p50_m is not None:
         p50 = statistics.median(r.track_errors) if r.track_errors else math.inf
-        out.append(("track_error_p50_m", p50 <= c.track_error_p50_m,
-                    f"{p50:.0f} <= {c.track_error_p50_m} ({len(r.track_errors)} updates)"))
+        out.append(
+            (
+                "track_error_p50_m",
+                p50 <= c.track_error_p50_m,
+                f"{p50:.0f} <= {c.track_error_p50_m} ({len(r.track_errors)} updates)",
+            )
+        )
     if c.track_precision_min is not None:
         e = r.track_errors
         prec = sum(x <= 60 for x in e) / len(e) if e else 0.0
-        out.append(("track_precision_min", prec >= c.track_precision_min,
-                    f"{prec:.0%} >= {c.track_precision_min:.0%} of {len(e)} track updates within 60 m"))
+        out.append(
+            (
+                "track_precision_min",
+                prec >= c.track_precision_min,
+                f"{prec:.0%} >= {c.track_precision_min:.0%} of {len(e)} track updates within 60 m",
+            )
+        )
     if c.min_tracks is not None:
         out.append(("min_tracks", len(r.track_ids) >= c.min_tracks, f"{len(r.track_ids)} >= {c.min_tracks}"))
     if c.max_guarded_error_m is not None:
@@ -584,36 +669,62 @@ def evaluate_swarm(scn: SwarmScenario, r: SwarmResult) -> list[tuple[str, bool, 
     if c.reassign_within_s is not None:
         lats = list(r.reassign_latency.values())
         ok = bool(lats) and all(x is not None and x <= c.reassign_within_s for x in lats)
-        out.append(("reassign_within_s", ok, ", ".join("never" if x is None else f"{x:.1f}" for x in lats)
-                    + f" <= {c.reassign_within_s}"))
+        out.append(
+            (
+                "reassign_within_s",
+                ok,
+                ", ".join("never" if x is None else f"{x:.1f}" for x in lats) + f" <= {c.reassign_within_s}",
+            )
+        )
     if c.naive_worse_than_guarded:
-        out.append(("naive_worse_than_guarded", r.naive_max_error() > 3 * r.guarded_max_error(),
-                    f"naive {r.naive_max_error():.0f} m vs guarded {r.guarded_max_error():.0f} m"))
+        out.append(
+            (
+                "naive_worse_than_guarded",
+                r.naive_max_error() > 3 * r.guarded_max_error(),
+                f"naive {r.naive_max_error():.0f} m vs guarded {r.guarded_max_error():.0f} m",
+            )
+        )
     if c.attack_contained:
         rej = sum(r.security_rejected.values())
-        out.append(("attack_contained", not r.forged_obeyed and (r.attack_frames == 0 or rej > 0),
-                    f"{r.attack_frames} hostile frames, {rej} rejected, obeyed: {r.forged_obeyed or 'none'}"))
+        out.append(
+            (
+                "attack_contained",
+                not r.forged_obeyed and (r.attack_frames == 0 or rej > 0),
+                f"{r.attack_frames} hostile frames, {rej} rejected, obeyed: {r.forged_obeyed or 'none'}",
+            )
+        )
     if c.attack_effective:
-        out.append(("attack_effective", bool(r.forged_obeyed),
-                    f"{len(r.forged_obeyed)} drone(s) obeyed forged traffic"))
+        out.append(
+            (
+                "attack_effective",
+                bool(r.forged_obeyed),
+                f"{len(r.forged_obeyed)} drone(s) obeyed forged traffic",
+            )
+        )
     if c.task_investigated:
         done = [t for t in r.tasks if t.status == "approved" and t.assigned_to is not None]
-        out.append(("task_investigated", bool(done),
-                    f"{len(done)} approved / {len(r.tasks)} requested"))
+        out.append(("task_investigated", bool(done), f"{len(done)} approved / {len(r.tasks)} requested"))
     if c.captured_contained:
         ok, details = bool(r.captured), []
         for rep in r.captured:
-            good = (rep["revoked_at"] is not None and rep["exposure_s"] != math.inf
-                    and rep["read_after"] == 0 and rep["accepted_after"] == 0)
+            good = (
+                rep["revoked_at"] is not None
+                and rep["exposure_s"] != math.inf
+                and rep["read_after"] == 0
+                and rep["accepted_after"] == 0
+            )
             ok &= good
             if rep["revoked_at"] is None:
                 when = "never revoked"
             else:
-                when = (f"revoked at {rep['revoked_at']:.0f}s, all members knew within "
-                        f"{rep['exposure_s']:.0f}s")
-            details.append(f"D{rep['node']} {when}: before that it read {rep['read_before']} frames and got "
-                           f"{rep['accepted']} heartbeats accepted; after: read {rep['read_after']}, "
-                           f"{rep['accepted_after']} members still accepting")
+                when = (
+                    f"revoked at {rep['revoked_at']:.0f}s, all members knew within {rep['exposure_s']:.0f}s"
+                )
+            details.append(
+                f"D{rep['node']} {when}: before that it read {rep['read_before']} frames and got "
+                f"{rep['accepted']} heartbeats accepted; after: read {rep['read_after']}, "
+                f"{rep['accepted_after']} members still accepting"
+            )
         out.append(("captured_contained", ok, "; ".join(details) or "no captured-drone attacker"))
     liars = {x.node: x.start for x in scn.liars}
     if c.liar_flagged_within_s is not None:
@@ -626,19 +737,32 @@ def evaluate_swarm(scn: SwarmScenario, r: SwarmResult) -> list[tuple[str, bool, 
         out.append(("honest_never_flagged", not wrong, f"wrongly convicted: {wrong or 'none'}"))
     if c.liar_quarantined:
         missing = sorted(set(liars) - r.declared_lost)
-        out.append(("liar_quarantined", bool(liars) and not missing,
-                    f"declared lost: {sorted(r.declared_lost)}; not quarantined: {missing or 'none'}"))
+        out.append(
+            (
+                "liar_quarantined",
+                bool(liars) and not missing,
+                f"declared lost: {sorted(r.declared_lost)}; not quarantined: {missing or 'none'}",
+            )
+        )
     if c.rf_emitters_identified or c.rf_locate_within_sigma is not None or c.rf_locate_error_m is not None:
         t_end = scn.duration
         truths = [e for e in scn.emitters if e.start <= t_end - 30 and e.end > t_end]
         ests = [e for e in r.estimates if e.kind == "rf.emitter" and e.position is not None]
-        nearest = [min(range(len(truths)), key=lambda i: (truths[i].position - e.position).norm_h())
-                   for e in ests] if truths else []
+        nearest = (
+            [min(range(len(truths)), key=lambda i: (truths[i].position - e.position).norm_h()) for e in ests]
+            if truths
+            else []
+        )
         if c.rf_emitters_identified:
             one_to_one = sorted(nearest) == list(range(len(truths)))
-            out.append(("rf_emitters_identified", one_to_one,
-                        f"{len(ests)} identities for {len(truths)} active emitters"
-                        + ("" if one_to_one else f" (matched to {sorted(nearest)})")))
+            out.append(
+                (
+                    "rf_emitters_identified",
+                    one_to_one,
+                    f"{len(ests)} identities for {len(truths)} active emitters"
+                    + ("" if one_to_one else f" (matched to {sorted(nearest)})"),
+                )
+            )
         pairs = zip(ests, nearest, strict=True)
         errs = [((truths[i].position - e.position).norm_h(), e.sigma.x) for e, i in pairs]
         if c.rf_locate_within_sigma is not None:
@@ -648,8 +772,14 @@ def evaluate_swarm(scn: SwarmScenario, r: SwarmResult) -> list[tuple[str, bool, 
             out.append(("rf_locate_within_sigma", ok, txt))
         if c.rf_locate_error_m is not None:
             ok = bool(errs) and all(err <= c.rf_locate_error_m for err, _ in errs)
-            out.append(("rf_locate_error_m", ok, ", ".join(f"{err:.0f}" for err, _ in errs)
-                        + f" <= {c.rf_locate_error_m}"))
+            out.append(
+                (
+                    "rf_locate_error_m",
+                    ok,
+                    ", ".join(f"{err:.0f}" for err, _ in errs) + f" <= {c.rf_locate_error_m}",
+                )
+            )
+
     def campaign(version):
         return next((x for x in r.campaigns if x.version == version), None)
 
@@ -657,43 +787,74 @@ def evaluate_swarm(scn: SwarmScenario, r: SwarmResult) -> list[tuple[str, bool, 
         v, camp = c.update_rolled_out, campaign(c.update_rolled_out)
         live = {n: sv for n, sv in r.software.items() if n not in r.declared_lost}
         ok = bool(live) and all(sv == v for sv in live.values()) and camp is not None and camp.stage == "done"
-        out.append(("update_rolled_out", ok, f"campaign {camp.stage if camp else 'missing'}; running: "
-                    + ", ".join(f"D{n} {sv}" for n, sv in sorted(live.items()))))
+        out.append(
+            (
+                "update_rolled_out",
+                ok,
+                f"campaign {camp.stage if camp else 'missing'}; running: "
+                + ", ".join(f"D{n} {sv}" for n, sv in sorted(live.items())),
+            )
+        )
     if c.update_halted:
         v, camp = c.update_halted, campaign(c.update_halted)
         tried = sorted(n for n, st in (camp.states.items() if camp else ()) if st.state == "rolled_back")
-        ok = (camp is not None and camp.stage == "halted" and v not in r.software.values()
-              and len(tried) <= 1)
+        ok = camp is not None and camp.stage == "halted" and v not in r.software.values() and len(tried) <= 1
         stage, detail = (camp.stage, camp.detail) if camp else ("missing", "")
         running = sorted(n for n, sv in r.software.items() if sv == v) or "none"
-        out.append(("update_halted", ok, f"campaign {stage} ({detail}); rolled back on {tried or 'none'}; "
-                    f"running {v} on {running}"))
+        out.append(
+            (
+                "update_halted",
+                ok,
+                f"campaign {stage} ({detail}); rolled back on {tried or 'none'}; running {v} on {running}",
+            )
+        )
     if c.update_rejected:
         v, camp = c.update_rejected, campaign(c.update_rejected)
         states = {n: st.state for n, st in camp.states.items()} if camp else {}
-        ok = (camp is not None and camp.stage == "halted" and bool(states)
-              and all(s == "rejected" for s in states.values()) and v not in r.software.values())
+        ok = (
+            camp is not None
+            and camp.stage == "halted"
+            and bool(states)
+            and all(s == "rejected" for s in states.values())
+            and v not in r.software.values()
+        )
         why = sorted({st.detail for st in camp.states.values()}) if camp else []
         txt = f"{len(states)} drones: {sorted(set(states.values()))} ({'; '.join(why)})"
         out.append(("update_rejected", ok, txt))
     if c.maintenance_flagged is not None:
         want = set(c.maintenance_flagged)
-        out.append(("maintenance_flagged", r.maintenance_due == want,
-                    f"flagged {sorted(r.maintenance_due)}, expected {sorted(want)}"))
+        out.append(
+            (
+                "maintenance_flagged",
+                r.maintenance_due == want,
+                f"flagged {sorted(r.maintenance_due)}, expected {sorted(want)}",
+            )
+        )
     out.append(("extensions_healthy", not r.failed_extensions, "; ".join(r.failed_extensions) or "all ok"))
     if c.min_coverage is not None:
-        out.append(("min_coverage", r.coverage >= c.min_coverage,
-                    f"{r.coverage:.0%} >= {c.min_coverage:.0%}"))
+        out.append(
+            ("min_coverage", r.coverage >= c.min_coverage, f"{r.coverage:.0%} >= {c.min_coverage:.0%}")
+        )
     if c.max_stall_s is not None:
         worst = max(r.stall_s.values(), default=0.0)
         margins = ", ".join(f"D{n} x{m:.2f}" for n, m in sorted(r.min_margin.items()))
-        out.append(("max_stall_s", worst <= c.max_stall_s,
-                    f"{worst:.1f} s <= {c.max_stall_s} "
-                    f"(lowest airspeed / stall speed: {margins or 'no winged drones'})"))
+        out.append(
+            (
+                "max_stall_s",
+                worst <= c.max_stall_s,
+                f"{worst:.1f} s <= {c.max_stall_s} "
+                f"(lowest airspeed / stall speed: {margins or 'no winged drones'})",
+            )
+        )
     if c.hold_within_m is not None:
         worst = max(r.hold_dev.values(), default=math.inf)
-        out.append(("hold_within_m", worst <= c.hold_within_m,
-                    ", ".join(f"D{n} {d:.0f} m" for n, d in sorted(r.hold_dev.items()))
-                    + f" <= {c.hold_within_m}"
-                    if r.hold_dev else "no settled hold"))
+        out.append(
+            (
+                "hold_within_m",
+                worst <= c.hold_within_m,
+                ", ".join(f"D{n} {d:.0f} m" for n, d in sorted(r.hold_dev.items())) + f" <= {c.hold_within_m}"
+                if r.hold_dev
+                else "no settled hold",
+            )
+        )
     return out

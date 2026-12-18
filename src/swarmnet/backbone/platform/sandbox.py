@@ -109,10 +109,18 @@ def _read(fd: int, deadline: float | None = None) -> dict:
 
 
 def _manifest_to_json(m: Manifest) -> dict:
-    return {"name": m.name, "version": m.version, "contract": m.contract, "description": m.description,
-            "consumes": [t.name for t in m.consumes], "produces": [t.name for t in m.produces],
-            "requires_sensors": list(m.requires_sensors), "capabilities": list(m.capabilities),
-            "max_cpu_fraction": m.max_cpu_fraction, "config_schema": m.config_schema}
+    return {
+        "name": m.name,
+        "version": m.version,
+        "contract": m.contract,
+        "description": m.description,
+        "consumes": [t.name for t in m.consumes],
+        "produces": [t.name for t in m.produces],
+        "requires_sensors": list(m.requires_sensors),
+        "capabilities": list(m.capabilities),
+        "max_cpu_fraction": m.max_cpu_fraction,
+        "config_schema": m.config_schema,
+    }
 
 
 def _manifest_from_json(d: dict) -> Manifest:
@@ -122,9 +130,18 @@ def _manifest_from_json(d: dict) -> Manifest:
             raise SandboxError(f"manifest names unknown topics {unknown}")
         return tuple(_TOPICS[n] for n in names)
 
-    return Manifest(d["name"], d["version"], d["contract"], d.get("description", ""),
-                    topics(d["consumes"]), topics(d["produces"]), tuple(d["requires_sensors"]),
-                    tuple(d["capabilities"]), float(d["max_cpu_fraction"]), dict(d["config_schema"]))
+    return Manifest(
+        d["name"],
+        d["version"],
+        d["contract"],
+        d.get("description", ""),
+        topics(d["consumes"]),
+        topics(d["produces"]),
+        tuple(d["requires_sensors"]),
+        tuple(d["capabilities"]),
+        float(d["max_cpu_fraction"]),
+        dict(d["config_schema"]),
+    )
 
 
 def _spec_string(spec: Any) -> str:
@@ -138,22 +155,34 @@ def _cap_memory(limit_bytes: int) -> None:
     Either way an allocation past the cap fails, which Python reports as MemoryError."""
     if os.name != "nt":
         import resource
+
         resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
         return
     import ctypes
     from ctypes import wintypes
 
     class Basic(ctypes.Structure):
-        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                    ("SchedulingClass", wintypes.DWORD)]
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
 
     class Extended(ctypes.Structure):
-        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_uint64 * 6),
-                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+        _fields_ = [
+            ("BasicLimitInformation", Basic),
+            ("IoInfo", ctypes.c_uint64 * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
 
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateJobObjectW.restype = wintypes.HANDLE
@@ -166,8 +195,11 @@ def _cap_memory(limit_bytes: int) -> None:
     info.BasicLimitInformation.LimitFlags = 0x100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
     info.ProcessMemoryLimit = limit_bytes
     extended = 9  # JobObjectExtendedLimitInformation
-    if not (job and k32.SetInformationJobObject(job, extended, ctypes.byref(info), ctypes.sizeof(info))
-            and k32.AssignProcessToJobObject(job, k32.GetCurrentProcess())):
+    if not (
+        job
+        and k32.SetInformationJobObject(job, extended, ctypes.byref(info), ctypes.sizeof(info))
+        and k32.AssignProcessToJobObject(job, k32.GetCurrentProcess())
+    ):
         raise OSError(ctypes.get_last_error(), "could not set a memory limit")
 
 
@@ -221,8 +253,13 @@ class IsolatedExtension(Extension):
     # traffic
     def _deliver(self, topic_name: str, msg: Any) -> None:
         topic = _TOPICS[topic_name]
-        self._call({"op": "msg", "topic": topic_name,
-                    "msg": codec.encode(topic, msg, max_bytes=MAX_MESSAGE).decode()})
+        self._call(
+            {
+                "op": "msg",
+                "topic": topic_name,
+                "msg": codec.encode(topic, msg, max_bytes=MAX_MESSAGE).decode(),
+            }
+        )
 
     def _call(self, req: dict) -> dict:
         if self._proc.poll() is not None:
@@ -256,18 +293,36 @@ class IsolatedExtension(Extension):
         return reply
 
 
-def spawn(spec: Any, call_timeout_s: float = 2.0, memory_mb: int | None = 1024,
-          startup_timeout_s: float = 30.0) -> IsolatedExtension:
+def spawn(
+    spec: Any, call_timeout_s: float = 2.0, memory_mb: int | None = 1024, startup_timeout_s: float = 30.0
+) -> IsolatedExtension:
     """Start a child process for ``spec`` and return a proxy class instance with its manifest."""
-    keep = {"PATH", "PYTHONPATH", "HOME", "LANG", "VIRTUAL_ENV",
-            # Windows: Python cannot start without SYSTEMROOT (no random source); the rest are where
-            # its standard library looks for the user's and temporary folders
-            "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"}
+    keep = {
+        "PATH",
+        "PYTHONPATH",
+        "HOME",
+        "LANG",
+        "VIRTUAL_ENV",
+        # Windows: Python cannot start without SYSTEMROOT (no random source); the rest are where
+        # its standard library looks for the user's and temporary folders
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+    }
     env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     src_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     env["PYTHONPATH"] = os.pathsep.join(p for p in (src_root, env.get("PYTHONPATH", "")) if p)
-    proc = subprocess.Popen([sys.executable, "-m", "swarmnet.backbone.platform.sandbox"],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "swarmnet.backbone.platform.sandbox"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env=env,
+    )
     _write(proc.stdin, {"op": "load", "spec": _spec_string(spec), "memory_mb": memory_mb})
     try:
         reply = _read(proc.stdout.fileno(), time.monotonic() + startup_timeout_s)
@@ -334,6 +389,7 @@ def _child_main() -> int:
     fd_in = sys.stdin.fileno()
     if os.name == "nt":  # the protocol is binary: no newline translation on the pipes
         import msvcrt
+
         msvcrt.setmode(fd_in, os.O_BINARY)
         msvcrt.setmode(proto_out.fileno(), os.O_BINARY)
     logging.basicConfig(level=logging.WARNING, format="[ext %(name)s] %(levelname)s %(message)s")

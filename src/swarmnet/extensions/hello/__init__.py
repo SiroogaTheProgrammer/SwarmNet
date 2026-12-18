@@ -57,10 +57,26 @@ class HelloExtension(Extension):
         assert ctx is not None
         if ev.node_id != ctx.node_id or ev.confidence < ctx.config["min_confidence"]:
             return
-        ctx.publish(EXT_ALERTS, Alert(
-            ev.stamp, ctx.node_id, self.manifest.name, _SEVERITY[ev.anomaly],
-            f"{ev.source}: {ev.anomaly.value} (stat {ev.test_statistic:.1f}, conf {ev.confidence:.2f})"))
+        ctx.publish(
+            EXT_ALERTS,
+            Alert(
+                ev.stamp,
+                ctx.node_id,
+                self.manifest.name,
+                _SEVERITY[ev.anomaly],
+                f"{ev.source}: {ev.anomaly.value} (stat {ev.test_statistic:.1f}, conf {ev.confidence:.2f})",
+            ),
+        )
         if ev.anomaly in (Anomaly.SPOOFING_SUSPECTED, Anomaly.JAMMING_SUSPECTED):
-            ctx.publish(EXT_DETECTIONS, Detection(
-                ev.stamp, ctx.node_id, self.manifest.name, "gnss.interference", ev.confidence,
-                position=ev.pose_at_event, sensor_pose=self._last_pose))
+            ctx.publish(
+                EXT_DETECTIONS,
+                Detection(
+                    ev.stamp,
+                    ctx.node_id,
+                    self.manifest.name,
+                    "gnss.interference",
+                    ev.confidence,
+                    position=ev.pose_at_event,
+                    sensor_pose=self._last_pose,
+                ),
+            )

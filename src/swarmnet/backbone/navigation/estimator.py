@@ -95,14 +95,14 @@ class Axis:
 
     def __init__(self, p: float, sigma_p: float, sigma_v: float) -> None:
         self.p, self.v = p, 0.0
-        self.pp, self.pv, self.vv = sigma_p ** 2, 0.0, sigma_v ** 2
+        self.pp, self.pv, self.vv = sigma_p**2, 0.0, sigma_v**2
 
     def predict(self, a: float, dt: float, q: float) -> None:
         self.p += self.v * dt + 0.5 * a * dt * dt
         self.v += a * dt
         # P = F P F' + Q, F = [[1, dt], [0, 1]], Q = q [[dt^4/4, dt^3/2], [dt^3/2, dt^2]]
-        pp = self.pp + 2 * dt * self.pv + dt * dt * self.vv + q * dt ** 4 / 4
-        pv = self.pv + dt * self.vv + q * dt ** 3 / 2
+        pp = self.pp + 2 * dt * self.pv + dt * dt * self.vv + q * dt**4 / 4
+        pv = self.pv + dt * self.vv + q * dt**3 / 2
         vv = self.vv + q * dt * dt
         self.pp, self.pv, self.vv = pp, pv, vv
 
@@ -180,7 +180,7 @@ class NavigationEstimator:
         if self._last_imu_t is not None:
             dt = m.stamp - self._last_imu_t
             if 0 < dt < 1.0:
-                q = self.cfg.accel_noise ** 2 + m.sigma ** 2
+                q = self.cfg.accel_noise**2 + m.sigma**2
                 for axis, a in zip(self.axes, (m.accel.x, m.accel.y, m.accel.z), strict=True):
                     axis.predict(a, dt, q)
         self._last_imu_t = m.stamp
@@ -197,7 +197,7 @@ class NavigationEstimator:
                 axis.update_v(v, white + corr * (self.cfg.vio_scale_sigma * v) ** 2)
         else:
             for axis, d in zip(self.axes, deltas, strict=True):
-                axis.odometry(d, m.dt, m.sigma ** 2)
+                axis.odometry(d, m.dt, m.sigma**2)
         self._check_timeout(m.stamp)
         self.bus.publish(NAV_POSE, self.pose(m.stamp))
 
@@ -214,13 +214,17 @@ class NavigationEstimator:
     def _on_mapmatch(self, m: MapMatchFix) -> None:
         self._last_mm_t = m.stamp
         fix = self._last_fix
-        if (self.cfg.use_integrity_monitor and fix is not None and self._gnss_available
-                and m.stamp - fix.stamp <= self.cfg.crosscheck_max_age_s):
+        if (
+            self.cfg.use_integrity_monitor
+            and fix is not None
+            and self._gnss_available
+            and m.stamp - fix.stamp <= self.cfg.crosscheck_max_age_s
+        ):
             v = self.monitor.crosscheck(m.stamp, fix.position, fix.sigma_h, m.position, m.sigma)
             self._report(m.stamp, v)
         var = self.var
         innov = math.hypot(m.position.x - self.pos.x, m.position.y - self.pos.y)
-        if innov > self.cfg.mapmatch_gate * math.sqrt(m.sigma ** 2 + max(var.x, var.y, 0.0)):
+        if innov > self.cfg.mapmatch_gate * math.sqrt(m.sigma**2 + max(var.x, var.y, 0.0)):
             self._mm_refused_run += 1
             self.mapmatch_refused += 1
             if self._mm_refused_run < self.cfg.mapmatch_recover_after:
@@ -234,8 +238,11 @@ class NavigationEstimator:
         cfg = self.cfg
         var = self.var
         own_sigma = math.sqrt(max(var.x, var.y, 0.0))
-        if (not cfg.use_peer_ranging or own_sigma < cfg.peer_min_sigma_m
-                or m.peer_sigma > cfg.peer_sigma_ratio * own_sigma):
+        if (
+            not cfg.use_peer_ranging
+            or own_sigma < cfg.peer_min_sigma_m
+            or m.peer_sigma > cfg.peer_sigma_ratio * own_sigma
+        ):
             return
         pos = self.pos
         d = Vec3(pos.x - m.peer_position.x, pos.y - m.peer_position.y, pos.z - m.peer_position.z)
@@ -243,7 +250,7 @@ class NavigationEstimator:
         if pred < 1.0:
             return
         u = (d.x / pred, d.y / pred)
-        s = u[0] ** 2 * var.x + u[1] ** 2 * var.y + m.sigma ** 2 + m.peer_sigma ** 2
+        s = u[0] ** 2 * var.x + u[1] ** 2 * var.y + m.sigma**2 + m.peer_sigma**2
         y = m.range_m - pred
         if abs(y) > cfg.peer_gate * math.sqrt(s):
             self.peer_ranges_refused += 1  # inconsistent: a lying or spoofed peer, or a bad estimate
@@ -257,16 +264,22 @@ class NavigationEstimator:
             kp, kv = axis.pp * uk / s, axis.pv * uk / s
             axis.p += kp * y
             axis.v += kv * y
-            axis.pp, axis.pv, axis.vv = axis.pp - kp * uk * axis.pp + c, axis.pv - kp * uk * axis.pv, \
-                axis.vv - kv * uk * axis.pv
+            axis.pp, axis.pv, axis.vv = (
+                axis.pp - kp * uk * axis.pp + c,
+                axis.pv - kp * uk * axis.pv,
+                axis.vv - kv * uk * axis.pv,
+            )
         self.peer_ranges_used += 1
         self._last_peer_t = m.stamp
 
     def _report(self, t: float, v: Verdict) -> None:
         if v.anomaly is None:
             return
-        confidence = 1.0 if v.anomaly is Anomaly.SOURCE_RESTORED else min(
-            1.0, 0.5 * v.statistic / self.cfg.integrity.drift_threshold)
+        confidence = (
+            1.0
+            if v.anomaly is Anomaly.SOURCE_RESTORED
+            else min(1.0, 0.5 * v.statistic / self.cfg.integrity.drift_threshold)
+        )
         self._event(t, v.anomaly, confidence, v.statistic)
 
     # ------------------------------------------------------------------ filter
@@ -285,8 +298,12 @@ class NavigationEstimator:
             self.monitor.mark_lost(t)
             if was_trusted or not self.cfg.use_integrity_monitor:
                 jam = self._last_cn0 < self.cfg.jamming_cn0_dbhz
-                self._event(t, Anomaly.JAMMING_SUSPECTED if jam else Anomaly.SOURCE_LOST,
-                            0.7 if jam else 0.5, t - self._last_gnss_t)
+                self._event(
+                    t,
+                    Anomaly.JAMMING_SUSPECTED if jam else Anomaly.SOURCE_LOST,
+                    0.7 if jam else 0.5,
+                    t - self._last_gnss_t,
+                )
 
     # ------------------------------------------------------------------ outputs
     def pose(self, t: float) -> PoseEstimate:
@@ -309,5 +326,6 @@ class NavigationEstimator:
         return PoseEstimate(t, self.node_id, self.pos, self.vel, sigma, level, tuple(sources))
 
     def _event(self, t: float, anomaly: Anomaly, confidence: float, stat: float) -> None:
-        self.bus.publish(NAV_INTEGRITY, NavIntegrityEvent(
-            t, self.node_id, "gnss", anomaly, confidence, stat, self.pos))
+        self.bus.publish(
+            NAV_INTEGRITY, NavIntegrityEvent(t, self.node_id, "gnss", anomaly, confidence, stat, self.pos)
+        )

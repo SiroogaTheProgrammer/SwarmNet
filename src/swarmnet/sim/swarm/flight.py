@@ -74,9 +74,16 @@ class Multirotor:
     stall_time = 0.0  # a multirotor cannot stall; winged airframes count it
     min_margin = math.inf
 
-    def __init__(self, node_id: int, start: Vec3, params: FlightParams | None = None,
-                 wind: Vec3 | None = None, gust_sigma: float = 0.0, gust_tau: float = 5.0,
-                 seed: int = 0) -> None:
+    def __init__(
+        self,
+        node_id: int,
+        start: Vec3,
+        params: FlightParams | None = None,
+        wind: Vec3 | None = None,
+        gust_sigma: float = 0.0,
+        gust_tau: float = 5.0,
+        seed: int = 0,
+    ) -> None:
         self.node_id = node_id
         self.p = params or FlightParams()
         self.pos = start

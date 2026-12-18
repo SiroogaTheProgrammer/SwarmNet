@@ -65,17 +65,31 @@ class Bird:
         r = max(d.norm(), 1.0)
         s = abs(math.sin(2 * math.pi * self.wing_hz * t + self.phase0))
         area = 0.3 + 0.7 * s  # wings spread vs folded
-        return Appearance(math.atan2(d.y, d.x), math.atan2(d.z, max(1.0, d.norm_h())), r,
-                          self.span * math.sqrt(area) / (r * ifov), 1.0 + 2.2 * s, 0.15 * math.sin(t),
-                          self.contrast)
+        return Appearance(
+            math.atan2(d.y, d.x),
+            math.atan2(d.z, max(1.0, d.norm_h())),
+            r,
+            self.span * math.sqrt(area) / (r * ifov),
+            1.0 + 2.2 * s,
+            0.15 * math.sin(t),
+            self.contrast,
+        )
 
 
-def drone_appearance(pos: Vec3, sensor: Vec3, ifov: float, aspect: float = 1.1, angle: float = 0.3,
-                     contrast: float = 0.25) -> Appearance:
+def drone_appearance(
+    pos: Vec3, sensor: Vec3, ifov: float, aspect: float = 1.1, angle: float = 0.3, contrast: float = 0.25
+) -> Appearance:
     d = pos - sensor
     r = max(d.norm(), 1.0)
-    return Appearance(math.atan2(d.y, d.x), math.atan2(d.z, max(1.0, d.norm_h())), r,
-                      DRONE_SPAN_M / (r * ifov), aspect, angle, contrast)
+    return Appearance(
+        math.atan2(d.y, d.x),
+        math.atan2(d.z, max(1.0, d.norm_h())),
+        r,
+        DRONE_SPAN_M / (r * ifov),
+        aspect,
+        angle,
+        contrast,
+    )
 
 
 class BirdField:
@@ -92,15 +106,25 @@ class BirdField:
             c = near[rng.randrange(len(near))]
             a, r = rng.uniform(-math.pi, math.pi), rng.uniform(40, 400)
             pos = Vec3(c.x + r * math.cos(a), c.y + r * math.sin(a), c.z + rng.uniform(-15, 25))
-            self.birds.append(Bird(pos,
-                                   rng.uniform(-math.pi, math.pi), rng.uniform(6, 14), rng.uniform(0.3, 1.0),
-                                   rng.uniform(0.15, 0.3), rng.uniform(3, 8), rng.uniform(0, 6.28),
-                                   rng.uniform(10, 60)))
+            self.birds.append(
+                Bird(
+                    pos,
+                    rng.uniform(-math.pi, math.pi),
+                    rng.uniform(6, 14),
+                    rng.uniform(0.3, 1.0),
+                    rng.uniform(0.15, 0.3),
+                    rng.uniform(3, 8),
+                    rng.uniform(0, 6.28),
+                    rng.uniform(10, 60),
+                )
+            )
         for b in self.birds:
             b.heading += rng.gauss(0, math.radians(25) * math.sqrt(dt))  # erratic flight
-            b.pos = Vec3(b.pos.x + b.speed * math.cos(b.heading) * dt,
-                         b.pos.y + b.speed * math.sin(b.heading) * dt,
-                         b.pos.z + rng.gauss(0, 0.5) * math.sqrt(dt))
+            b.pos = Vec3(
+                b.pos.x + b.speed * math.cos(b.heading) * dt,
+                b.pos.y + b.speed * math.sin(b.heading) * dt,
+                b.pos.z + rng.gauss(0, 0.5) * math.sqrt(dt),
+            )
             b.life -= dt
         self.birds = [b for b in self.birds if b.life > 0]
 
@@ -119,13 +143,13 @@ def render_chip(rng: random.Random, a: Appearance | None, n: int = 15) -> tuple[
     sky = rng.uniform(0.55, 0.85)
     grad = rng.uniform(-0.01, 0.01)
     off = rng.randrange(len(_NOISE_BANK) - n * n)
-    noise = _NOISE_BANK[off:off + n * n]
+    noise = _NOISE_BANK[off : off + n * n]
     if a is None or a.contrast <= 0:
         return tuple(tuple(sky + grad * r + noise[r * n + c] for c in range(n)) for r in range(n))
     maj, mnr = a.size_px * math.sqrt(a.aspect), a.size_px / math.sqrt(a.aspect)
     inv_major = 2.355 / math.hypot(maj, PSF_FWHM_PX)
     inv_minor = 2.355 / math.hypot(mnr, PSF_FWHM_PX)
-    amp = a.contrast * (a.size_px ** 2) / (a.size_px ** 2 + PSF_FWHM_PX ** 2)
+    amp = a.contrast * (a.size_px**2) / (a.size_px**2 + PSF_FWHM_PX**2)
     ca, sa = math.cos(a.angle), math.sin(a.angle)
     exp = math.exp
     rows = []
@@ -143,8 +167,13 @@ def render_chip(rng: random.Random, a: Appearance | None, n: int = 15) -> tuple[
 class SkyRing:
     """360-degree ring of sky cameras: world-aligned 8-bit frames (numpy)."""
 
-    def __init__(self, seed: int, ifov: float = 0.0005, el_min: float = math.radians(-1.0),
-                 el_max: float = math.radians(5.0)) -> None:
+    def __init__(
+        self,
+        seed: int,
+        ifov: float = 0.0005,
+        el_min: float = math.radians(-1.0),
+        el_max: float = math.radians(5.0),
+    ) -> None:
         import numpy as np
 
         self.np = np
@@ -173,7 +202,7 @@ class SkyRing:
         np = self.np
         n = self.width * self.height
         off = rng.randrange(len(self._bank) - n)
-        img = self.background + self._bank[off:off + n].reshape(self.height, self.width)
+        img = self.background + self._bank[off : off + n].reshape(self.height, self.width)
         for a in objects:
             self._stamp(img, a, heading_error)
         return (np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8).tobytes()
@@ -188,7 +217,7 @@ class SkyRing:
         maj, mnr = a.size_px * math.sqrt(a.aspect), a.size_px / math.sqrt(a.aspect)
         sig_major = math.hypot(maj, PSF_FWHM_PX) / 2.355
         sig_minor = math.hypot(mnr, PSF_FWHM_PX) / 2.355
-        amp = a.contrast * (a.size_px ** 2) / (a.size_px ** 2 + PSF_FWHM_PX ** 2)
+        amp = a.contrast * (a.size_px**2) / (a.size_px**2 + PSF_FWHM_PX**2)
         half = int(min(20, max(4, math.ceil(3.5 * sig_major))))
         c0, r0 = int(col), int(row)
         cols = np.arange(c0 - half, c0 + half + 1)

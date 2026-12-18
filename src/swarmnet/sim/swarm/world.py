@@ -161,8 +161,9 @@ class DroneSensors:
         self._next_eo += 1.0 / hz
         return True
 
-    def _objects(self, t: float, truth: Vec3, intruders: list[Vec3], birds: list[Bird],
-                 ifov: float) -> list[Appearance]:
+    def _objects(
+        self, t: float, truth: Vec3, intruders: list[Vec3], birds: list[Bird], ifov: float
+    ) -> list[Appearance]:
         out = [drone_appearance(p, truth, ifov) for p in intruders if (p - truth).norm() <= 1500]
         out += [b.appearance(truth, t, ifov) for b in birds if (b.pos - truth).norm() <= 800]
         return out
@@ -181,8 +182,9 @@ class DroneSensors:
             out.append(EoChip(t, rng.uniform(-math.pi, math.pi), 0.0, render_chip(rng, None), self.IFOV))
         return out
 
-    def eo_frame(self, t: float, truth: Vec3, intruders: list[Vec3], birds: list[Bird], ring: SkyRing,
-                 hz: float) -> EoFrame | None:
+    def eo_frame(
+        self, t: float, truth: Vec3, intruders: list[Vec3], birds: list[Bird], ring: SkyRing, hz: float
+    ) -> EoFrame | None:
         """Full 360-degree sky frame; the detector has to find the objects itself."""
         if not self.eo_due(t, hz):
             return None
@@ -204,8 +206,15 @@ class DroneSensors:
             elev = math.atan2(p.z - truth.z, max(1.0, (p - truth).norm_h()))
             out.append(EoContact(t, bearing, elev, 2000.0 / max(r, 1.0), self.rng.uniform(0.6, 0.95)))
         if self.rng.random() < 0.25:  # clutter: birds, glints
-            out.append(EoContact(t, self.rng.uniform(-math.pi, math.pi), self.rng.uniform(-0.2, 0.4),
-                                 self.rng.uniform(1, 6), self.rng.uniform(0.2, 0.65)))
+            out.append(
+                EoContact(
+                    t,
+                    self.rng.uniform(-math.pi, math.pi),
+                    self.rng.uniform(-0.2, 0.4),
+                    self.rng.uniform(1, 6),
+                    self.rng.uniform(0.2, 0.65),
+                )
+            )
         return out
 
 
@@ -235,8 +244,12 @@ class SimRadio:
         self.positions = positions
         ids = sorted(positions)
         r = self.cfg.range_m
-        self.edges = [(a, b) for i, a in enumerate(ids) for b in ids[i + 1:]
-                      if (positions[a] - positions[b]).norm() <= r]
+        self.edges = [
+            (a, b)
+            for i, a in enumerate(ids)
+            for b in ids[i + 1 :]
+            if (positions[a] - positions[b]).norm() <= r
+        ]
         adj: dict[int, list[int]] = {i: [] for i in ids}
         for a, b in self.edges:
             adj[a].append(b)
@@ -312,8 +325,16 @@ class RadioAttacker:
 
     FORGED_ID_BASE = 900_000
 
-    def __init__(self, spec, radio: SimRadio, secure: bool, seed: int, sectors: tuple, clock,
-                 transports: dict | None = None) -> None:
+    def __init__(
+        self,
+        spec,
+        radio: SimRadio,
+        secure: bool,
+        seed: int,
+        sectors: tuple,
+        clock,
+        transports: dict | None = None,
+    ) -> None:
         self.spec, self.radio, self.secure, self.sectors, self.clock = spec, radio, secure, sectors, clock
         self._transports = transports or {}
         self._clone = None  # captured: a copy of the victim's key state
@@ -326,6 +347,7 @@ class RadioAttacker:
         self._sealer = None
         if secure:
             from swarmnet.backbone.comms.security import Keyring, SecureTransport
+
             ring, privs = Keyring.provision([0], seed=None)  # its own keys: not the swarm's
             self._sealer = SecureTransport(radio, 0, privs[0], ring, clock)
         radio.taps.append(self._overhear)
@@ -348,7 +370,8 @@ class RadioAttacker:
         class _Mute:  # the clone never transmits through the mesh API; it injects raw frames
             def bind(self, *_a) -> None: ...
             def send(self, _env) -> None: ...
-            def reachable(self, *_a) -> bool: return False
+            def reachable(self, *_a) -> bool:
+                return False
 
         c = SecureTransport(_Mute(), victim.node_id, victim.key, victim.keyring, self.clock)
         c._aead, c.epoch, c._counter = dict(victim._aead), victim.epoch, victim._counter + 1000
@@ -357,8 +380,11 @@ class RadioAttacker:
 
     def _accepted_total(self) -> int:
         n = self.spec.node
-        return sum(t.stats.accepted_from.get(n, 0) for i, t in self._transports.items()
-                   if i != n and hasattr(t, "stats"))
+        return sum(
+            t.stats.accepted_from.get(n, 0)
+            for i, t in self._transports.items()
+            if i != n and hasattr(t, "stats")
+        )
 
     def _read(self, env: Envelope) -> None:
         """Try to read an overheard frame with the stolen keys; follow rekeys meant for the victim."""
@@ -366,9 +392,10 @@ class RadioAttacker:
         if c is None or not isinstance(frame, (bytes, bytearray)):
             return
         from swarmnet.backbone.comms.security import HEADER, KIND_REKEY, SIG_LEN
+
         if len(frame) < HEADER.size + SIG_LEN + 16:
             return
-        _v, kind, _src, epoch, _n, _ts, nonce = HEADER.unpack(frame[:HEADER.size])
+        _v, kind, _src, epoch, _n, _ts, nonce = HEADER.unpack(frame[: HEADER.size])
         if kind == KIND_REKEY:
             c.open(frame)  # a rotation that still includes the victim hands the attacker the new key
             return
@@ -376,13 +403,14 @@ class RadioAttacker:
         if aead is None:
             return
         try:
-            aead.decrypt(nonce, bytes(frame[HEADER.size:-SIG_LEN]), bytes(frame[:HEADER.size]))
+            aead.decrypt(nonce, bytes(frame[HEADER.size : -SIG_LEN]), bytes(frame[: HEADER.size]))
         except Exception:
             return
         self.read_times.append((self.clock.now(), env.src))
 
     def _forge_heartbeat(self, t: float) -> Envelope | None:
         from swarmnet.contracts import SWARM_HEARTBEAT, Heartbeat
+
         n = self.spec.node
         hb = Heartbeat(t, n, 10_000 + self.sent, 1.0, 0.9, 0.0, (), self.spec.position, True)
         env = Envelope(n, SWARM_HEARTBEAT, hb, t)
@@ -398,22 +426,34 @@ class RadioAttacker:
         n = self.spec.node
         ground = transports.get(0)
         revoked_at = getattr(ground, "revoked_at", {}).get(n)
-        learned = {i: t.revoked_at.get(n, math.inf) for i, t in transports.items()
-                   if i != n and hasattr(t, "revoked_at")}
+        learned = {
+            i: t.revoked_at.get(n, math.inf)
+            for i, t in transports.items()
+            if i != n and hasattr(t, "revoked_at")
+        }
         margin = 1.0  # a member switches key the moment the rekey arrives; frames in flight
         read_after = sum(t >= learned.get(src, math.inf) + margin for t, src in self.read_times)
-        accepted_after = sum(t.stats.last_accepted.get(n, -math.inf) >= learned[i] + margin
-                             for i, t in transports.items() if i in learned)
+        accepted_after = sum(
+            t.stats.last_accepted.get(n, -math.inf) >= learned[i] + margin
+            for i, t in transports.items()
+            if i in learned
+        )
         exposure = None
         if revoked_at is not None:
             exposure = max((v - revoked_at for v in learned.values()), default=0.0)
-        return {"node": n, "revoked_at": revoked_at, "exposure_s": exposure,
-                "read_before": len(self.read_times) - read_after, "read_after": read_after,
-                "accepted": self._accepted_total() - self._accepted_at_capture,
-                "accepted_after": accepted_after}
+        return {
+            "node": n,
+            "revoked_at": revoked_at,
+            "exposure_s": exposure,
+            "read_before": len(self.read_times) - read_after,
+            "read_after": read_after,
+            "accepted": self._accepted_total() - self._accepted_at_capture,
+            "accepted_after": accepted_after,
+        }
 
     def _forge(self, t: float) -> Envelope | None:
         from swarmnet.contracts import ASSIGNMENTS, COMMANDS, Assignment, Command
+
         k = self.FORGED_ID_BASE + self.sent
         if self.spec.kind == "forge_rtb":
             topic, msg = COMMANDS, Command(t, 0, k, "rtb", 0, operator="attacker")
@@ -464,9 +504,13 @@ class LyingTransport:
 
     def send(self, env: Envelope) -> None:
         import dataclasses
+
         msg = env.msg
-        if self.lying() and getattr(msg, "position", None) is not None and type(msg).__name__ in (
-                "PoseEstimate", "Heartbeat"):
+        if (
+            self.lying()
+            and getattr(msg, "position", None) is not None
+            and type(msg).__name__ in ("PoseEstimate", "Heartbeat")
+        ):
             fake = dataclasses.replace(msg, position=msg.position + self.spec.offset)
             env = Envelope(env.src, env.topic, fake, env.sent)
         self.inner.send(env)

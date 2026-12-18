@@ -40,9 +40,17 @@ def _clamp_alt(alt: float | None) -> float | None:
 
 
 class Guidance:
-    def __init__(self, bus: Bus, node_id: int, tasking: Tasking, home: Vec3,
-                 speed: float = 12.0, arrive_m: float = 15.0, turn_radius: float = 0.0,
-                 can_hover: bool = True) -> None:
+    def __init__(
+        self,
+        bus: Bus,
+        node_id: int,
+        tasking: Tasking,
+        home: Vec3,
+        speed: float = 12.0,
+        arrive_m: float = 15.0,
+        turn_radius: float = 0.0,
+        can_hover: bool = True,
+    ) -> None:
         self.bus, self.node_id, self.tasking = bus, node_id, tasking
         self.home, self.speed = home, speed
         # A winged aircraft cannot stop: survey waypoints count as reached within a turn, and
@@ -129,8 +137,9 @@ class Guidance:
             self._replan(mission, own, pose.position)
         if self.override is not None and self.override[0] == "loiter" and pose.stamp > self.override[3]:
             self.override = None
-        cruise_alt = (self.altitude if self.altitude is not None
-                      else mission.altitude if mission else self.home.z)
+        cruise_alt = (
+            self.altitude if self.altitude is not None else mission.altitude if mission else self.home.z
+        )
         if self.override is not None:
             kind = self.override[0]
             if kind == "rtb":

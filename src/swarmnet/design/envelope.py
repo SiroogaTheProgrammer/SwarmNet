@@ -133,9 +133,7 @@ def flight_envelope(
     n_turn_max = max(1.0, min(n_stall_turn, n_struct_turn, n_power_turn))
     bank_max_deg = math.degrees(math.acos(1.0 / n_turn_max)) if n_turn_max > 1.0 else 0.0
     turn_radius_m = (
-        (v_cruise * v_cruise) / (G * math.sqrt(n_turn_max * n_turn_max - 1.0))
-        if n_turn_max > 1.02
-        else None
+        (v_cruise * v_cruise) / (G * math.sqrt(n_turn_max * n_turn_max - 1.0)) if n_turn_max > 1.02 else None
     )
 
     # Elliptic wing root bending moment at +n_pos

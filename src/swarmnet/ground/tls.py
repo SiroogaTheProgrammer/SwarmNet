@@ -19,8 +19,10 @@ import ipaddress
 import ssl
 from pathlib import Path
 
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+)
 
 
 def server_context(cert: str | Path, key: str | Path) -> ssl.SSLContext:
@@ -43,9 +45,11 @@ def check_bind(host: str, tls: bool, allow_insecure: bool = False) -> str | None
     """An error message if this bind would expose plain HTTP beyond this machine."""
     if tls or allow_insecure or is_loopback(host):
         return None
-    return (f"refusing to serve plain HTTP on {host!r}: anyone on the network could read session "
-            "tokens. Use --tls-cert/--tls-key (or --self-signed), bind to 127.0.0.1, "
-            "or pass --insecure-http.")
+    return (
+        f"refusing to serve plain HTTP on {host!r}: anyone on the network could read session "
+        "tokens. Use --tls-cert/--tls-key (or --self-signed), bind to 127.0.0.1, "
+        "or pass --insecure-http."
+    )
 
 
 class HardenedHandler(http.server.SimpleHTTPRequestHandler):

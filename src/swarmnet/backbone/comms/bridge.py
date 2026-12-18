@@ -45,9 +45,18 @@ class Transport(Protocol):
 
 
 class CommsBridge:
-    def __init__(self, bus: Bus, clock: Clock, node_id: int, transport: Transport,
-                 topics: dict[Topic, float], accept: Collection[Topic] | None = None,
-                 reliable: Collection[Topic] = (), sink: int | None = None, outbox_limit: int = 2000) -> None:
+    def __init__(
+        self,
+        bus: Bus,
+        clock: Clock,
+        node_id: int,
+        transport: Transport,
+        topics: dict[Topic, float],
+        accept: Collection[Topic] | None = None,
+        reliable: Collection[Topic] = (),
+        sink: int | None = None,
+        outbox_limit: int = 2000,
+    ) -> None:
         """``topics``: what to send, mapped to the minimum send interval in seconds (0 = every message).
         ``accept``: which received topics to republish on the local bus (None = all).
         ``reliable`` + ``sink``: topics to hold while ``sink`` is unreachable."""

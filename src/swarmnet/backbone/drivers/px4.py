@@ -53,8 +53,13 @@ class UdpLink:
     """MAVLink over UDP. ``listen`` binds a local port (PX4 SITL talks to 14540) and
     answers whoever spoke last; ``connect`` sends to a known address."""
 
-    def __init__(self, listen: tuple[str, int] | None = None, connect: tuple[str, int] | None = None,
-                 sysid: int = 245, compid: int = 191) -> None:
+    def __init__(
+        self,
+        listen: tuple[str, int] | None = None,
+        connect: tuple[str, int] | None = None,
+        sysid: int = 245,
+        compid: int = 191,
+    ) -> None:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setblocking(False)
         self.sock.bind(listen or ("127.0.0.1", 0))
@@ -95,11 +100,19 @@ class UdpLink:
 
 def euler_to_matrix(roll: float, pitch: float, yaw: float) -> list[list[float]]:
     """Body (FRD) -> NED rotation, aerospace ZYX convention (as in MAVLink ATTITUDE)."""
-    cr, sr, cp, sp, cy, sy = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch), \
-        math.cos(yaw), math.sin(yaw)
-    return [[cp * cy, sr * sp * cy - cr * sy, cr * sp * cy + sr * sy],
-            [cp * sy, sr * sp * sy + cr * cy, cr * sp * sy - sr * cy],
-            [-sp, sr * cp, cr * cp]]
+    cr, sr, cp, sp, cy, sy = (
+        math.cos(roll),
+        math.sin(roll),
+        math.cos(pitch),
+        math.sin(pitch),
+        math.cos(yaw),
+        math.sin(yaw),
+    )
+    return [
+        [cp * cy, sr * sp * cy - cr * sy, cr * sp * cy + sr * sy],
+        [cp * sy, sr * sp * sy + cr * cy, cr * sp * sy - sr * cy],
+        [-sp, sr * cp, cr * cp],
+    ]
 
 
 @dataclass
@@ -113,10 +126,21 @@ class BridgeStatus:
 
 
 class Px4Bridge:
-    def __init__(self, bus: Bus, clock: Clock, node_id: int, link: UdpLink, origin: Vec3,
-                 setpoint_hz: float = 20.0, imu_sigma: float = 0.05, vio_sigma: float = 0.05,
-                 gnss_cn0_dbhz: float = 40.0, auto_arm: bool = True,
-                 params: dict[str, float] | None = None, publish_vio: bool = True) -> None:
+    def __init__(
+        self,
+        bus: Bus,
+        clock: Clock,
+        node_id: int,
+        link: UdpLink,
+        origin: Vec3,
+        setpoint_hz: float = 20.0,
+        imu_sigma: float = 0.05,
+        vio_sigma: float = 0.05,
+        gnss_cn0_dbhz: float = 40.0,
+        auto_arm: bool = True,
+        params: dict[str, float] | None = None,
+        publish_vio: bool = True,
+    ) -> None:
         self.bus, self.clock, self.node_id, self.link = bus, clock, node_id, link
         self.origin = origin
         self.setpoint_period = 1.0 / setpoint_hz
@@ -158,10 +182,14 @@ class Px4Bridge:
         if not self._params_sent and self.params:
             for pid, value in self.params.items():
                 is_int = float(value).is_integer() and not pid.endswith("_F")
-                self.link.send("PARAM_SET", param_value=_param_bits(value) if is_int else float(value),
-                               target_system=self.target[0], target_component=self.target[1],
-                               param_id=pid.encode(), param_type=mav.MAV_PARAM_TYPE_INT32 if is_int
-                               else mav.MAV_PARAM_TYPE_REAL32)
+                self.link.send(
+                    "PARAM_SET",
+                    param_value=_param_bits(value) if is_int else float(value),
+                    target_system=self.target[0],
+                    target_component=self.target[1],
+                    param_id=pid.encode(),
+                    param_type=mav.MAV_PARAM_TYPE_INT32 if is_int else mav.MAV_PARAM_TYPE_REAL32,
+                )
             self._params_sent = True
         if now - self._last_sp_t >= self.setpoint_period - 1e-9:
             self._last_sp_t = now
@@ -169,15 +197,22 @@ class Px4Bridge:
         if self.auto_arm and now - self._first_hb_t > 1.0 and now - self._last_req_t >= 1.0:
             self._last_req_t = now
             if not self.status.offboard:
-                self.command(mav.MAV_CMD_DO_SET_MODE, mav.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
-                             mav.PX4_MAIN_MODE_OFFBOARD)
+                self.command(
+                    mav.MAV_CMD_DO_SET_MODE, mav.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, mav.PX4_MAIN_MODE_OFFBOARD
+                )
             elif not self.status.armed:
                 self.command(mav.MAV_CMD_COMPONENT_ARM_DISARM, 1.0)
 
     def command(self, cmd: int, *params: float) -> None:
         p = list(params) + [0.0] * (7 - len(params))
-        self.link.send("COMMAND_LONG", **{f"param{i + 1}": float(v) for i, v in enumerate(p)}, command=cmd,
-                       target_system=self.target[0], target_component=self.target[1], confirmation=0)
+        self.link.send(
+            "COMMAND_LONG",
+            **{f"param{i + 1}": float(v) for i, v in enumerate(p)},
+            command=cmd,
+            target_system=self.target[0],
+            target_component=self.target[1],
+            confirmation=0,
+        )
 
     def land(self) -> None:
         self.auto_arm = False
@@ -190,10 +225,17 @@ class Px4Bridge:
             n, e, d = self.to_ned(self.position)  # hold where we are until guidance speaks
         else:
             return
-        self.link.send("SET_POSITION_TARGET_LOCAL_NED", time_boot_ms=int(now * 1000) & 0xFFFFFFFF,
-                       x=n, y=e, z=d,
-                       type_mask=mav.POSITION_ONLY_MASK, target_system=self.target[0],
-                       target_component=self.target[1], coordinate_frame=mav.MAV_FRAME_LOCAL_NED)
+        self.link.send(
+            "SET_POSITION_TARGET_LOCAL_NED",
+            time_boot_ms=int(now * 1000) & 0xFFFFFFFF,
+            x=n,
+            y=e,
+            z=d,
+            type_mask=mav.POSITION_ONLY_MASK,
+            target_system=self.target[0],
+            target_component=self.target[1],
+            coordinate_frame=mav.MAV_FRAME_LOCAL_NED,
+        )
 
     # ------------------------------------------------------------------ receive handlers
     def _rx_heartbeat(self, now: float, sysid: int, f: dict) -> None:
@@ -245,11 +287,21 @@ class Px4Bridge:
         n = math.radians(lat - lat0) * EARTH_R
         sigma_h = max(0.5, f["eph"] / 100.0) if f["eph"] != 0xFFFF else 5.0
         sigma_v = max(1.0, f["epv"] / 100.0) if f["epv"] != 0xFFFF else 8.0
-        self.bus.publish(SENSOR_GNSS, GnssFix(now, Vec3(self.origin.x + e, self.origin.y + n, alt - alt0),
-                                              sigma_h, sigma_v, f["satellites_visible"], self.cn0))
+        self.bus.publish(
+            SENSOR_GNSS,
+            GnssFix(
+                now,
+                Vec3(self.origin.x + e, self.origin.y + n, alt - alt0),
+                sigma_h,
+                sigma_v,
+                f["satellites_visible"],
+                self.cn0,
+            ),
+        )
 
 
 def _param_bits(value: float) -> float:
     """PX4 sends INT32 parameters as their raw bits inside the float field."""
     import struct
+
     return struct.unpack("<f", struct.pack("<i", int(value)))[0]

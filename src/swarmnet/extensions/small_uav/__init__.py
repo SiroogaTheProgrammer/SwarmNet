@@ -104,8 +104,14 @@ def chip_measure(pixels) -> tuple[float, float, float, float]:
     # integrated signal over a fixed 5x5 core around the centroid: flickers when a bird flaps,
     # even when it is smaller than a pixel and has no measurable shape
     r0, c0 = round(mr), round(mc)
-    flux = sum(dev[r][c] for r in range(max(0, r0 - 2), min(n_r, r0 + 3))
-               for c in range(max(0, c0 - 2), min(n_c, c0 + 3))) / noise
+    flux = (
+        sum(
+            dev[r][c]
+            for r in range(max(0, r0 - 2), min(n_r, r0 + 3))
+            for c in range(max(0, c0 - 2), min(n_c, c0 + 3))
+        )
+        / noise
+    )
     return cnr, float(len(pts)), math.sqrt(l1 / l2), flux
 
 
@@ -114,8 +120,16 @@ def chip_features(pixels) -> tuple[float, float, float]:
     return chip_measure(pixels)[:3]
 
 
-FEATURES = ("log_cnr", "log_area", "aspect_median", "aspect_std", "aspect_max", "flux_cv", "flux_range",
-            "bearing_resid_deg")
+FEATURES = (
+    "log_cnr",
+    "log_area",
+    "aspect_median",
+    "aspect_std",
+    "aspect_max",
+    "flux_cv",
+    "flux_range",
+    "bearing_resid_deg",
+)
 
 
 def _quadratic_residual_rms(ts: list[float], ys: list[float]) -> float:
@@ -125,8 +139,10 @@ def _quadratic_residual_rms(ts: list[float], ys: list[float]) -> float:
         return 0.0
     x = [t - ts[0] for t in ts]
     # normal equations [sum x^(i+j)] c = [sum y x^i], solved by Gaussian elimination
-    a = [[sum(v ** (i + j) for v in x) for j in range(3)]
-         + [sum(y * v ** i for v, y in zip(x, ys, strict=True))] for i in range(3)]
+    a = [
+        [sum(v ** (i + j) for v in x) for j in range(3)] + [sum(y * v**i for v, y in zip(x, ys, strict=True))]
+        for i in range(3)
+    ]
     for col in range(3):
         piv = max(range(col, 3), key=lambda r: abs(a[r][col]))
         if abs(a[piv][col]) < 1e-12:
@@ -150,10 +166,16 @@ def track_features(hist: list[tuple[float, float, float, float, float, float]]) 
     b0 = hist[0][1]
     bearings = [b0 + ((h[1] - b0 + math.pi) % (2 * math.pi) - math.pi) for h in hist]  # unwrapped
     mean_flux = max(statistics.fmean(fluxes), 1e-6)
-    return [math.log(max(statistics.median(cnrs), 1e-3)), math.log1p(statistics.median(areas)),
-            statistics.median(aspects), statistics.pstdev(aspects), max(aspects),
-            statistics.pstdev(fluxes) / mean_flux, math.log((max(fluxes) + 1.0) / (min(fluxes) + 1.0)),
-            math.degrees(_quadratic_residual_rms([h[0] for h in hist], bearings))]
+    return [
+        math.log(max(statistics.median(cnrs), 1e-3)),
+        math.log1p(statistics.median(areas)),
+        statistics.median(aspects),
+        statistics.pstdev(aspects),
+        max(aspects),
+        statistics.pstdev(fluxes) / mean_flux,
+        math.log((max(fluxes) + 1.0) / (min(fluxes) + 1.0)),
+        math.degrees(_quadratic_residual_rms([h[0] for h in hist], bearings)),
+    ]
 
 
 class Model:
@@ -178,8 +200,10 @@ class Model:
 
     def probability(self, features: list[float]) -> float:
         x = [(f - m) / s for f, m, s in zip(features, self.mean, self.std, strict=True)]
-        hidden = [math.tanh(b + sum(w * v for w, v in zip(row, x, strict=True)))
-                  for row, b in zip(self.w1, self.b1, strict=True)]
+        hidden = [
+            math.tanh(b + sum(w * v for w, v in zip(row, x, strict=True)))
+            for row, b in zip(self.w1, self.b1, strict=True)
+        ]
         z = self.b2 + sum(w * h for w, h in zip(self.w2, hidden, strict=True))
         return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))
 
@@ -187,8 +211,9 @@ class Model:
 MODEL_PATH = Path(__file__).with_name("model.json")
 
 
-def find_candidates(frame: EoFrame, state: dict, k_sigma: float = 4.5, alpha: float = 0.1,
-                    max_pixels: int = 3000) -> list[tuple[float, float, tuple[tuple[float, ...], ...]]]:
+def find_candidates(
+    frame: EoFrame, state: dict, k_sigma: float = 4.5, alpha: float = 0.1, max_pixels: int = 3000
+) -> list[tuple[float, float, tuple[tuple[float, ...], ...]]]:
     """Dark point targets in a full sky frame: (azimuth, elevation, 15x15 chip) per candidate.
 
     Background: a per-pixel running average (the ring is world-aligned, so clouds
@@ -225,9 +250,14 @@ def find_candidates(frame: EoFrame, state: dict, k_sigma: float = 4.5, alpha: fl
         if not 7 <= r < frame.height - 7:
             continue
         cc = np.arange(c - 7, c + 8) % frame.width
-        chip = img[r - 7:r + 8][:, cc]
-        out.append((frame.azimuth_rad + c * frame.ifov_rad, frame.elevation_rad + r * frame.ifov_rad,
-                    tuple(tuple(float(v) for v in row) for row in chip)))
+        chip = img[r - 7 : r + 8][:, cc]
+        out.append(
+            (
+                frame.azimuth_rad + c * frame.ifov_rad,
+                frame.elevation_rad + r * frame.ifov_rad,
+                tuple(tuple(float(v) for v in row) for row in chip),
+            )
+        )
     return out
 
 
@@ -237,16 +267,26 @@ class SmallUavDetector(Extension):
         version="0.3.0",
         contract="0.4",
         description="E3 drone side: find small UAVs in EO frames or chips, classify tracks (learned); "
-                    "report bearings.",
+        "report bearings.",
         consumes=(SENSOR_EO_FRAMES, SENSOR_EO_CHIPS, SENSOR_EO, NAV_POSE),
         produces=(EXT_DETECTIONS,),
         requires_sensors=("camera.eo",),
         capabilities=("uav.detect",),
-        config_schema={"classifier": "learned", "min_probability": None,
-                       "min_cnr": 4.5, "max_aspect_std": 0.35, "max_aspect": 2.2, "min_frames": 4,
-                       "min_shape_area_px": 8.0, "detect_sigma": 4.5,
-                       "gate_deg": 4.0, "track_timeout_s": 2.5, "report_interval_s": 1.0,
-                       "min_confidence": 0.5, "history": 8},
+        config_schema={
+            "classifier": "learned",
+            "min_probability": None,
+            "min_cnr": 4.5,
+            "max_aspect_std": 0.35,
+            "max_aspect": 2.2,
+            "min_frames": 4,
+            "min_shape_area_px": 8.0,
+            "detect_sigma": 4.5,
+            "gate_deg": 4.0,
+            "track_timeout_s": 2.5,
+            "report_interval_s": 1.0,
+            "min_confidence": 0.5,
+            "history": 8,
+        },
     )
 
     def configure(self, ctx) -> None:
@@ -308,7 +348,7 @@ class SmallUavDetector(Extension):
             return  # nothing in this window
         track = self._track_for(chip.stamp, chip.bearing_rad)
         obs = (chip.stamp, chip.bearing_rad, cnr, area, aspect, flux)
-        track["hist"] = (track["hist"] + [obs])[-cfg["history"]:]
+        track["hist"] = (track["hist"] + [obs])[-cfg["history"] :]
         hist = track["hist"]
         if len(hist) < cfg["min_frames"]:
             return
@@ -322,9 +362,14 @@ class SmallUavDetector(Extension):
             self.classified["rejected"] += 1
             return
         self.classified["uav"] += 1
-        self._report(track, chip.stamp, chip.bearing_rad, chip.elevation_rad, conf,
-                     {"cnr": statistics.median(h[2] for h in hist),
-                      "aspect": statistics.median(h[4] for h in hist)})
+        self._report(
+            track,
+            chip.stamp,
+            chip.bearing_rad,
+            chip.elevation_rad,
+            conf,
+            {"cnr": statistics.median(h[2] for h in hist), "aspect": statistics.median(h[4] for h in hist)},
+        )
 
     def _rule(self, hist: list) -> tuple[bool, float]:
         """The original hand-written rule, kept for comparison (``classifier = "rule"``)."""
@@ -348,19 +393,37 @@ class SmallUavDetector(Extension):
         if track["hits"] >= 3:
             self._report(track, c.stamp, c.bearing_rad, c.elevation_rad, c.confidence, {})
 
-    def _report(self, track: dict, stamp: float, bearing: float, elevation: float, conf: float,
-                attrs: dict[str, float]) -> None:
+    def _report(
+        self,
+        track: dict,
+        stamp: float,
+        bearing: float,
+        elevation: float,
+        conf: float,
+        attrs: dict[str, float],
+    ) -> None:
         # small tolerance: frames exactly one interval apart must not be skipped by float rounding
         if self._pose is None or stamp - track["reported"] < 0.95 * self.ctx.config["report_interval_s"]:
             return
         track["reported"] = stamp
-        self.ctx.publish(EXT_DETECTIONS, Detection(
-            stamp, self.ctx.node_id, self.manifest.name, KIND_BEARING, conf,
-            bearing_rad=bearing, sensor_pose=self._pose, attributes={"elevation_rad": elevation, **attrs}))
+        self.ctx.publish(
+            EXT_DETECTIONS,
+            Detection(
+                stamp,
+                self.ctx.node_id,
+                self.manifest.name,
+                KIND_BEARING,
+                conf,
+                bearing_rad=bearing,
+                sensor_pose=self._pose,
+                attributes={"elevation_rad": elevation, **attrs},
+            ),
+        )
 
 
-def intersect(p1: Vec3, b1: float, p2: Vec3, b2: float, min_angle_rad: float,
-              max_range_m: float) -> Vec3 | None:
+def intersect(
+    p1: Vec3, b1: float, p2: Vec3, b2: float, min_angle_rad: float, max_range_m: float
+) -> Vec3 | None:
     """Intersection of two bearing rays in the horizontal plane, or None if they
     are too parallel, cross behind a sensor, or cross too far away."""
     u1 = (math.cos(b1), math.sin(b1))
@@ -396,10 +459,21 @@ class BearingTriangulator(Extension):
         consumes=(EXT_DETECTIONS,),
         produces=(EXT_DETECTIONS, EXT_ALERTS),
         capabilities=("uav.track",),
-        config_schema={"window_s": 2.0, "min_angle_deg": 15.0, "max_range_m": 900.0,
-                       "cluster_m": 80.0, "update_interval_s": 1.0, "gate_m": 90.0,
-                       "max_speed_mps": 40.0, "confirm_hits": 5, "max_misses": 10,
-                       "alpha": 0.5, "beta": 0.2, "witness_range_m": 800.0, "witness_gate_deg": 4.0},
+        config_schema={
+            "window_s": 2.0,
+            "min_angle_deg": 15.0,
+            "max_range_m": 900.0,
+            "cluster_m": 80.0,
+            "update_interval_s": 1.0,
+            "gate_m": 90.0,
+            "max_speed_mps": 40.0,
+            "confirm_hits": 5,
+            "max_misses": 10,
+            "alpha": 0.5,
+            "beta": 0.2,
+            "witness_range_m": 800.0,
+            "witness_gate_deg": 4.0,
+        },
     )
 
     def configure(self, ctx) -> None:
@@ -430,9 +504,14 @@ class BearingTriangulator(Extension):
             for j in range(i + 1, len(bs)):
                 if bs[i].node_id == bs[j].node_id:
                     continue
-                p = intersect(bs[i].sensor_pose.position, bs[i].bearing_rad,
-                              bs[j].sensor_pose.position, bs[j].bearing_rad,
-                              math.radians(cfg["min_angle_deg"]), cfg["max_range_m"])
+                p = intersect(
+                    bs[i].sensor_pose.position,
+                    bs[i].bearing_rad,
+                    bs[j].sensor_pose.position,
+                    bs[j].bearing_rad,
+                    math.radians(cfg["min_angle_deg"]),
+                    cfg["max_range_m"],
+                )
                 if p is not None:
                     pts.append((p, bs[i].node_id, bs[j].node_id))
         groups: list[list[tuple[Vec3, int, int]]] = []
@@ -477,8 +556,11 @@ class BearingTriangulator(Extension):
         used: set[int] = set()
         for tr in sorted(self._tracks, key=lambda t: (not t.confirmed, -t.hits)):
             pred = tr.predict(now)
-            best = min(((i, (c[0] - pred).norm_h()) for i, c in enumerate(cands) if i not in used),
-                       key=lambda x: x[1], default=None)
+            best = min(
+                ((i, (c[0] - pred).norm_h()) for i, c in enumerate(cands) if i not in used),
+                key=lambda x: x[1],
+                default=None,
+            )
             dt = max(now - tr.last, 1e-3)
             if best is None or best[1] > max(cfg["gate_m"], 2 * tr.spread):
                 tr.misses += 1
@@ -500,17 +582,38 @@ class BearingTriangulator(Extension):
             if not tr.confirmed and tr.hits >= cfg["confirm_hits"]:
                 tr.confirmed = True
                 tr.tid, self._next_id = self._next_id, self._next_id + 1
-                ctx.publish(EXT_ALERTS, Alert(now, ctx.node_id, self.manifest.name, Severity.WARNING,
-                                              f"Small UAV track T{tr.tid} confirmed at ({tr.pos.x:.0f}, "
-                                              f"{tr.pos.y:.0f}) from {sensors} drones"))
+                ctx.publish(
+                    EXT_ALERTS,
+                    Alert(
+                        now,
+                        ctx.node_id,
+                        self.manifest.name,
+                        Severity.WARNING,
+                        f"Small UAV track T{tr.tid} confirmed at ({tr.pos.x:.0f}, "
+                        f"{tr.pos.y:.0f}) from {sensors} drones",
+                    ),
+                )
         for i, (c, spread, sensors) in enumerate(cands):
             if i not in used:
                 self._tracks.append(_Track(0, c, now, spread, sensors))
         self._tracks = [t for t in self._tracks if t.misses <= (cfg["max_misses"] if t.confirmed else 1)]
         for tr in self._tracks:
             if tr.confirmed and tr.misses == 0:
-                ctx.publish(EXT_DETECTIONS, Detection(
-                    now, ctx.node_id, self.manifest.name, KIND_TRACK, min(1.0, tr.hits / 6),
-                    position=tr.pos, sigma=Vec3(tr.spread, tr.spread, 0.0),
-                    attributes={"cluster": tr.tid, "drones": tr.sensors, "speed_mps": tr.vel.norm_h(),
-                                "ttl_s": 3.0}))
+                ctx.publish(
+                    EXT_DETECTIONS,
+                    Detection(
+                        now,
+                        ctx.node_id,
+                        self.manifest.name,
+                        KIND_TRACK,
+                        min(1.0, tr.hits / 6),
+                        position=tr.pos,
+                        sigma=Vec3(tr.spread, tr.spread, 0.0),
+                        attributes={
+                            "cluster": tr.tid,
+                            "drones": tr.sensors,
+                            "speed_mps": tr.vel.norm_h(),
+                            "ttl_s": 3.0,
+                        },
+                    ),
+                )

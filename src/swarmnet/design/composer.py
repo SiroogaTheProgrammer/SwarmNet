@@ -603,8 +603,7 @@ def _build_initial_model(spec: AircraftSpec) -> model.Model:
         avionics_w=8.0 if cfg == "quadplane" else 6.0,
         date=today,
         notes=(
-            f"Composed ({cfg}, {spec.material}) and VLM-balanced "
-            f"to {spec.target_margin:.0%} static margin."
+            f"Composed ({cfg}, {spec.material}) and VLM-balanced to {spec.target_margin:.0%} static margin."
         ),
         path=f"fleet/models/{code}/rev-001.toml",
     )
@@ -681,9 +680,7 @@ def _auto_balance(m: model.Model, target_margin: float, alt_m: float) -> tuple[m
                 )
                 bay_lo, bay_hi = _bay_bounds(cur)
             x_clamped = max(bay_lo, min(bay_hi, x_req))
-            cur = dataclasses.replace(
-                cur, battery=dataclasses.replace(cur.battery, x=round(x_clamped, 4))
-            )
+            cur = dataclasses.replace(cur, battery=dataclasses.replace(cur.battery, x=round(x_clamped, 4)))
 
         # If battery still hit a bay stop, add exact minimal in-bay trim ballast
         err = x_target - cur.cg_x
@@ -705,6 +702,7 @@ def _auto_balance(m: model.Model, target_margin: float, alt_m: float) -> tuple[m
 
 def model_to_toml(m: model.Model) -> str:
     """Serialize a `Model` to clean, idiomatic SwarmNet fleet TOML."""
+
     def q(s: str) -> str:
         return json.dumps(s)
 

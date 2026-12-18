@@ -87,10 +87,25 @@ class DroneNode:
         self.nav = NavigationEstimator(self.bus, clock, cfg.node_id, cfg.nav)
         self.membership = Membership(cfg.node_id, cfg.priority, cfg.member_timeout_s)
         self.tasking = Tasking(self.bus, clock, cfg.node_id, self.membership)
-        self.guidance = Guidance(self.bus, cfg.node_id, self.tasking, cfg.home, cfg.speed,
-                                 turn_radius=cfg.turn_radius_m, can_hover=cfg.can_hover)
-        self.bridge = CommsBridge(self.bus, clock, cfg.node_id, transport, DRONE_UPLINK, DRONE_ACCEPT,
-                                  reliable=DRONE_RELIABLE, sink=GROUND_ID)
+        self.guidance = Guidance(
+            self.bus,
+            cfg.node_id,
+            self.tasking,
+            cfg.home,
+            cfg.speed,
+            turn_radius=cfg.turn_radius_m,
+            can_hover=cfg.can_hover,
+        )
+        self.bridge = CommsBridge(
+            self.bus,
+            clock,
+            cfg.node_id,
+            transport,
+            DRONE_UPLINK,
+            DRONE_ACCEPT,
+            reliable=DRONE_RELIABLE,
+            sink=GROUND_ID,
+        )
         self.runtime = ExtensionRuntime(self.bus, clock, cfg.node_id)
         for spec, ext_cfg, *opts in cfg.extensions:  # opts: load options, e.g. {"isolated": True}
             self.runtime.load(spec, ext_cfg, **(opts[0] if opts else {}))
@@ -109,8 +124,15 @@ class DroneNode:
         self.executed: list[Command] = []  # audit trail of commands this drone acted on
         self.flight_time_s = cfg.flight_time_s
         self.on_software: Callable[[str], None] | None = None  # hook: a new build starts (sim injects faults)
-        self.update = UpdateAgent(self.bus, clock, cfg.node_id, cfg.software_version, cfg.release_key,
-                                  self.health_check, self._software_changed)
+        self.update = UpdateAgent(
+            self.bus,
+            clock,
+            cfg.node_id,
+            cfg.software_version,
+            cfg.release_key,
+            self.health_check,
+            self._software_changed,
+        )
         self._updating = False
         self._last_tick: float | None = None
 
@@ -125,9 +147,16 @@ class DroneNode:
         if pose.node_id == self.node_id:
             self.pose = pose
 
-    def on_camera(self, image: list[list[float]], stamp: float, heading_rad: float | None = None,
-                  height_m: float | None = None, ifov_rad: float | None = None,
-                  heading_sigma_rad: float = 0.0, ground_offset: Vec3 | None = None) -> None:
+    def on_camera(
+        self,
+        image: list[list[float]],
+        stamp: float,
+        heading_rad: float | None = None,
+        height_m: float | None = None,
+        ifov_rad: float | None = None,
+        heading_sigma_rad: float = 0.0,
+        ground_offset: Vec3 | None = None,
+    ) -> None:
         """Downward camera frame -> visual map-matching -> position fix on the bus.
 
         The camera driver tags each frame with the AHRS heading and the altimeter's
@@ -142,11 +171,22 @@ class DroneNode:
         gsd = height_m * ifov_rad if height_m is not None and ifov_rad is not None else None
         off = ground_offset or Vec3()
         prior = Vec3(self.nav.pos.x + off.x, self.nav.pos.y + off.y, self.nav.pos.z)
-        fix = self.matcher.match(image, prior, math.sqrt(max(var.x, var.y, 0.0)), stamp,
-                                 heading_rad=heading_rad, gsd_m=gsd, heading_sigma_rad=heading_sigma_rad)
+        fix = self.matcher.match(
+            image,
+            prior,
+            math.sqrt(max(var.x, var.y, 0.0)),
+            stamp,
+            heading_rad=heading_rad,
+            gsd_m=gsd,
+            heading_sigma_rad=heading_sigma_rad,
+        )
         if fix is not None and ground_offset is not None:
-            fix = MapMatchFix(fix.stamp, Vec3(fix.position.x - off.x, fix.position.y - off.y, fix.position.z),
-                              fix.sigma, fix.quality)
+            fix = MapMatchFix(
+                fix.stamp,
+                Vec3(fix.position.x - off.x, fix.position.y - off.y, fix.position.z),
+                fix.sigma,
+                fix.quality,
+            )
         if fix is not None:
             self.bus.publish(SENSOR_MAPMATCH, fix)
 
@@ -221,8 +261,11 @@ class DroneNode:
         if self.pose is not None and self.pose.position.z > 5.0:  # airborne
             self.flight_time_s += dt
         self.update.tick(now)
-        if self.update.pending_activation and self.pose is not None \
-                and (self.pose.position - self.cfg.home).norm_h() < 15.0:
+        if (
+            self.update.pending_activation
+            and self.pose is not None
+            and (self.pose.position - self.cfg.home).norm_h() < 15.0
+        ):
             self.update.activate_now()
         if self._updating and not self.update.busy:
             self._updating = False
@@ -231,11 +274,22 @@ class DroneNode:
         if now - self._last_hb >= self.cfg.heartbeat_interval_s:
             self._last_hb = now
             self._seq += 1
-            self.bus.publish(SWARM_HEARTBEAT, Heartbeat(
-                now, self.node_id, self._seq, self.cfg.priority, self.battery,
-                float(len(self.tasking.own_sectors())), self.capabilities,
-                self.pose.position if self.pose else self.cfg.home, self.tasking.available,
-                self.update.version, round(self.flight_time_s, 1)))
+            self.bus.publish(
+                SWARM_HEARTBEAT,
+                Heartbeat(
+                    now,
+                    self.node_id,
+                    self._seq,
+                    self.cfg.priority,
+                    self.battery,
+                    float(len(self.tasking.own_sectors())),
+                    self.capabilities,
+                    self.pose.position if self.pose else self.cfg.home,
+                    self.tasking.available,
+                    self.update.version,
+                    round(self.flight_time_s, 1),
+                ),
+            )
         self.tasking.tick(now)
         self.runtime.tick(now)
 

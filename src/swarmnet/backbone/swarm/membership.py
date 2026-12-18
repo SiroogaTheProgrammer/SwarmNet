@@ -33,8 +33,9 @@ class _Peer:
 
 
 class Membership:
-    def __init__(self, node_id: int, priority: float, timeout_s: float = 1.5,
-                 on_change: MemberChange | None = None) -> None:
+    def __init__(
+        self, node_id: int, priority: float, timeout_s: float = 1.5, on_change: MemberChange | None = None
+    ) -> None:
         self.node_id = node_id
         self.priority = priority
         self.timeout_s = timeout_s

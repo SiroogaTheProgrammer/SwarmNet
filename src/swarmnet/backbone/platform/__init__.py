@@ -4,5 +4,14 @@ from .bus import Bus, Subscription
 from .clock import Clock, SimClock, WallClock
 from .runtime import ContractError, ExtensionRuntime, Handle, State
 
-__all__ = ["Bus", "Clock", "ContractError", "ExtensionRuntime", "Handle", "SimClock", "State",
-           "Subscription", "WallClock"]
+__all__ = [
+    "Bus",
+    "Clock",
+    "ContractError",
+    "ExtensionRuntime",
+    "Handle",
+    "SimClock",
+    "State",
+    "Subscription",
+    "WallClock",
+]

@@ -77,16 +77,24 @@ class ReferenceMap:
         """Sum and sum of squares of the n x n window with south-west corner (r0, c0)."""
         s, q = self._s, self._q
         r1, c1 = r0 + n, c0 + n
-        return (s[r1][c1] - s[r0][c1] - s[r1][c0] + s[r0][c0],
-                q[r1][c1] - q[r0][c1] - q[r1][c0] + q[r0][c0])
+        return (s[r1][c1] - s[r0][c1] - s[r1][c0] + s[r0][c0], q[r1][c1] - q[r0][c1] - q[r1][c0] + q[r0][c0])
 
 
 class MapMatcher:
-    def __init__(self, ref: ReferenceMap, min_ncc: float = 0.55, min_margin: float = 0.08,
-                 max_search_px: int = 10, base_sigma_px: float = 0.12, min_ambiguity_px: int = 4,
-                 heading_step_rad: float = math.radians(3.0), resample_sigma_px: float = 0.15,
-                 min_block_std: float = 0.03, min_textured_blocks: int = 6,
-                 ridge_anisotropy: float = 0.4) -> None:
+    def __init__(
+        self,
+        ref: ReferenceMap,
+        min_ncc: float = 0.55,
+        min_margin: float = 0.08,
+        max_search_px: int = 10,
+        base_sigma_px: float = 0.12,
+        min_ambiguity_px: int = 4,
+        heading_step_rad: float = math.radians(3.0),
+        resample_sigma_px: float = 0.15,
+        min_block_std: float = 0.03,
+        min_textured_blocks: int = 6,
+        ridge_anisotropy: float = 0.4,
+    ) -> None:
         self.ref = ref
         self.min_ambiguity_px, self.heading_step_rad = min_ambiguity_px, heading_step_rad
         # Extra error once a frame is rotated and rescaled: interpolation, residual heading
@@ -100,8 +108,9 @@ class MapMatcher:
         self.attempts = self.accepted = 0
         self.last_anisotropy = 1.0
 
-    def resample(self, image: list[list[float]], heading_rad: float,
-                 gsd_m: float) -> list[list[float]] | None:
+    def resample(
+        self, image: list[list[float]], heading_rad: float, gsd_m: float
+    ) -> list[list[float]] | None:
         """Camera frame (row 0 = bottom, up = nose) -> north-up patch at map resolution."""
         n = len(image)
         half = (n - 1) / 2
@@ -129,9 +138,16 @@ class MapMatcher:
             out.append(row)
         return out
 
-    def match(self, image: list[list[float]], prior: Vec3, prior_sigma: float, stamp: float,
-              heading_rad: float | None = None, gsd_m: float | None = None,
-              heading_sigma_rad: float = 0.0) -> MapMatchFix | None:
+    def match(
+        self,
+        image: list[list[float]],
+        prior: Vec3,
+        prior_sigma: float,
+        stamp: float,
+        heading_rad: float | None = None,
+        gsd_m: float | None = None,
+        heading_sigma_rad: float = 0.0,
+    ) -> MapMatchFix | None:
         """Locate ``image``. Without ``heading_rad`` the image must already be a north-up
         patch at map resolution; with it, ``gsd_m`` (metres per camera pixel) is required."""
         self.attempts += 1
@@ -189,8 +205,14 @@ class MapMatcher:
                     textured += 1
         return textured
 
-    def _search(self, image: list[list[float]], prior: Vec3, prior_sigma: float, radius: int | None = None,
-                ambiguity: bool = True) -> tuple[float, float, float, float] | None:
+    def _search(
+        self,
+        image: list[list[float]],
+        prior: Vec3,
+        prior_sigma: float,
+        radius: int | None = None,
+        ambiguity: bool = True,
+    ) -> tuple[float, float, float, float] | None:
         """NCC search around the prior: (peak, quality, x, y) or None."""
         n = len(image)
         flat = [v for row in image for v in row]
@@ -224,7 +246,7 @@ class MapMatcher:
                 return 0.0
             w: list[float] = []
             for r in range(r0, r0 + n):
-                w.extend(ref.data[r][c0:c0 + n])
+                w.extend(ref.data[r][c0 : c0 + n])
             val = sum(map(mul, cam, w)) / math.sqrt(var)
             cache[key] = val
             return val
@@ -236,7 +258,7 @@ class MapMatcher:
         # texture puts one a period away, however short the period; noise elsewhere
         # stays well below a true peak.
         second = -1.0
-        for (dr, dc), v in (grid.items() if ambiguity else ()):
+        for (dr, dc), v in grid.items() if ambiguity else ():
             if (dr, dc) == (br, bc) or v <= second:
                 continue
             if all(grid.get((dr + i, dc + j), -2.0) <= v for i in (-1, 0, 1) for j in (-1, 0, 1)):
