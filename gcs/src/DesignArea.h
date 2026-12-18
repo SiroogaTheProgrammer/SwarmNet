@@ -54,6 +54,8 @@ public:
     // already is), then fly it: `maneuver` empty runs the whole test card.
     bool selectAircraft(const QString &codename, int revision = 0);  // true: loading it now
     void flightTest(const QString &codename, const QString &maneuver = QString(), const QString &turbulence = QString(), int revision = 0);
+    // Replay the bench's last flown manoeuvre on the 3D model (SHAPE · 3D); false: none flown yet.
+    bool replayLastFlight();  // a run still being flown is replayed when it lands
 
 signals:
     void editFile(const QString &path);  // open a fleet file in the code editor
@@ -108,6 +110,7 @@ private:
     int aeroRequest_ = 0;
     QString pendingFlightCode_, pendingManeuver_;
     bool pendingFlight_ = false;
+    bool replayQueued_ = false;  // console `replay` while a run is still flying
     QPushButton *synthCadBtn_ = nullptr;
     // models
     QListWidget *models_;

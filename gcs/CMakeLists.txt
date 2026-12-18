@@ -58,7 +58,7 @@ add_executable(swarmnet-gcs
     src/Workspace.cpp src/Workspace.h
     src/DesignArea.cpp src/DesignArea.h
     src/Terminal.cpp src/Terminal.h
-    src/Viewer3D.cpp src/Viewer3D.h
+    src/Viewer3D.cpp src/Viewer3D.h src/FlightPose.h
     src/CadStudio.cpp src/CadStudio.h
     src/FlightBench.cpp src/FlightBench.h
     src/BalanceBench.cpp src/BalanceBench.h
@@ -71,7 +71,7 @@ target_compile_options(swarmnet-gcs PRIVATE ${GCS_WARNINGS})
 
 enable_testing()
 add_executable(gcs_tests tests/test_core.cpp)
-target_link_libraries(gcs_tests PRIVATE gcs_core Qt6::Test)
+target_link_libraries(gcs_tests PRIVATE gcs_core Qt6::Gui Qt6::Test)
 target_compile_definitions(gcs_tests PRIVATE GCS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures.json")
 add_test(NAME gcs_tests COMMAND gcs_tests)
 

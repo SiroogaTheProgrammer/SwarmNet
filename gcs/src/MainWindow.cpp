@@ -1158,6 +1158,7 @@ const char *kHelp =
     "DESIGN     models · units · log <TAIL> · history <CODE> · analyse <CODE> [rev N]\n"
     "           balance <CODE|file.toml> [rev N] [target PCT] · flighttest <CODE|file.toml> · cad <CODE>\n"
     "           fly <CODE> [maneuver M] [turbulence none|light|moderate|severe] [speed V] [rev N]  6-DOF\n"
+    "           replay                     the last manoeuvre flown, on the 3D model\n"
     "           electronics <CODE|file.toml> [rev N] [autopilot ardupilot|px4] [redundancy auto|minimal|standard|dual] [export]\n"
     "           synth family <fam> payload <kg> endurance <min> [write CODE]\n"
     "           build config <cfg> code <CODE> span <m> [payload kg] [battery wh] [material m]\n"
@@ -1225,7 +1226,7 @@ void MainWindow::setupTerminal() {
                                QStringLiteral("pytest"), QStringLiteral("scenarios"), QStringLiteral("fleet"), QStringLiteral("lint"),
                                QStringLiteral("models"), QStringLiteral("units"), QStringLiteral("log"), QStringLiteral("analyse"),
                                QStringLiteral("balance"), QStringLiteral("synth"), QStringLiteral("cad"), QStringLiteral("airfoil"),
-                               QStringLiteral("build"), QStringLiteral("flighttest"), QStringLiteral("fly"), QStringLiteral("electronics"),
+                               QStringLiteral("build"), QStringLiteral("flighttest"), QStringLiteral("fly"), QStringLiteral("replay"), QStringLiteral("electronics"),
                                QStringLiteral("maneuver"), QStringLiteral("turbulence"), QStringLiteral("elevator-doublet"), QStringLiteral("aileron-doublet"),
                                QStringLiteral("rudder-doublet"), QStringLiteral("phugoid"), QStringLiteral("stall"), QStringLiteral("spin"), QStringLiteral("developed-spin"), QStringLiteral("landing"),
                                QStringLiteral("layer"), QStringLiteral("satellite"), QStringLiteral("truth"), QStringLiteral("sweep"),
@@ -1264,6 +1265,7 @@ void MainWindow::setupTerminal() {
         C{QStringLiteral("airfoil"), QStringLiteral("<file.dat> [scale S] [out DIR]"), tr("split an airfoil into top/bottom SolidWorks curves")},
         C{QStringLiteral("flighttest"), QStringLiteral("<CODE|file.toml> [rev N] [alt M]"), tr("V-n gust envelope, climb/turn, CG-sweep 6-DoF check")},
         C{QStringLiteral("fly"), QStringLiteral("<CODE> [maneuver M] [turbulence X] [speed V] [rev N]"), tr("6-DOF flight: the test card, or one manoeuvre")},
+        C{QStringLiteral("replay"), QString(), tr("Replay the last manoeuvre flown on the 3D model")},
         C{QStringLiteral("electronics"), QStringLiteral("<CODE|file.toml> [autopilot ...] [redundancy ...] [export]"), tr("power tree, FC pinout, 3D harness, SVG/BOM/KiCad")},
         C{QStringLiteral("build"), QStringLiteral("config <cfg> code <CODE> span <m>"), tr("compose & VLM-balance a complex multi-surface aircraft")},
         C{QStringLiteral("synth"), QStringLiteral("family <fam> payload <kg> endurance <min> [write CODE]"), tr("mathematically optimise & certify a new aircraft")},
@@ -2112,6 +2114,12 @@ void MainWindow::runCommand(const QString &line, bool fromAgent, std::function<v
             done(out.join(QLatin1Char('\n')));
         });
         return;
+    }
+    if (verb == QStringLiteral("replay")) {
+        // replay: the last manoeuvre flown on the aircraft bench, on its 3D model
+        if (uiTerminal_ || !design_->replayLastFlight()) return done(QStringLiteral("error: fly a manoeuvre first (fly <CODE> maneuver M), then replay"));
+        showTab(kTabDesign);
+        return done(QStringLiteral("replaying the last flight on the 3D model"));
     }
     if (verb == QStringLiteral("fly")) {
         // fly <CODE> [maneuver M] [turbulence X] [speed V] [rev N]: the six-degree-of-freedom

@@ -4,6 +4,7 @@
 // with the same signing code the release tools use), so C++ and Python check each other.
 
 #include "Agent.h"
+#include "FlightPose.h"
 #include "Totp.h"
 #include "UpdateVerifier.h"
 
@@ -115,6 +116,37 @@ private slots:
         QVERIFY(Agent::toCommand(QStringLiteral("fly_aircraft"), QJsonObject{{"codename", "FWX; lost D11"}}).isEmpty());
         QVERIFY(Agent::toCommand(QStringLiteral("format_disk"), {}).isEmpty());  // unknown tools do nothing
         QCOMPARE(Agent::tools().size(), 17);
+    }
+
+    void flightPoseInTheModelFrame() {
+        // model frame: x aft, y right, z up; the nose points along -x
+        auto near = [](const QVector3D &a, const QVector3D &b) { return (a - b).length() < 1e-5f; };
+        const float c = std::cos(qDegreesToRadians(30.f)), s = std::sin(qDegreesToRadians(30.f));
+        using flightpose::bodyToEarth, flightpose::modelFrame;
+        // 30 degrees nose up: the nose rises
+        QVERIFY(near(modelFrame(bodyToEarth(0, 30, 0)).rotatedVector({-1, 0, 0}), {-c, 0, s}));
+        // banked 30 degrees right: the right wing goes down
+        QVERIFY(near(modelFrame(bodyToEarth(0, 0, 30)).rotatedVector({0, 1, 0}), {0, c, -s}));
+        // heading 90 degrees right (east): the nose turns to the right
+        QVERIFY(near(modelFrame(bodyToEarth(90, 0, 0)).rotatedVector({-1, 0, 0}), {0, 1, 0}));
+        // heading first, then pitch: nose up while pointing east
+        QVERIFY(near(modelFrame(bodyToEarth(90, 30, 0)).rotatedVector({-1, 0, 0}), {0, c, s}));
+    }
+
+    void flightChannelsMoveEachSurfaceByItsRole() {
+        using flightpose::surfaceDeflection;
+        const QHash<QString, double> ch{{QStringLiteral("elevator"), 5}, {QStringLiteral("aileron"), 10}, {QStringLiteral("rudder"), 8}};
+        // positive elevator: trailing edge down (nose down)
+        QCOMPARE(surfaceDeflection(QStringLiteral("elevator"), 1, ch), 5.0);
+        // positive aileron rolls right: the right one up, the left one down
+        QCOMPARE(surfaceDeflection(QStringLiteral("aileron"), 1, ch), -10.0);
+        QCOMPARE(surfaceDeflection(QStringLiteral("aileron"), -1, ch), 10.0);
+        // elevons mix both
+        QCOMPARE(surfaceDeflection(QStringLiteral("elevon"), 1, ch), -5.0);
+        QCOMPARE(surfaceDeflection(QStringLiteral("elevon"), -1, ch), 15.0);
+        // positive rudder yaws the nose left: trailing edge left
+        QCOMPARE(surfaceDeflection(QStringLiteral("rudder"), 1, ch), -8.0);
+        QCOMPARE(surfaceDeflection(QStringLiteral("flap"), 1, ch), 0.0);
     }
 };
 

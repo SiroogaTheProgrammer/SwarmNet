@@ -10,6 +10,7 @@
 #include <QMatrix4x4>
 #include <QOpenGLExtraFunctions>
 #include <QOpenGLWidget>
+#include <QQuaternion>
 #include <QSet>
 #include <QVector3D>
 #include <QVector>
@@ -53,6 +54,17 @@ public:
     void setActuation(const QHash<QString, double> &surfaces, const QHash<QString, double> &throttle);
     bool actuating() const { return !partDefl_.isEmpty() || !throttle_.isEmpty(); }
     QStringList partNames() const;
+    // Replay a flight: the whole aircraft turned to this attitude (body to earth, in the flight
+    // model's axes: x forward, y right, z down) about `pivot` and lifted `lift` metres above
+    // where it rests; the control channels (degrees, the flight model's signs: elevator positive
+    // nose down, aileron positive roll right, rudder positive nose left, flap down) move each
+    // surface by its role (FlightPose.h), and every prop turns at `throttle`. `hud` shows top left.
+    // clearPose returns to the still model.
+    void setPose(const QQuaternion &bodyToEarth, const QVector3D &pivot, float lift);
+    void setChannels(const QHash<QString, double> &deg, double throttle);
+    void setHud(const QString &text);
+    void clearPose();
+    bool posed() const { return posed_; }
 
 signals:
     void partClicked(const QString &name);  // empty when clicking empty space
@@ -83,6 +95,7 @@ private:
         bool uploaded = false;
         QVector3D hingeA, hingeB;  // control surfaces: the hinge axis
         float sense = 0;           // +1 / -1 for controls, 0 for fixed parts
+        QString control;           // controls: the role (aileron, elevator, rudder, flap, elevon)
         QVector3D hub, spinAxis;   // props and rotors: where and about what they turn
         float hand = 0;            // +1 / -1 sense of rotation, 0 for parts that do not spin
         float spin = 0;            // current blade angle, degrees
@@ -115,6 +128,10 @@ private:
     QString selected_, hovered_;
     Mode mode_ = Mode::Shaded;
     bool section_ = false, markersOn_ = true;
+    bool posed_ = false;
+    QMatrix4x4 poseM_;                // model frame: about the pivot, then lifted
+    QHash<QString, double> channels_;  // replay: control channels, degrees
+    QString hud_;
     int sectionAxis_ = 0;
     double sectionT_ = 0.5;
     double deflection_ = 0;

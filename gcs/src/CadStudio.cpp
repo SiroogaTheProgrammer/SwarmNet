@@ -1,4 +1,5 @@
 #include "CadStudio.h"
+#include "FlightPose.h"
 #include <QSet>
 
 #include "Plate.h"
@@ -9,6 +10,7 @@
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QDate>
+#include <QDateTime>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -25,6 +27,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QQuaternion>
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QSlider>
@@ -415,6 +418,7 @@ void CadStudio::setModels(const QStringList &codes) {
 }
 
 void CadStudio::open(const QString &code, int revision) {
+    if (replaying()) stopReplay();
     code_ = code;
     revision_ = revision;
     label_.clear();
@@ -427,6 +431,7 @@ void CadStudio::open(const QString &code, int revision) {
 }
 
 void CadStudio::openText(const QString &toml, const QString &label) {
+    if (replaying()) stopReplay();
     code_.clear();
     revision_ = 0;
     label_ = label;
@@ -677,6 +682,7 @@ void CadStudio::playActionFor(const QString &code, const QJsonObject &action) {
 }
 
 void CadStudio::playAction(const QJsonObject &action) {
+    if (replaying()) stopReplay();
     QHash<QString, double> target, throttle;
     const QJsonObject sf = action.value(QStringLiteral("surfaces")).toObject();
     for (auto it = sf.begin(); it != sf.end(); ++it) {
@@ -710,6 +716,71 @@ void CadStudio::playAction(const QJsonObject &action) {
         view_->setActuation(now, throttle);
     });
     actionAnim_->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+bool CadStudio::replaying() const { return replayTimer_ && replayTimer_->isActive(); }
+
+void CadStudio::stopReplay() {
+    if (replayTimer_) replayTimer_->stop();
+    replay_ = {};
+    view_->clearPose();
+}
+
+void CadStudio::replayFlight(const QJsonObject &run, const QString &title) {
+    const QJsonArray t = run.value(QStringLiteral("t")).toArray();
+    if (t.size() < 2 || mesh_.isEmpty()) return;
+    if (actionAnim_) actionAnim_->stop();
+    shownDefl_.clear();
+    replay_ = run;
+    replayTitle_ = title;
+    if (!replayTimer_) {
+        replayTimer_ = new QTimer(this);
+        replayTimer_->setInterval(16);
+        connect(replayTimer_, &QTimer::timeout, this, &CadStudio::replayFrame);
+    }
+    replayStartMs_ = QDateTime::currentMSecsSinceEpoch();
+    replayTimer_->start();
+    replayFrame();
+}
+
+void CadStudio::replayFrame() {
+    const QJsonArray t = replay_.value(QStringLiteral("t")).toArray();
+    if (t.size() < 2) return stopReplay();
+    const QJsonObject s = replay_.value(QStringLiteral("series")).toObject();
+    const double end = t.last().toDouble();
+    const double now = (QDateTime::currentMSecsSinceEpoch() - replayStartMs_) / 1000.0;
+    if (now > end + 2.0) return stopReplay();
+    const double at = std::min(now, end);
+    // the sample at or before `at`, and how far towards the next
+    qsizetype i = 0;
+    while (i + 2 < t.size() && t[i + 1].toDouble() <= at) ++i;
+    const double t0 = t[i].toDouble(), t1 = t[i + 1].toDouble();
+    const double f = t1 > t0 ? std::clamp((at - t0) / (t1 - t0), 0.0, 1.0) : 0.0;
+    auto val = [&](const char *key) {
+        const QJsonArray a = s.value(QLatin1String(key)).toArray();
+        if (a.size() <= i + 1) return a.isEmpty() ? 0.0 : a.last().toDouble();
+        return a[i].toDouble() + f * (a[i + 1].toDouble() - a[i].toDouble());
+    };
+    // heading relative to the start, so the model begins as it stands on the screen; the
+    // angles themselves are not interpolated across a wrap
+    const QJsonArray psi = s.value(QStringLiteral("psi")).toArray();
+    const double psi0 = psi.isEmpty() ? 0.0 : psi.first().toDouble();
+    const double yaw = psi.size() > i ? psi[f < 0.5 ? i : std::min(i + 1, psi.size() - 1)].toDouble() - psi0 : 0.0;
+    const double phi = val("phi"), theta = val("theta");
+    const QQuaternion q = flightpose::bodyToEarth(yaw, theta, phi);
+    // height: on the floor grid at rest, up to a metre above it in the air
+    const QJsonArray alt = s.value(QStringLiteral("alt")).toArray();
+    const QJsonObject td = replay_.value(QStringLiteral("touchdown")).toObject();
+    const double ground = td.isEmpty() || alt.isEmpty() ? val("alt") - 1.0 : alt.last().toDouble();
+    const float lift = float(std::clamp(val("alt") - ground, 0.0, 1.0));
+    const QJsonArray cg = mesh_.value(QStringLiteral("markers")).toObject().value(QStringLiteral("cg")).toArray();
+    const QVector3D pivot = cg.size() == 3 ? QVector3D(float(cg[0].toDouble()), float(cg[1].toDouble()), float(cg[2].toDouble())) : QVector3D();
+    view_->setPose(q, pivot, lift);
+    view_->setChannels({{QStringLiteral("elevator"), val("elevator")}, {QStringLiteral("aileron"), val("aileron")}, {QStringLiteral("rudder"), val("rudder")}},
+                       val("throttle"));
+    view_->setHud(tr("%1 · %2 s · %3 m/s · height %4 m · α %5° · bank %6°")
+                      .arg(replayTitle_, QString::number(at, 'f', 1), QString::number(val("v"), 'f', 1), QString::number(val("alt"), 'f', 1),
+                           QString::number(val("alpha"), 'f', 0), QString::number(phi, 'f', 0)));
 }
 
 void CadStudio::fillParts() {

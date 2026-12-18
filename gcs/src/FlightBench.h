@@ -30,9 +30,15 @@ public:
     // console: `fly CODE maneuver` lands here with the manoeuvre preset
     void setManeuver(const QString &name);
     void setTurbulence(const QString &level);
+    // the last run flown, for a 3D replay (empty until one is flown for this aircraft)
+    QJsonObject lastRun() const { return flown_ ? lastRun_ : QJsonObject(); }
+    QString lastRunTitle() const;
+    bool flying() const { return proc_ != nullptr; }  // a run or the card is in progress
 
 signals:
     void finished(const QString &summary);  // one line, for the console
+    void replayRequested(const QJsonObject &run, const QString &title);  // "Watch in 3D"
+    void runShown();  // a manoeuvre's time history is on the charts
 
 private:
     QStringList flyArgs() const;
@@ -51,7 +57,9 @@ private:
     QDoubleSpinBox *speed_, *duration_, *flap_;
     QSpinBox *seed_;
     QCheckBox *autopilot_;
-    QPushButton *flyBtn_, *cardBtn_;
+    QPushButton *flyBtn_, *cardBtn_, *replayBtn_;
+    QJsonObject lastRun_;
+    QString lastManeuver_;
     QLabel *status_;
     QTextBrowser *card_;
     ChartView *attitude_, *aero_, *energy_, *controls_;

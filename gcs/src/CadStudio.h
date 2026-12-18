@@ -39,6 +39,13 @@ public:
     QString resolvePart(const QString &name) const;  // a CAD part name for `name`, or empty
     // The same, for model `code`: opens it first when another is shown.
     void playActionFor(const QString &code, const QJsonObject &action);
+    // Replay a six-degree-of-freedom run (`fly --json`: t, series alt v alpha phi theta psi
+    // elevator aileron rudder throttle, events) on the model in real time: the aircraft turns
+    // about its CG, its surfaces and props move, and near the ground it comes down onto the
+    // floor grid. `title` heads the clock line. Holds the last frame 2 s, then levels.
+    void replayFlight(const QJsonObject &run, const QString &title);
+    void stopReplay();
+    bool replaying() const;
     // The aircraft on screen, edits included: what the workbench's other steps analyse and fly.
     QString currentToml() const { return patched(); }
     QString code() const { return code_; }
@@ -75,6 +82,11 @@ private:
     QHash<QString, double> shownDefl_;  // the surface angles on screen now (for easing)
     QPointer<class QVariantAnimation> actionAnim_;
     QJsonObject pendingAction_;  // played once the requested model has meshed
+    QTimer *replayTimer_ = nullptr;
+    QJsonObject replay_;
+    QString replayTitle_;
+    qint64 replayStartMs_ = 0;
+    void replayFrame();
     QPushButton *actionsBtn_ = nullptr;
     // editor state: (table header, occurrence, key) -> spin box / combo
     struct Edit {

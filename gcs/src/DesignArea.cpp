@@ -146,6 +146,16 @@ DesignArea::DesignArea(QWidget *parent) : QWidget(parent) {
         showTab(kBalance);
     });
     connect(flight_, &FlightBench::finished, this, &DesignArea::flightFinished);
+    // "Watch in 3D": the run replayed on the airframe it was flown with
+    connect(flight_, &FlightBench::replayRequested, this, [this](const QJsonObject &run, const QString &title) {
+        showTab(kCad);
+        cad_->replayFlight(run, title);
+    });
+    connect(flight_, &FlightBench::runShown, this, [this] {
+        if (!replayQueued_) return;
+        replayQueued_ = false;
+        replayLastFlight();
+    });
     // entering a step brings it up to date with the aircraft on the bench
     connect(stages_[0], &QTabWidget::currentChanged, this, [this](int) {
         QWidget *w = stages_[0]->currentWidget();
@@ -225,6 +235,15 @@ void DesignArea::aircraftChanged() {
     if (tabs_->currentIndex() == 0 && w && w->isAncestorOf(aeroNumbers_)) runAnalysis();
     if (pendingFlight_) runPendingFlight();
     else if (tabs_->currentIndex() == 0 && w == flight_ && flight_->stale()) flight_->runCard();
+}
+
+bool DesignArea::replayLastFlight() {
+    if (pendingFlight_ || flight_->flying()) return replayQueued_ = true;
+    const QJsonObject run = flight_->lastRun();
+    if (run.isEmpty()) return false;
+    showTab(kCad);
+    cad_->replayFlight(run, flight_->lastRunTitle());
+    return true;
 }
 
 void DesignArea::flightTest(const QString &codename, const QString &maneuver, const QString &turbulence, int revision) {

@@ -36,7 +36,7 @@ const struct { const char *key, *label, *tip; double seconds; } kManeuvers[] = {
     {"rudder-doublet", QT_TR_NOOP("Rudder doublet"), QT_TR_NOOP("Dutch roll: yaw and roll oscillation after a rudder kick"), 12},
     {"throttle-step", QT_TR_NOOP("Throttle step"), QT_TR_NOOP("20 % more power: the aircraft climbs through a phugoid"), 30},
     {"stall", QT_TR_NOOP("Stall and release"), QT_TR_NOOP("Power off, full up elevator for 4 s, then let go: the lift break and the recovery"), 20},
-    {"landing", QT_TR_NOOP("Glide to land"), QT_TR_NOOP("From the steady power-off glide at 8 m, hands off to the ground: ground effect cushions the touchdown or drops the nose"), 20},
+    {"landing", QT_TR_NOOP("Glide to land"), QT_TR_NOOP("From the steady power-off glide at 8 m, hands off to the ground and the belly slide: ground effect cushions the touchdown or drops the nose"), 20},
     {"spin", QT_TR_NOOP("Spin entry"), QT_TR_NOOP("Power off, full up elevator and full rudder for 4 s, then let go: wing drop, an incipient spin and the hands-off recovery"), 15},
     {"developed-spin", QT_TR_NOOP("Developed spin"), QT_TR_NOOP("Pro-spin held 10 s until the spin settles, then the standard recovery: full opposite rudder, stick forward"), 24},
     {"none", QT_TR_NOOP("Hands off"), QT_TR_NOOP("Trimmed and left alone (add turbulence to see the gust response)"), 30},
@@ -142,6 +142,14 @@ FlightBench::FlightBench(QWidget *parent) : QWidget(parent) {
     btns->addWidget(cardBtn_);
     btns->addWidget(flyBtn_, 1);
     left->body()->addLayout(btns);
+    replayBtn_ = new QPushButton(tr("Watch in 3D"));
+    replayBtn_->setProperty("kind", "secondary");
+    replayBtn_->setToolTip(tr("Replay the last run on the 3D model in real time: attitude, control surfaces, props, touchdown"));
+    replayBtn_->setEnabled(false);
+    left->body()->addWidget(replayBtn_);
+    connect(replayBtn_, &QPushButton::clicked, this, [this] {
+        if (flown_) emit replayRequested(lastRun_, lastRunTitle());
+    });
     status_ = new QLabel;
     status_->setObjectName(QStringLiteral("dim"));
     status_->setWordWrap(true);
@@ -152,7 +160,7 @@ FlightBench::FlightBench(QWidget *parent) : QWidget(parent) {
                                 "image vortices give ground effect; the props' torque, thrust line and slipstream (jet and "
                                 "swirl over the wing and tail) need trimming out; the fins stall in strips and the fuselage's "
                                 "cross-flow damps a spin, so a held spin settles. Not modelled: the tailplane's wake "
-                                "blanketing the fin (a flat spin), landing gear."));
+                                "blanketing the fin (a flat spin), wheels (it belly-lands on its 3D model's skin)."));
     about->setObjectName(QStringLiteral("dim"));
     about->setWordWrap(true);
     left->body()->addStretch();
@@ -221,6 +229,7 @@ void FlightBench::setTurbulence(const QString &level) {
 void FlightBench::setBusy(bool on, const QString &text) {
     flyBtn_->setEnabled(!on && !toml_.isEmpty());
     cardBtn_->setEnabled(!on && !toml_.isEmpty());
+    replayBtn_->setEnabled(!on && flown_);
     status_->setText(text);
 }
 
@@ -273,8 +282,12 @@ void FlightBench::runCard() {
     });
 }
 
+QString FlightBench::lastRunTitle() const { return lastManeuver_.isEmpty() ? label_ : tr("%1 · %2").arg(label_, lastManeuver_); }
+
 void FlightBench::showRun(const QJsonObject &run) {
     flown_ = true;
+    lastRun_ = run;
+    lastManeuver_ = maneuver_->currentText();
     const QJsonObject sm = run.value(QStringLiteral("summary")).toObject();
     const QJsonObject trim = run.value(QStringLiteral("trim")).toObject();
     attitude_->clear();
@@ -311,8 +324,15 @@ void FlightBench::showRun(const QJsonObject &run) {
     const QString note = trim.value(QStringLiteral("note")).toString();
     if (!note.isEmpty()) text += QStringLiteral("\n") + tr("Trim: %1").arg(note);
     for (const QJsonValue &e : run.value(QStringLiteral("events")).toArray()) text += QStringLiteral("\n") + e.toString();
+    const QJsonObject td = run.value(QStringLiteral("touchdown")).toObject();
+    if (!td.isEmpty())
+        text += QStringLiteral("\n") + tr("Belly landing: %1 m/s, sinking %2 m/s · peak %3 g · slid %4 m%5")
+                                         .arg(num(td.value(QStringLiteral("airspeed")).toDouble(), 1), num(td.value(QStringLiteral("sink_mps")).toDouble()),
+                                              num(td.value(QStringLiteral("peak_g")).toDouble(), 1), num(td.value(QStringLiteral("slide_m")).toDouble(), 1),
+                                              td.value(QStringLiteral("prop_strike")).toBool() ? tr(" · prop strike") : QString());
     setBusy(false, text);
     emit finished(text.section(QLatin1Char('\n'), 0, 0));
+    emit runShown();
 }
 
 void FlightBench::showCard(const QJsonObject &c) {
@@ -458,7 +478,19 @@ void FlightBench::showCard(const QJsonObject &c) {
                      num(g.value(QStringLiteral("theta_deg")).toDouble(), 1), num(f.value(QStringLiteral("theta_deg")).toDouble(), 1),
                      noseDrops ? tr(" · nose drops: hold the flare") : QString()),
             noseDrops ? QStringLiteral("warn") : QString());
-        h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("From the vortex lattice with its image in the ground (Wieselsberger's induced-drag factor, checked). Elevator negative is trailing edge up. Touchdown is the CG reaching the ground: no landing gear is modelled."));
+        const QJsonObject td = g.value(QStringLiteral("touchdown")).toObject();
+        if (!td.isEmpty()) {
+            QStringList first;
+            for (const QJsonValue &p : td.value(QStringLiteral("first")).toArray()) first << p.toString();
+            const bool strike = td.value(QStringLiteral("prop_strike")).toBool();
+            row(tr("belly landing"), tr("on the %1 · peak %2 g · slides %3 m on grass · heading %4°%5")
+                                         .arg(first.join(tr(" and ")), num(td.value(QStringLiteral("peak_g")).toDouble(), 1),
+                                              num(td.value(QStringLiteral("slide_m")).toDouble(), 0), num(td.value(QStringLiteral("heading_change_deg")).toDouble(), 0),
+                                              strike ? tr(" · the prop strikes: fold it or carry spares") : QString()),
+                strike ? QStringLiteral("warn") : QString());
+        }
+        h += QStringLiteral("</table><p class='dim'>%1</p>").arg(tr("From the vortex lattice with its image in the ground (Wieselsberger's induced-drag factor, checked). Elevator negative is trailing edge up. "
+                                                                    "The airframe meets the ground at the outermost points of its 3D model, each a spring with sliding friction; the prop disc's rim only reports a strike. No wheels."));
     }
     const QJsonObject pw = c.value(QStringLiteral("power")).toObject();
     if (!pw.isEmpty()) {
