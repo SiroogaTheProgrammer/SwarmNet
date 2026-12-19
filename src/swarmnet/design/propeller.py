@@ -28,6 +28,11 @@ blade (in-plane force sigma a theta lambda mu / 4, thrust-offset moment
 sigma a mu (theta / 3 - lambda / 4) / 2), the zero-thrust advance ratio of a real
 pitch, and the mirror symmetry of a left-hand prop.
 
+The section's lift slope, drag and zero-lift angle (``SECTION``) are fitted to the UIUC
+Propeller Database's wind-tunnel runs of APC Thin Electric props (``prop_calibration``,
+``prop_calibration.json``); the fitted lift slope also absorbs the tip loss the strips leave
+out.
+
 Limits: no non-uniform (skewed-wake) inflow, so no side force across the cross-flow; blades
 are rigid; a prop making no thrust is taken as stopped (an ESC's brake, a folding prop), not
 windmilling; the motor bell's spin is left out of the gyroscopic moment.
@@ -35,17 +40,26 @@ windmilling; the motor bell's spin is left out of the gyroscopic moment.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 LIFT_SLOPE = 5.7  # per rad: a thin section, 2 pi less tip loss and thickness
 BLADE_CD = 0.02  # profile drag of the section
 BLADE_STALL = math.radians(15.0)  # past the zero-lift angle
 ZERO_LIFT = math.radians(-2.0)  # a cambered section lifts at zero geometric angle
+# the blade section as first written, and as calibrated against wind-tunnel data
+# (``prop_calibration``); ``cd2`` is the drag's rise with the angle off zero lift, per rad^2
+SECTION_UNCALIBRATED = {"lift_slope": LIFT_SLOPE, "cd0": BLADE_CD, "cd2": 0.0, "alpha0_deg": -2.0}
+SECTION = dict(SECTION_UNCALIBRATED)
+_CAL = Path(__file__).with_name("prop_calibration.json")
+if _CAL.is_file():
+    SECTION.update(json.loads(_CAL.read_text(encoding="utf-8"))["section"])
 BLADES = 2
 ROOT = 0.15  # the hub: the blade starts at 15 % of the radius
 RADIAL = 12  # strips per blade
@@ -85,11 +99,11 @@ def pitch_ratio(prop: str) -> float:
 
 
 def _section(
-    alpha: float, lift_slope: float, stall: float | None, cd0: float, alpha0: float
+    alpha: float, lift_slope: float, stall: float | None, cd0: float, alpha0: float, cd2: float = 0.0
 ) -> tuple[float, float]:
     alpha = (alpha - alpha0 + math.pi) % (2 * math.pi) - math.pi
     if stall is None or abs(alpha) <= stall:
-        return lift_slope * alpha, cd0
+        return lift_slope * alpha, cd0 + cd2 * alpha * alpha
     # past the stall: a flat plate's lift shape, scaled to meet the attached line at the stall
     k = lift_slope * stall / math.sin(2 * stall)
     return k * math.sin(2 * alpha), cd0 + 2.0 * math.sin(alpha) ** 2
@@ -97,7 +111,7 @@ def _section(
 
 def loads(
     radius: float,
-    chord: float,
+    chord: float | Callable[[float], float],
     theta: Callable[[float], float],
     n: float,
     v_axial: float,
@@ -105,10 +119,11 @@ def loads(
     rho: float = 1.225,
     *,
     blades: int = BLADES,
-    lift_slope: float = LIFT_SLOPE,
-    cd0: float = BLADE_CD,
+    lift_slope: float = SECTION["lift_slope"],
+    cd0: float = SECTION["cd0"],
+    cd2: float = SECTION["cd2"],
     stall: float | None = BLADE_STALL,
-    alpha0: float = ZERO_LIFT,
+    alpha0: float = math.radians(SECTION["alpha0_deg"]),
     root: float = ROOT,
     v_induced: float | None = None,
     hand: int = 1,
@@ -117,12 +132,14 @@ def loads(
 ) -> Loads:
     """Blade-element loads of a prop turning at ``n`` rev/s (``hand`` +1: clockwise seen from
     behind) with the air coming at ``v_axial`` along its axis and its hub moving ``v_cross``
-    across the disc. ``theta(r)`` is the blade angle at radius r. With ``v_induced`` None the
+    across the disc. ``theta(r)`` is the blade angle at radius r; ``chord`` a constant or a
+    function of r (a measured blade, ``prop_calibration``). With ``v_induced`` None the
     induced inflow is solved from momentum theory (with the cross-flow, Glauert)."""
     omega = 2 * math.pi * n
     dr = radius * (1 - root) / radial
     rs = [radius * root + dr * (i + 0.5) for i in range(radial)]
     th = [theta(r) for r in rs]
+    cs = [chord(r) for r in rs] if callable(chord) else [chord] * len(rs)
     m = azimuth if v_cross != 0.0 else 1
     psis = [2 * math.pi * (j + 0.5) / m for j in range(m)]
     w_az = blades / m
@@ -133,13 +150,13 @@ def loads(
         t = q = h = side = mc = ms = 0.0
         for psi in psis:
             sp, cp = math.sin(psi), math.cos(psi)
-            for r, ang in zip(rs, th, strict=True):
+            for r, ang, ch in zip(rs, th, cs, strict=True):
                 ut = omega * r - hand * v_cross * sp
                 w2 = ut * ut + up * up
                 if w2 <= 0.0:
                     continue
-                cl, cd = _section(ang - math.atan2(up, ut), lift_slope, stall, cd0, alpha0)
-                qe = 0.5 * rho * w2 * chord * dr * w_az
+                cl, cd = _section(ang - math.atan2(up, ut), lift_slope, stall, cd0, alpha0, cd2)
+                qe = 0.5 * rho * w2 * ch * dr * w_az
                 wv = math.sqrt(w2)
                 dt = qe * (cl * ut - cd * up) / wv
                 f_tau = -qe * (cl * up + cd * ut) / wv  # along the blade's motion

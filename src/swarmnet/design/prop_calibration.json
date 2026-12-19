@@ -1,0 +1,157 @@
+{
+ "source": "UIUC Propeller Database, Vol. 1 (Brandt, Deters, Ananda, Dantsker, Selig), APC Thin Electric",
+ "section": {
+  "lift_slope": 4.86608,
+  "cd0": 0.03298,
+  "cd2": 0.59063,
+  "alpha0_deg": -3.11042
+ },
+ "before": {
+  "lift_slope": 5.7,
+  "cd0": 0.02,
+  "cd2": 0.0,
+  "alpha0_deg": -2.0
+ },
+ "rms_ct_cp_before": [
+  0.0098,
+  0.0073
+ ],
+ "rms_ct_cp_after": [
+  0.0083,
+  0.0044
+ ],
+ "props": {
+  "apce_10x5": {
+   "before": [
+    0.0088,
+    0.0083
+   ],
+   "after": [
+    0.0076,
+    0.0032
+   ],
+   "points": 94
+  },
+  "apce_10x7": {
+   "before": [
+    0.0063,
+    0.0079
+   ],
+   "after": [
+    0.0056,
+    0.0031
+   ],
+   "points": 116
+  },
+  "apce_11x10": {
+   "before": [
+    0.0187,
+    0.0041
+   ],
+   "after": [
+    0.0132,
+    0.0065
+   ],
+   "points": 134
+  },
+  "apce_11x5.5": {
+   "before": [
+    0.0052,
+    0.0053
+   ],
+   "after": [
+    0.0054,
+    0.0022
+   ],
+   "points": 75
+  },
+  "apce_11x7": {
+   "before": [
+    0.0055,
+    0.0055
+   ],
+   "after": [
+    0.0061,
+    0.0033
+   ],
+   "points": 100
+  },
+  "apce_11x8.5": {
+   "before": [
+    0.0077,
+    0.0064
+   ],
+   "after": [
+    0.0058,
+    0.0036
+   ],
+   "points": 118
+  },
+  "apce_11x8": {
+   "before": [
+    0.0062,
+    0.0063
+   ],
+   "after": [
+    0.0062,
+    0.0033
+   ],
+   "points": 108
+  },
+  "apce_14x12": {
+   "before": [
+    0.0053,
+    0.0066
+   ],
+   "after": [
+    0.006,
+    0.0039
+   ],
+   "points": 86
+  },
+  "apce_17x12": {
+   "before": [
+    0.0081,
+    0.009
+   ],
+   "after": [
+    0.0088,
+    0.0048
+   ],
+   "points": 81
+  },
+  "apce_19x12": {
+   "before": [
+    0.0182,
+    0.0142
+   ],
+   "after": [
+    0.0171,
+    0.0096
+   ],
+   "points": 73
+  },
+  "apce_9x4.5": {
+   "before": [
+    0.0054,
+    0.0062
+   ],
+   "after": [
+    0.0047,
+    0.0019
+   ],
+   "points": 77
+  },
+  "apce_9x6": {
+   "before": [
+    0.006,
+    0.0063
+   ],
+   "after": [
+    0.0038,
+    0.0025
+   ],
+   "points": 103
+  }
+ }
+}
