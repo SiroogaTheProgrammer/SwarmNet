@@ -78,6 +78,11 @@ def main(argv: list[str], default_fleet: Path) -> int:
     ap.add_argument("--airfoil", action="append", help="limit the airfoils tried (repeatable)")
     ap.add_argument("--starts", type=int, default=3, help="optimizer starts per airfoil")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--surrogate",
+        action="store_true",
+        help="start from the learned surrogate's optima and rank airfoils by it (design/learn)",
+    )
     ap.add_argument("--no-verify", action="store_true")
     ap.add_argument(
         "--write", metavar="CODE", help="save the best design as the next revision of fleet/models/CODE"
@@ -110,7 +115,16 @@ def main(argv: list[str], default_fleet: Path) -> int:
     jobs = a.jobs or os.cpu_count() or 1
     if jobs == 1:
         results = [
-            synthesize(mission, n, a.airfoil, a.starts, a.seed, not a.no_verify, progress=progress)
+            synthesize(
+                mission,
+                n,
+                a.airfoil,
+                a.starts,
+                a.seed,
+                not a.no_verify,
+                progress=progress,
+                surrogate=a.surrogate,
+            )
             for n in names
         ]
     else:
@@ -122,7 +136,16 @@ def main(argv: list[str], default_fleet: Path) -> int:
         ):
             futs = [
                 drivers.submit(
-                    synthesize, mission, n, a.airfoil, a.starts, a.seed, not a.no_verify, pool, progress
+                    synthesize,
+                    mission,
+                    n,
+                    a.airfoil,
+                    a.starts,
+                    a.seed,
+                    not a.no_verify,
+                    pool,
+                    progress,
+                    a.surrogate,
                 )
                 for n in names
             ]

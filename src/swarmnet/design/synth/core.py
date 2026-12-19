@@ -44,6 +44,7 @@ class Synthesis:
     dynamics: dict | None = None
     seconds: float = 0.0
     message: str = ""
+    surrogate: dict | None = None  # what the surrogate predicted per airfoil, and the starts it gave
 
     @property
     def ok(self) -> bool:
@@ -61,10 +62,17 @@ def emit_stderr(event: dict) -> None:
 
 
 def solve_foil(
-    mission: Mission, family: str, foil: str, n_starts: int, seed: int, progress: Progress | None = None
+    mission: Mission,
+    family: str,
+    foil: str,
+    n_starts: int,
+    seed: int,
+    progress: Progress | None = None,
+    start_points: list[list[float]] | None = None,
 ) -> tuple[FoilRun, float]:
     """Every multistart run for one airfoil: an independent job (picklable, so a process pool
-    can run the airfoils of every family at once). Returns the runs and the objective scale."""
+    can run the airfoils of every family at once). Returns the runs and the objective scale.
+    ``start_points`` (the surrogate's, ``learn.search``) replace the usual spread of starts."""
     fam = families(mission.min_span_m, mission.max_span_m)[family]
     n = len(fam.variables)
     prob = Problem(lambda u: _fg(evaluate(fam, u, mission, foil)), n)
@@ -72,7 +80,9 @@ def solve_foil(
     prob.scale = abs(f_mid) if f_mid and abs(f_mid) < float("inf") else 1.0
     prob.cache.clear()
     runs = []
-    for k, u0 in enumerate(starts(n, n_starts, seed)):
+    points = start_points or starts(n, n_starts, seed)
+    n_starts = len(points)
+    for k, u0 in enumerate(points):
         run = solve_from(prob, u0)
         run.f *= prob.scale  # back to kg / W / min: airfoils are compared on the real objective
         runs.append(run)
@@ -92,11 +102,14 @@ def synthesize(
     do_verify: bool = True,
     pool: Executor | None = None,
     progress: Progress | None = None,
+    surrogate: bool = False,
 ) -> Synthesis:
     """Optimise ``family`` for ``mission``. With ``pool`` (a process pool) the airfoils are
     solved in parallel; the result is identical either way. ``progress`` receives events:
     ``start_done`` per multistart run (from the workers), then ``stage`` (certify, verify) and
-    ``family_done``."""
+    ``family_done``. With ``surrogate`` (and trained weights for the family) the learned
+    surrogate chooses the starting points and ranks the airfoils (``learn.search``); the real
+    solver still optimises from them and certifies the winner."""
     t0 = time.time()
     problems = mission.problems()
     fams = families(mission.min_span_m, mission.max_span_m)
@@ -108,12 +121,31 @@ def synthesize(
     names = [v.name for v in fam.variables]
     foils = airfoils or list(fam.airfoils)
     out = Synthesis(mission, fam, None, None)
+    points: dict[str, list[list[float]] | None] = dict.fromkeys(foils)
+    if surrogate:
+        from ..learn.search import plan
+        from ..learn.surrogate import Surrogate
+
+        sur = Surrogate.load()
+        if sur is not None and sur.has(family):
+            if progress:
+                progress({"event": "stage", "family": family, "stage": "surrogate", "airfoil": ""})
+            from ..learn.generator import Generator
+
+            gen = Generator.load()
+            seeds = {f: gen.propose(fam, mission, f) for f in foils} if gen and gen.has(family) else None
+            # with the generator's design to polish first, a smaller screen finds the same optima
+            p = plan(sur, fam, mission, foils, n_starts, seed, seeds=seeds, candidates=120 if seeds else 600)
+            points = dict(p.starts)
+            out.surrogate = {"predicted": p.predicted, "starts": {f: len(v) for f, v in p.starts.items()}}
     if progress:
         progress({"event": "family_start", "family": family, "airfoils": foils, "starts": n_starts})
     if pool is None:
-        solved = [solve_foil(mission, family, f, n_starts, seed, progress) for f in foils]
+        solved = [solve_foil(mission, family, f, n_starts, seed, progress, points[f]) for f in foils]
     else:
-        futs = [pool.submit(solve_foil, mission, family, f, n_starts, seed, progress) for f in foils]
+        futs = [
+            pool.submit(solve_foil, mission, family, f, n_starts, seed, progress, points[f]) for f in foils
+        ]
         solved = [fu.result() for fu in futs]
     best: tuple[float, str, Run, float] | None = None
     for foil, (fr, scale) in zip(foils, solved, strict=True):

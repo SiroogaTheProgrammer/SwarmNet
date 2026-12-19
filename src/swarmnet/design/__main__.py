@@ -728,6 +728,14 @@ def main(argv: list[str] | None = None) -> int:
         from .synth.cli import main as synth_main
 
         return synth_main(argv[1:], DEFAULT_FLEET)
+    if argv and argv[0] == "foil":
+        from .airfoil_cli import main as foil_main
+
+        return foil_main(argv[1:])
+    if argv and argv[0] == "learn":
+        from .learn.cli import main as learn_main
+
+        return learn_main(argv[1:])
     a = ap.parse_args(argv)
     if a.command == "dat":
         return _dat(a)

@@ -343,7 +343,9 @@ def test_live_server_requires_login_and_enforces_roles() -> None:
         assert call("/api/command", goto, op)[0] == 200
         with live.lock:
             # unknown and non-numeric args are dropped
-            assert live.sim.ground.commands[-1].args == {"alt_m": 90.0}
+            # (the scenario may issue commands of its own meanwhile, so find the operator's goto)
+            sent = [c for c in live.sim.ground.commands if c.command == "goto" and c.operator == "op"]
+            assert sent and sent[-1].args == {"alt_m": 90.0}
         code, terrain = call("/api/terrain", token=vw)
         import base64
         assert code == 200 and base64.b64decode(terrain["png_b64"])[:4] == b"\x89PNG" and terrain["res_m"] > 0

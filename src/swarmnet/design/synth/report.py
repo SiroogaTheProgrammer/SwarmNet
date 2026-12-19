@@ -89,6 +89,7 @@ def to_json(syn: Synthesis) -> dict:
         "ok": syn.ok,
         "message": syn.message,
         "seconds": syn.seconds,
+        "surrogate": syn.surrogate,
         "airfoil": r.airfoil if r else None,
         "variables": [
             {
