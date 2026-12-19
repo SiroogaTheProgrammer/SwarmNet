@@ -130,7 +130,12 @@ def synthesize(
         if sur is not None and sur.has(family):
             if progress:
                 progress({"event": "stage", "family": family, "stage": "surrogate", "airfoil": ""})
-            p = plan(sur, fam, mission, foils, n_starts, seed)
+            from ..learn.generator import Generator
+
+            gen = Generator.load()
+            seeds = {f: gen.propose(fam, mission, f) for f in foils} if gen and gen.has(family) else None
+            # with the generator's design to polish first, a smaller screen finds the same optima
+            p = plan(sur, fam, mission, foils, n_starts, seed, seeds=seeds, candidates=120 if seeds else 600)
             points = dict(p.starts)
             out.surrogate = {"predicted": p.predicted, "starts": {f: len(v) for f, v in p.starts.items()}}
     if progress:

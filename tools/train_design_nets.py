@@ -1,9 +1,12 @@
 """Train synthesis's networks and write their weights into ``swarmnet/design/learn``.
 
     python tools/train_design_nets.py surrogate [--data data/design/samples.jsonl]
+    python tools/train_design_nets.py generator [--data data/design/optima.jsonl]
 
 The surrogate (``design/learn/surrogate.py``): one network per family, design + airfoil +
 mission -> logged figures and the family's own constraints, from ``learn dataset`` samples.
+The generator (``design/learn/generator.py``): mission -> the optimal design of each family
+and airfoil, from ``learn optima`` (synthesised optima of random missions).
 
 Training: tanh multilayer perceptrons, minibatch Adam on the mean squared error
 of standardised targets (a target a sample does not have is masked out), 10 % held out for
@@ -153,15 +156,56 @@ def train_surrogate(path: Path, limit: int | None, epochs: int) -> None:
     print(f"wrote {LEARN / 'surrogate.json'}")
 
 
+def train_generator(path: Path, epochs: int) -> None:
+    """Mission (+ airfoil) -> the surrogate's optimum, from ``learn optima`` records the real
+    solver could evaluate (``violation`` known and under ``MAX_VIOLATION``)."""
+    from swarmnet.design.learn import generator
+
+    max_violation = 0.5
+    rows: dict[str, list] = {}
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            rec = json.loads(line)
+            m = Mission(**rec["mission"])
+            fams = families(m.min_span_m, m.max_span_m)
+            for fam_name, per in rec["families"].items():
+                for foil, r in per.items():
+                    if r["violation"] is not None and r["violation"] <= max_violation:
+                        rows.setdefault(fam_name, []).append(
+                            (generator.features(fams[fam_name], m, foil), r["u"])
+                        )
+    out = {
+        "families": {},
+        "meta": {"samples": {}, "rms_u": {}, "data": path.name, "max_violation": max_violation},
+    }
+    for fam_name, data in sorted(rows.items()):
+        x = np.array([d[0] for d in data], dtype=float)
+        y = np.array([d[1] for d in data], dtype=float)
+        print(f"{fam_name}: {len(data)} optima, {x.shape[1]} inputs, {y.shape[1]} outputs")
+        net, err = fit(x, y, np.ones_like(y, dtype=bool), hidden=(64, 64), epochs=epochs)
+        fam0 = families(0.5, 2.0)[fam_name]
+        net["inputs"] = list(fam0.airfoils) + ["mission"]
+        net["outputs"] = [v.name for v in fam0.variables]
+        out["families"][fam_name] = net
+        out["meta"]["samples"][fam_name] = len(data)
+        out["meta"]["rms_u"][fam_name] = {net["outputs"][j]: round(e, 4) for j, e in err.items()}
+        for j, e in err.items():
+            print(f"    {net['outputs'][j]:14} held-out rms {e:.4f} (unit box)")
+    (LEARN / "generator.json").write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
+    print(f"wrote {LEARN / 'generator.json'}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("which", choices=("surrogate",))
+    ap.add_argument("which", choices=("surrogate", "generator"))
     ap.add_argument("--data", type=Path)
     ap.add_argument("--limit", type=int, help="use only the first N samples")
     ap.add_argument("--epochs", type=int, default=400)
     a = ap.parse_args()
     if a.which == "surrogate":
         train_surrogate(a.data or ROOT / "data" / "design" / "samples.jsonl", a.limit, a.epochs)
+    else:
+        train_generator(a.data or ROOT / "data" / "design" / "optima.jsonl", a.epochs)
     return 0
 
 
