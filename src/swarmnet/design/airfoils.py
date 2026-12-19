@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -62,11 +63,32 @@ AIRFOILS: dict[str, Airfoil] = {
 }
 
 
+# designed or measured sections kept as data (``airfoil_design.to_toml``): fleet/airfoils/<name>.toml
+FLEET_AIRFOILS = Path(__file__).resolve().parents[3] / "fleet" / "airfoils"
+
+
 def get(name: str) -> Airfoil:
     try:
         return AIRFOILS[name]
     except KeyError:
-        raise ValueError(f"unknown airfoil {name!r}; known: {', '.join(sorted(AIRFOILS))}") from None
+        pass
+    path = FLEET_AIRFOILS / f"{name}.toml"
+    if path.is_file():
+        from .airfoil_design import load
+
+        return _cached(str(path), path.stat().st_mtime_ns, load)
+    known = sorted(AIRFOILS) + sorted(p.stem for p in FLEET_AIRFOILS.glob("*.toml"))
+    raise ValueError(f"unknown airfoil {name!r}; known: {', '.join(known)}")
+
+
+_CACHE: dict[tuple[str, int], Airfoil] = {}
+
+
+def _cached(path: str, stamp: int, load) -> Airfoil:
+    key = (path, stamp)
+    if key not in _CACHE:
+        _CACHE[key] = load(Path(path))
+    return _CACHE[key]
 
 
 def reynolds(v_mps: float, chord_m: float, rho: float = 1.225, mu: float = 1.81e-5) -> float:
